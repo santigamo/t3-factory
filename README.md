@@ -7,23 +7,24 @@
 A durable, policy-driven software factory built on [T3 Code](https://t3.codes/) workflow primitives. A read-only Tech Lead agent plans each task, a worker agent implements it in an isolated git worktree, and deterministic checks verify the result. When there is a real doubt, the run stops and asks you. Runs survive a T3 restart and pick up where they left off, and a local dashboard shows each one step by step.
 
 ```mermaid
-flowchart LR
-  T([Task]) --> TL
+flowchart TD
+  T([Task]) --> E
   subgraph E["01 Encargo · plan"]
-    TL["Tech Lead plans<br/>(read-only)"] --> P["Policy sets risk<br/>and checks"]
-    P --> Q{"Real doubt?"}
+    direction LR
+    TL["Tech Lead plans<br/>(read-only)"] --> P["Policy sets risk<br/>and checks"] --> Q{"Real doubt?"}
     Q -- yes --> A["Advisor gives<br/>a second opinion"] --> H[/"You decide"/]
   end
-  Q -- no --> WT
-  H --> WT
+  E --> W
   subgraph W["02 Taller · build"]
+    direction LR
     WT["Isolated worktree"] --> I["Agent implements"]
   end
-  I --> D
+  W --> V
   subgraph V["03 Pruebas · verify"]
+    direction LR
     D["Diff stays in scope"] --> C["Lint, typecheck, tests"] --> F["Tree intact"]
   end
-  F --> R([Branch ready for you])
+  V --> R([Branch ready for you])
 ```
 
 ## Screenshots
