@@ -10,6 +10,12 @@
       "status": "active",
       "steps": [
         {
+          "id": "cargar-politica",
+          "label": "Cargar política",
+          "kind": "deterministic",
+          "description": "Valida la política del repo antes de gastar tokens en el Tech Lead"
+        },
+        {
           "id": "tech-lead",
           "label": "Tech Lead",
           "kind": "agent",
@@ -63,6 +69,7 @@
         }
       ],
       "edges": [
+        { "from": "cargar-politica", "to": "tech-lead" },
         { "from": "tech-lead", "to": "verificar-handoff" },
         { "from": "verificar-handoff", "to": "tech-lead-fix", "label": "error", "conditional": true },
         { "from": "tech-lead-fix", "to": "verificar-handoff-2", "conditional": true },

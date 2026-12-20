@@ -84,12 +84,22 @@ export function definePreflightWorkflow(ctx) {
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
-      let repoPolicy = {};
-      try {
-        repoPolicy = loadRepoPolicy(payload.project).policy || {};
-      } catch {
-        repoPolicy = {};
+      const loadedPolicy = yield* step(
+        "cargar-politica",
+        { returns: ctx.Schema.Unknown },
+        Effect.sync(() => {
+          try {
+            const loaded = loadRepoPolicy(payload.project);
+            return { ok: true, source: loaded.source, policy: loaded.policy, error: null };
+          } catch (err) {
+            return { ok: false, source: null, policy: null, error: String(err?.message || err) };
+          }
+        }),
+      );
+      if (!loadedPolicy.ok) {
+        return yield* stop(`Política inválida: ${loadedPolicy.error}`);
       }
+      const repoPolicy = loadedPolicy.policy || {};
       const tagModel = techLead.labelOf(payload, repoPolicy);
       yield* title(`pre-check [${tagModel}]: ${payload.task.slice(0, 62)}`);
       yield* tags(["factory", "pre-check", tagModel]);

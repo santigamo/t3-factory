@@ -16,6 +16,7 @@ import {
   isActiveRun,
   statusLabel,
   statusTone,
+  stopReason,
   uncachedIn,
 } from "./lib/format.js";
 
@@ -209,6 +210,7 @@ export default function App() {
   const [cancelTargetId, setCancelTargetId] = useState(null);
   const [lastUpdated, setLastUpdated] = useState("");
   const [liveOk, setLiveOk] = useState(true);
+  const [backendError, setBackendError] = useState("");
   const [toast, setToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [theme, setTheme] = useState(() => localStorage.getItem("factory-ui-theme") || "light");
@@ -238,11 +240,18 @@ export default function App() {
       const r = await fetch(`/api/runs${qs}`);
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Error");
+      if (d.error) {
+        setBackendError(String(d.error));
+        setLiveOk(false);
+      } else {
+        setBackendError("");
+        setLiveOk(true);
+      }
       setRuns(d.runs || []);
       setProjects(d.projects || []);
-      setLiveOk(true);
       setLastUpdated(new Date().toLocaleTimeString("es-ES"));
-    } catch {
+    } catch (err) {
+      setBackendError(err?.message || "No se pudo conectar con Factory UI");
       setLiveOk(false);
     }
   }, [wfFilter]);
@@ -253,8 +262,17 @@ export default function App() {
 
   useEffect(() => {
     fetchRuns();
-    const id = setInterval(fetchRuns, 3000);
-    return () => clearInterval(id);
+    const id = setInterval(() => {
+      if (!document.hidden) fetchRuns();
+    }, 3000);
+    const onVis = () => {
+      if (!document.hidden) fetchRuns();
+    };
+    document.addEventListener("visibilitychange", onVis);
+    return () => {
+      clearInterval(id);
+      document.removeEventListener("visibilitychange", onVis);
+    };
   }, [fetchRuns]);
 
   const stepEstimates = useMemo(() => estimateStepDurations(runs), [runs]);
@@ -420,7 +438,13 @@ export default function App() {
             </section>
 
             {/* Active Runs Stack (Needs You first, then Running) */}
-            {activeRuns.length === 0 ? (
+            {backendError && (
+              <section className="blocker-card" style={{ borderColor: "var(--danger)" }}>
+                <strong>Error de backend</strong>
+                <div className="muted" style={{ marginTop: 4 }}>{backendError}</div>
+              </section>
+            )}
+            {activeRuns.length === 0 && !backendError ? (
               <section className="empty-state">
                 <div className="empty-icon">✓</div>
                 <h2>Todo despejado</h2>
@@ -523,6 +547,7 @@ export default function App() {
                   {visibleHistory.slice(0, 20).map((r) => {
                     const tid = extractTaskId(r);
                     const p = extractPolitica(r);
+                    const reason = ["stopped", "failed", "paused", "cancelled"].includes(r.status) ? stopReason(r) : "";
                     return (
                       <button
                         key={r.runId}
@@ -531,9 +556,12 @@ export default function App() {
                         onClick={() => openGraph(r)}
                       >
                         <div className="history-row-main">
-                          <span className={`badge badge-${statusTone(r.status)}`}>{statusLabel(r)}</span>
+                          <span className={`badge badge-${statusTone(r.status, false, r.detail)}`}>{statusLabel(r)}</span>
                           {tid && <code className="history-id">{tid}</code>}
-                          <span className="history-title">{cleanTitle(r)}</span>
+                          <span className="history-title">
+                            {cleanTitle(r)}
+                            {reason && <span className="muted" style={{ display: "block", fontSize: 12 }}>{reason}</span>}
+                          </span>
                         </div>
                         <div className="history-row-meta">
                           {p && <span className="badge badge-mono">R{p.riskLevel}</span>}
@@ -597,7 +625,7 @@ export default function App() {
                       </optgroup>
                     )}
                   </select>
-                  <span className={`badge badge-${statusTone(selectedRun.status, selectedRun.openWaits?.length > 0)}`}>
+                  <span className={`badge badge-${statusTone(selectedRun.status, selectedRun.openWaits?.length > 0, selectedRun.detail)}`}>
                     {statusLabel(selectedRun)}
                   </span>
                   {pol && (
@@ -621,6 +649,14 @@ export default function App() {
                 </div>
 
                 <h2 className="run-title">{cleanTitle(selectedRun)}</h2>
+                {["stopped", "failed", "paused", "cancelled"].includes(selectedRun.status) && stopReason(selectedRun) && (
+                  <div
+                    className={`badge badge-${statusTone(selectedRun.status, false, selectedRun.detail)}`}
+                    style={{ display: "inline-block", marginTop: 6, whiteSpace: "normal", textAlign: "left" }}
+                  >
+                    Motivo: {stopReason(selectedRun)}
+                  </div>
+                )}
 
                 {selectedInfo && (
                   <div className="banner-stages">

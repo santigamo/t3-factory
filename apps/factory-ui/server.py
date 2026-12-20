@@ -298,6 +298,16 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
                         next_frontier.append(ch["run_id"])
                 frontier = next_frontier
             run_rows.sort(key=lambda r: r["started_at"] or "", reverse=True)
+            human_gate_names = {"revision-humana", "approval"}
+            if TOPOLOGY_PATH.exists():
+                try:
+                    topo = json.loads(TOPOLOGY_PATH.read_text("utf-8"))
+                    for st in topo.get("stages", []):
+                        for sdef in st.get("steps", []):
+                            if sdef.get("kind") == "human" and sdef.get("id"):
+                                human_gate_names.add(str(sdef["id"]))
+                except Exception:
+                    pass
         else:
             run_rows = []
         run_ids = [r["run_id"] for r in run_rows]
@@ -497,16 +507,6 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
                             "raw": q,
                         }
                     )
-            human_gate_names = {"revision-humana", "approval"}
-            if TOPOLOGY_PATH.exists():
-                try:
-                    topo = json.loads(TOPOLOGY_PATH.read_text("utf-8"))
-                    for st in topo.get("stages", []):
-                        for sdef in st.get("steps", []):
-                            if sdef.get("kind") == "human" and sdef.get("id"):
-                                human_gate_names.add(str(sdef["id"]))
-                except Exception:
-                    pass
             for w in waits_by_run.get(rid, []):
                 if w["name"] in seen_wait_names:
                     continue

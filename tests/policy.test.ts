@@ -27,6 +27,12 @@ describe("applyPolicy & validatePolicy", () => {
     expect(Array.isArray(parsed.contextHints)).toBe(true);
   });
 
+  test("rejects unknown top-level and nested policy keys (catches typos fail-closed)", () => {
+    expect(() => validatePolicy({ defaultCheck: ["pnpm test"] })).toThrow(/clave desconocida "defaultCheck"/);
+    expect(() => validatePolicy({ models: { reviewer: { instanceId: "a", model: "b" } } })).toThrow(/clave desconocida "reviewer"/);
+    expect(() => validatePolicy({ riskRules: [{ match: ["src/**"], risk: 2, check: ["pnpm test"] }] })).toThrow(/clave desconocida "check"/);
+  });
+
   test("rejects string risk '2' instead of silently downgrading to 1", () => {
     expect(() =>
       validatePolicy({ riskRules: [{ match: ["src/**"], risk: "2" }] }),

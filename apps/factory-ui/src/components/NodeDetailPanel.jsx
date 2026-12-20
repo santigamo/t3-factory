@@ -74,10 +74,14 @@ function HumanReviewForm({ run, val, politica, conflictos, asesorias, onSubmitte
                 accion,
                 decisiones: bloqueantes.map((b) => {
                   const dec = decisions[b.id] || {};
+                  const matchedOpt = Array.isArray(b.optionIds)
+                    ? b.optionIds.find((o) => o.label === dec.choice || o.id === dec.optionId)
+                    : null;
                   return {
                     id: b.id,
+                    ...(matchedOpt ? { optionId: matchedOpt.id } : {}),
                     pregunta: b.pregunta,
-                    respuesta: dec.choice || "",
+                    respuesta: matchedOpt ? matchedOpt.label : dec.choice || "",
                     nota: dec.note || "",
                     ...(dec.calidad ? { calidad: dec.calidad } : {}),
                   };
@@ -433,6 +437,7 @@ export default function NodeDetailPanel({ topology, run, selectedStepId, onRefre
             <span className={`badge ${pol.riskLevel >= 2 ? "badge-warn" : "badge-ok"}`}>Riesgo {pol.riskLevel}</span>
             <span className="badge badge-mono">{pol.baseBranch}</span>
             <span className="badge badge-mono">{pol.worker?.model}</span>
+            {pol.policySource && <span className="badge badge-mono muted" title={pol.policySource}>{pol.policySource.split("/").slice(-2).join("/")}</span>}
           </div>
           {pol.riskReasons?.length > 0 && (
             <div className="row">{pol.riskReasons.map((r, i) => <span key={i} className="badge badge-warn">{r}</span>)}</div>

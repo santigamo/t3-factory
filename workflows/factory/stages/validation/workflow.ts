@@ -116,18 +116,29 @@ export function defineValidationWorkflow(ctx) {
       }
 
       // Re-enumerate untracked files & verify tree was not mutated unexpectedly during checks
-      const fingerprintAfter = yield* step(
+      const fpCheck = yield* step(
         "fingerprint-after",
-        { returns: ctx.Schema.String },
-        Effect.sync(() =>
-          computeWorkspaceFingerprint(
+        {
+          returns: ctx.Schema.Struct({
+            ok: ctx.Schema.Boolean,
+            fingerprint: ctx.Schema.String,
+            expected: ctx.Schema.String,
+          }),
+        },
+        Effect.sync(() => {
+          const fingerprint = computeWorkspaceFingerprint(
             implementation.checkout.path,
             diffBase,
             listUntrackedPaths(implementation.checkout.path),
-          ),
-        ),
+          );
+          return {
+            ok: fingerprint === diff.fingerprint,
+            fingerprint,
+            expected: diff.fingerprint,
+          };
+        }),
       );
-      if (fingerprintAfter !== diff.fingerprint) {
+      if (!fpCheck.ok) {
         return yield* stop("El árbol de trabajo cambió durante la ejecución de los checks.");
       }
 
@@ -135,7 +146,7 @@ export function defineValidationWorkflow(ctx) {
         status: "local_validation_passed",
         diff,
         checks,
-        fingerprintAfter,
+        fingerprintAfter: fpCheck.fingerprint,
       };
     }),
   );

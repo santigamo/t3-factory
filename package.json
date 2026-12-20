@@ -5,6 +5,9 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "check:syntax": "find workflows -name '*.ts' -not -name '*.d.ts' -print0 | xargs -0 -n1 node --experimental-strip-types --check && python3 -m py_compile apps/factory-ui/server.py"
+    "check:syntax": "find workflows -name '*.ts' -not -name '*.d.ts' -print0 | xargs -0 -n1 node --experimental-strip-types --check && python3 -m py_compile apps/factory-ui/server.py",
+    "policy:check": "node --experimental-strip-types scripts/policy-check.ts",
+    "ui:build": "cd apps/factory-ui && bun install && bun run build",
+    "ui": "python3 apps/factory-ui/server.py"
   }
 }

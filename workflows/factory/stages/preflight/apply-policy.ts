@@ -34,6 +34,45 @@ function isValidModelChoice(m) {
   return true;
 }
 
+const ALLOWED_POLICY_KEYS = new Set([
+  "baseBranch",
+  "forge",
+  "allowNoChecks",
+  "defaultChecks",
+  "fullCheck",
+  "contextHints",
+  "models",
+  "workerByRisk",
+  "riskRules",
+]);
+const ALLOWED_MODEL_ROLES = new Set(["techLead", "advisor"]);
+const ALLOWED_RISK_RULE_KEYS = new Set([
+  "match",
+  "risk",
+  "requiresNegativeTest",
+  "requiresFullCheck",
+  "reason",
+  "checks",
+  "structuredChecks",
+]);
+const ALLOWED_STRUCTURED_CHECK_KEYS = new Set([
+  "label",
+  "bin",
+  "args",
+  "cwd",
+  "copyIfMissing",
+  "env",
+  "timeoutMs",
+]);
+
+function rejectUnknownKeys(obj, allowed, source, scope) {
+  for (const k of Object.keys(obj)) {
+    if (!allowed.has(k)) {
+      throw new Error(`Política inválida en ${source}: clave desconocida "${k}" en ${scope}.`);
+    }
+  }
+}
+
 function validateStructuredCheck(sc, source, seen) {
   if (
     !sc ||
@@ -48,6 +87,7 @@ function validateStructuredCheck(sc, source, seen) {
   ) {
     throw new Error(`Política inválida en ${source}: structuredCheck malformado (${JSON.stringify(sc)}).`);
   }
+  rejectUnknownKeys(sc, ALLOWED_STRUCTURED_CHECK_KEYS, source, `structuredCheck "${sc.label.trim()}"`);
   const key = sc.label.trim();
   const canonical = JSON.stringify(sc);
   if (seen.has(key) && seen.get(key) !== canonical) {
@@ -60,6 +100,7 @@ export function validatePolicy(policy, source = "inline") {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
     throw new Error(`Política inválida en ${source}: debe ser un objeto JSON.`);
   }
+  rejectUnknownKeys(policy, ALLOWED_POLICY_KEYS, source, "raíz");
   if (policy.forge !== undefined && policy.forge !== "github" && policy.forge !== "none") {
     throw new Error(`Política inválida en ${source}: forge debe ser "github" o "none".`);
   }
@@ -89,6 +130,7 @@ export function validatePolicy(policy, source = "inline") {
     if (typeof policy.models !== "object" || !policy.models || Array.isArray(policy.models)) {
       throw new Error(`Política inválida en ${source}: models debe ser un objeto.`);
     }
+    rejectUnknownKeys(policy.models, ALLOWED_MODEL_ROLES, source, "models");
     for (const role of ["techLead", "advisor"]) {
       if (policy.models[role] !== undefined && !isValidModelChoice(policy.models[role])) {
         throw new Error(`Política inválida en ${source}: models.${role} inválido.`);
@@ -107,6 +149,7 @@ export function validatePolicy(policy, source = "inline") {
       if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
         throw new Error(`Política inválida en ${source}: cada riskRule debe ser un objeto.`);
       }
+      rejectUnknownKeys(rule, ALLOWED_RISK_RULE_KEYS, source, "riskRule");
       if (rule.match !== undefined) {
         if (!Array.isArray(rule.match) || rule.match.some((p) => typeof p !== "string")) {
           throw new Error(`Política inválida en ${source}: riskRule.match debe ser un array de strings.`);

@@ -224,8 +224,47 @@ export function isActiveRun(run) {
   return col === "needs_you" || col === "running";
 }
 
+export function isQueuedStop(run) {
+  return (
+    run?.status === "stopped" &&
+    typeof run?.detail === "string" &&
+    /encolad/i.test(run.detail)
+  );
+}
+
+export function stopReason(run) {
+  if (!run) return "";
+  if (typeof run.detail === "string" && run.detail.trim()) return run.detail.trim();
+  const children = Array.isArray(run.children) ? run.children : [];
+  for (const c of children) {
+    if (["stopped", "failed", "cancelled"].includes(c.status) && c.detail) return String(c.detail).trim();
+  }
+  const steps = [
+    ...(Array.isArray(run.steps) ? run.steps : []),
+    ...children.flatMap((c) => (Array.isArray(c.steps) ? c.steps : [])),
+  ];
+  for (let i = steps.length - 1; i >= 0; i--) {
+    const s = steps[i];
+    if (s.result && typeof s.result === "object" && s.result.ok === false) {
+      if (typeof s.result.error === "string" && s.result.error) return `${s.name}: ${s.result.error}`;
+      if (Array.isArray(s.result.errores) && s.result.errores.length) return `${s.name}: ${s.result.errores[0]}`;
+      if (Array.isArray(s.result.violations) && s.result.violations.length) return `${s.name}: ${s.result.violations[0]}`;
+      if (Array.isArray(s.result.results)) {
+        const failed = s.result.results.find((r) => !r.ok);
+        if (failed) return `${s.name}: ${failed.command} (${failed.timedOut ? "timeout" : `exit ${failed.exitCode}`})`;
+      }
+      return `${s.name}: verificación fallida`;
+    }
+    if (["failed", "stopped", "cancelled"].includes(s.status) && s.detail) {
+      return `${s.name}: ${s.detail}`;
+    }
+  }
+  return "";
+}
+
 export function statusLabel(run) {
   if (run.openWaits?.length) return "Necesita tu acción";
+  if (isQueuedStop(run)) return "Encolado";
   const map = {
     completed: "Completado",
     waiting: "En curso",
@@ -238,8 +277,9 @@ export function statusLabel(run) {
   return map[run.status] || run.status;
 }
 
-export function statusTone(status, hasWaits = false) {
+export function statusTone(status, hasWaits = false, detail = "") {
   if (hasWaits) return "warn";
+  if (status === "stopped" && typeof detail === "string" && /encolad/i.test(detail)) return "muted";
   if (status === "completed") return "ok";
   if (status === "running" || status === "waiting") return "info";
   if (status === "paused" || status === "failed" || status === "stopped" || status === "cancelled") return "danger";
@@ -257,10 +297,7 @@ export function resolveStepStatus(stepDef, liveStep, run, stageStatus) {
   }
   if (liveStep) {
     if (
-      (stepDef.id === "verificar-handoff" ||
-        stepDef.id === "verificar-handoff-2" ||
-        stepDef.id === "verify-diff" ||
-        stepDef.id === "checks") &&
+      stepDef.kind === "deterministic" &&
       liveStep.result &&
       typeof liveStep.result === "object" &&
       liveStep.result.ok === false
