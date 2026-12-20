@@ -1,12 +1,12 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
-import { execFileSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { gitTry } from "../../shared/git.ts";
 import { isGlobPattern, matchGlob, normalizeRelPath } from "../../shared/glob.ts";
 
 const SKIP_EXPORTS = new Set([
   "JSON", "SQL", "PII", "RPC", "API", "CLI", "DTO", "NULL", "JOIN", "LEFT", "SELECT", "GROUP", "WHERE",
-  "NULLS", "HTTP", "URL", "WABA", "WABAs", "OAuth", "CSRF", "UTC", "CSV", "HTML",
+  "NULLS", "HTTP", "URL", "OAuth", "CSRF", "UTC", "CSV", "HTML",
 ]);
 
 function collectExportsFromFile(filePath, seen = new Set()) {
@@ -93,7 +93,7 @@ function listTopLevelPrefixes(projectDir) {
   } catch {
     // Fallback to common prefixes if projectDir isn't readable
   }
-  if (dirs.length === 0) return ["apps", "packages", "scripts", "docs", "infra", "services", "dbt"];
+  if (dirs.length === 0) return ["apps", "packages", "scripts", "docs", "src", "tests"];
   return dirs.sort((a, b) => b.length - a.length);
 }
 
@@ -254,13 +254,7 @@ export function verifyHandoff(projectDir, validacion) {
         if (checkedCommits.has(hash)) continue;
         checkedCommits.add(hash);
         commitsChecked++;
-        try {
-          execFileSync("git", ["cat-file", "-e", `${hash}^{commit}`], {
-            cwd: projectDir,
-            stdio: "ignore",
-            timeout: 3000,
-          });
-        } catch {
+        if (!gitTry(projectDir, ["cat-file", "-e", `${hash}^{commit}`], 3000).ok) {
           errores.push(`Commit citado no existe en git: ${hash}`);
         }
       }

@@ -126,6 +126,12 @@
           "description": "Ejecuta requiredChecks asíncronos con timeout y tail acotado"
         },
         {
+          "id": "fingerprint-after",
+          "label": "Integridad post-check",
+          "kind": "deterministic",
+          "description": "Re-enumera untracked y verifica que los checks no mutaron el worktree"
+        },
+        {
           "id": "draft-pr",
           "label": "PR Draft",
           "kind": "deterministic",
@@ -143,7 +149,8 @@
       "edges": [
         { "from": "verify-diff", "to": "cleanup" },
         { "from": "cleanup", "to": "checks" },
-        { "from": "checks", "to": "draft-pr" },
+        { "from": "checks", "to": "fingerprint-after" },
+        { "from": "fingerprint-after", "to": "draft-pr" },
         { "from": "draft-pr", "to": "wait-ci" }
       ]
     },

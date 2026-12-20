@@ -17,7 +17,12 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
     }
     for (const b of bloqueantes) {
       const dec = revision.decisiones.find((d) => d.id === b.id);
-      if (!dec || !b.opciones.includes(dec.respuesta)) {
+      const validById =
+        dec?.optionId &&
+        Array.isArray(b.optionIds) &&
+        b.optionIds.some((o) => o.id === dec.optionId);
+      const validByLabel = dec && b.opciones.includes(dec.respuesta);
+      if (!dec || (!validById && !validByLabel)) {
         return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
       }
     }

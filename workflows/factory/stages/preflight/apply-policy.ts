@@ -1,43 +1,147 @@
-// Load and apply repository policy deterministically (0 tokens).
+// Load, strictly validate, and apply repository policy deterministically (0 tokens).
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
+
+const DEFAULT_WORKERS = {
+  "1": { instanceId: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
+  "2": {
+    instanceId: "antigravity",
+    model: "gemini-helium",
+    options: [{ id: "thought_level", value: "high" }],
+  },
+};
 
 const DEFAULT_POLICY = {
   baseBranch: "main",
+  forge: "github",
+  allowNoChecks: false,
   defaultChecks: [],
-  workerByRisk: {
-    "1": { instanceId: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
-    "2": {
-      instanceId: "antigravity",
-      model: "gemini-helium",
-      options: [{ id: "thought_level", value: "high" }],
-    },
-  },
+  workerByRisk: DEFAULT_WORKERS,
   riskRules: [],
 };
 
-function validatePolicy(policy, source) {
+function isValidModelChoice(m) {
+  if (!m || typeof m !== "object" || Array.isArray(m)) return false;
+  if (typeof m.instanceId !== "string" || !m.instanceId.trim()) return false;
+  if (typeof m.model !== "string" || !m.model.trim()) return false;
+  if (m.options !== undefined) {
+    if (!Array.isArray(m.options)) return false;
+    if (m.options.some((o) => !o || typeof o.id !== "string" || typeof o.value !== "string")) return false;
+  }
+  return true;
+}
+
+function validateStructuredCheck(sc, source, seen) {
+  if (
+    !sc ||
+    typeof sc !== "object" ||
+    Array.isArray(sc) ||
+    typeof sc.label !== "string" ||
+    !sc.label.trim() ||
+    typeof sc.bin !== "string" ||
+    !sc.bin.trim() ||
+    !Array.isArray(sc.args) ||
+    sc.args.some((a) => typeof a !== "string")
+  ) {
+    throw new Error(`Política inválida en ${source}: structuredCheck malformado (${JSON.stringify(sc)}).`);
+  }
+  const key = sc.label.trim();
+  const canonical = JSON.stringify(sc);
+  if (seen.has(key) && seen.get(key) !== canonical) {
+    throw new Error(`Política inválida en ${source}: structuredCheck "${key}" tiene definiciones en conflicto.`);
+  }
+  seen.set(key, canonical);
+}
+
+export function validatePolicy(policy, source = "inline") {
   if (!policy || typeof policy !== "object" || Array.isArray(policy)) {
     throw new Error(`Política inválida en ${source}: debe ser un objeto JSON.`);
   }
-  if (policy.riskRules !== undefined && !Array.isArray(policy.riskRules)) {
-    throw new Error(`Política inválida en ${source}: riskRules debe ser un array.`);
+  if (policy.forge !== undefined && policy.forge !== "github" && policy.forge !== "none") {
+    throw new Error(`Política inválida en ${source}: forge debe ser "github" o "none".`);
   }
-  if (policy.defaultChecks !== undefined && !Array.isArray(policy.defaultChecks)) {
-    throw new Error(`Política inválida en ${source}: defaultChecks debe ser un array.`);
+  if (policy.allowNoChecks !== undefined && typeof policy.allowNoChecks !== "boolean") {
+    throw new Error(`Política inválida en ${source}: allowNoChecks debe ser booleano.`);
   }
-  if (policy.workerByRisk !== undefined && (typeof policy.workerByRisk !== "object" || !policy.workerByRisk)) {
-    throw new Error(`Política inválida en ${source}: workerByRisk debe ser un objeto.`);
+  if (policy.defaultChecks !== undefined && (!Array.isArray(policy.defaultChecks) || policy.defaultChecks.some((c) => typeof c !== "string"))) {
+    throw new Error(`Política inválida en ${source}: defaultChecks debe ser un array de strings.`);
+  }
+  if (policy.fullCheck !== undefined && policy.fullCheck !== null && typeof policy.fullCheck !== "string") {
+    throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
+  }
+  if (policy.workerByRisk !== undefined) {
+    if (typeof policy.workerByRisk !== "object" || !policy.workerByRisk || Array.isArray(policy.workerByRisk)) {
+      throw new Error(`Política inválida en ${source}: workerByRisk debe ser un objeto.`);
+    }
+    for (const [k, v] of Object.entries(policy.workerByRisk)) {
+      if (k !== "1" && k !== "2") {
+        throw new Error(`Política inválida en ${source}: clave de workerByRisk desconocida "${k}" (usa "1" o "2").`);
+      }
+      if (!isValidModelChoice(v)) {
+        throw new Error(`Política inválida en ${source}: workerByRisk["${k}"] requiere instanceId y model válidos.`);
+      }
+    }
+  }
+  if (policy.models !== undefined) {
+    if (typeof policy.models !== "object" || !policy.models || Array.isArray(policy.models)) {
+      throw new Error(`Política inválida en ${source}: models debe ser un objeto.`);
+    }
+    for (const role of ["techLead", "advisor"]) {
+      if (policy.models[role] !== undefined && !isValidModelChoice(policy.models[role])) {
+        throw new Error(`Política inválida en ${source}: models.${role} inválido.`);
+      }
+    }
+  }
+  if (policy.contextHints !== undefined && (!Array.isArray(policy.contextHints) || policy.contextHints.some((h) => typeof h !== "string"))) {
+    throw new Error(`Política inválida en ${source}: contextHints debe ser un array de strings.`);
+  }
+  if (policy.riskRules !== undefined) {
+    if (!Array.isArray(policy.riskRules)) {
+      throw new Error(`Política inválida en ${source}: riskRules debe ser un array.`);
+    }
+    const seenStructured = new Map();
+    for (const rule of policy.riskRules) {
+      if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
+        throw new Error(`Política inválida en ${source}: cada riskRule debe ser un objeto.`);
+      }
+      if (rule.match !== undefined && (!Array.isArray(rule.match) || rule.match.some((p) => typeof p !== "string"))) {
+        throw new Error(`Política inválida en ${source}: riskRule.match debe ser un array de strings.`);
+      }
+      if (rule.risk !== undefined && rule.risk !== 1 && rule.risk !== 2) {
+        throw new Error(`Política inválida en ${source}: riskRule.risk debe ser el entero 1 o 2 (recibido: ${JSON.stringify(rule.risk)}).`);
+      }
+      if (rule.checks !== undefined && (!Array.isArray(rule.checks) || rule.checks.some((c) => typeof c !== "string"))) {
+        throw new Error(`Política inválida en ${source}: riskRule.checks debe ser un array de strings.`);
+      }
+      if (rule.structuredChecks !== undefined) {
+        if (!Array.isArray(rule.structuredChecks)) {
+          throw new Error(`Política inválida en ${source}: riskRule.structuredChecks debe ser un array.`);
+        }
+        for (const sc of rule.structuredChecks) validateStructuredCheck(sc, source, seenStructured);
+      }
+    }
   }
 }
 
-export function loadRepoPolicy(projectDir) {
+export function resolveModel(role, risk = 1, overrides = {}, policy = {}, defaultModels = {}) {
+  if (role === "techLead") {
+    return overrides.techLeadModel || policy?.models?.techLead || defaultModels.techLead || DEFAULT_WORKERS["2"];
+  }
+  if (role === "advisor") {
+    return overrides.advisorModel || policy?.models?.advisor || defaultModels.advisor || DEFAULT_WORKERS["2"];
+  }
+  const map = policy?.workerByRisk || {};
+  const key = String(risk === 2 ? 2 : 1);
+  return map[key] || DEFAULT_WORKERS[key] || DEFAULT_WORKERS["2"];
+}
+
+export function loadRepoPolicy(projectDir, overrides = {}) {
+  const repoName = basename(projectDir);
   const candidates = [
     join(projectDir, ".t3", "factory.policy.json"),
-    join(homedir(), ".t3", "workflows", "factory", "policies", `${basename(projectDir)}.json`),
-    join(homedir(), ".t3", "workflows", "policies", `${basename(projectDir)}.json`),
+    ...getGlobalPoliciesDirs().map((dir) => join(dir, `${repoName}.json`)),
   ];
   for (const p of candidates) {
     if (!existsSync(p)) continue;
@@ -50,17 +154,19 @@ export function loadRepoPolicy(projectDir) {
     validatePolicy(parsed, p);
     return { source: p, policy: parsed };
   }
+  if (overrides.policy) {
+    validatePolicy(overrides.policy, "override");
+    return { source: "override", policy: overrides.policy };
+  }
   return { source: "defaults", policy: DEFAULT_POLICY };
 }
 
 function deriveTaskId(payload) {
   const raw = String(payload?.task || "");
   const firstLine = raw.split(/\r?\n/, 1)[0] || "";
-  // 1) Explicit label if short & safe
   if (typeof payload?.label === "string" && /^[a-z0-9][a-z0-9._-]{2,48}$/i.test(payload.label.trim())) {
     return payload.label.trim().toLowerCase();
   }
-  // 2) Heading style "# Task P1: enable ..." -> "p1-enable-..."
   const heading = firstLine.match(/^#+\s*task\s+([a-z0-9]+)\s*[:\-]\s*(.+)$/i);
   if (heading) {
     const slug = heading[2]
@@ -70,7 +176,6 @@ function deriveTaskId(payload) {
       .slice(0, 32);
     return `${heading[1].toLowerCase()}-${slug}`.replace(/-$/, "");
   }
-  // 3) Bead-style ID on first line only (avoids matching paths like ~/wiki/... in body)
   const firstClean = firstLine.replace(/~?\/[^\s)]+/g, " ");
   const mb = firstClean.match(/\b([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b/i);
   if (mb) return mb[1].toLowerCase();
@@ -78,23 +183,22 @@ function deriveTaskId(payload) {
 }
 
 function deriveBranch(taskId, kind) {
-  const base = (taskId || `task-${Date.now().toString(36)}`).replace(/[^a-z0-9]+/gi, "-").replace(/^-|-$/g, "").toLowerCase();
+  const base = (taskId || `task-${Date.now().toString(36)}`)
+    .replace(/[^a-z0-9]+/gi, "-")
+    .replace(/^-|-$/g, "")
+    .toLowerCase();
   return kind === "review-fixes" ? `fix/${base}` : `feat/${base}`;
 }
 
-export function applyPolicy(projectDir, validacion, payload = {}) {
-  const { source, policy } = loadRepoPolicy(projectDir);
-  const allowedRaw = Array.isArray(validacion.allowedPaths) ? validacion.allowedPaths : [];
-  const stayClearRaw = Array.isArray(validacion.stayClearPaths) ? validacion.stayClearPaths : [];
-
-  // Normalize strictly before matching rules (prevents e.g. `src/./control-plane.ts` downgrading risk)
+export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}) {
+  const { source, policy } = loadRepoPolicy(projectDir, overrides);
   const allowed = [];
-  for (const p of allowedRaw) {
+  for (const p of Array.isArray(validacion.allowedPaths) ? validacion.allowedPaths : []) {
     const n = normalizeRelPath(p);
     if (n.ok) allowed.push(n.path);
   }
   const stayClear = [];
-  for (const p of stayClearRaw) {
+  for (const p of Array.isArray(validacion.stayClearPaths) ? validacion.stayClearPaths : []) {
     const n = normalizeRelPath(p);
     if (n.ok) stayClear.push(n.path);
   }
@@ -106,7 +210,7 @@ export function applyPolicy(projectDir, validacion, payload = {}) {
   const riskReasons = [];
   const checks = new Set(Array.isArray(policy.defaultChecks) ? policy.defaultChecks : []);
   const structuredChecks = [];
-  const seenStructured = new Map();
+  const seenStructured = new Set();
 
   for (const rule of Array.isArray(policy.riskRules) ? policy.riskRules : []) {
     const patterns = Array.isArray(rule.match) ? rule.match : [];
@@ -120,52 +224,33 @@ export function applyPolicy(projectDir, validacion, payload = {}) {
     if (rule.requiresFullCheck === true) requiresFullCheck = true;
     if (rule.reason && !riskReasons.includes(rule.reason)) riskReasons.push(rule.reason);
     for (const c of Array.isArray(rule.checks) ? rule.checks : []) checks.add(c);
-    if (rule.structuredChecks !== undefined && !Array.isArray(rule.structuredChecks)) {
-      throw new Error(`Política inválida en ${source}: structuredChecks debe ser un array.`);
-    }
     for (const sc of Array.isArray(rule.structuredChecks) ? rule.structuredChecks : []) {
-      if (
-        !sc ||
-        typeof sc !== "object" ||
-        Array.isArray(sc) ||
-        typeof sc.label !== "string" ||
-        !sc.label.trim() ||
-        typeof sc.bin !== "string" ||
-        !sc.bin.trim() ||
-        !Array.isArray(sc.args) ||
-        sc.args.some((a) => typeof a !== "string")
-      ) {
-        throw new Error(`Política inválida en ${source}: structuredCheck malformado (${JSON.stringify(sc)}).`);
-      }
       const key = sc.label.trim();
-      const canonical = JSON.stringify(sc);
-      if (seenStructured.has(key)) {
-        if (seenStructured.get(key) !== canonical) {
-          throw new Error(`Política inválida en ${source}: structuredCheck "${key}" tiene definiciones en conflicto.`);
-        }
-        continue;
+      if (!seenStructured.has(key)) {
+        seenStructured.add(key);
+        structuredChecks.push(sc);
       }
-      seenStructured.set(key, canonical);
-      structuredChecks.push(sc);
     }
   }
 
   const riskLevel = Math.max(suggested, riskFloor);
   if (riskLevel === 2) requiresNegativeTest = true;
 
-  const fullCheck = typeof policy.fullCheck === "string" && policy.fullCheck.trim()
-    ? policy.fullCheck.trim()
-    : null;
-  if (requiresFullCheck && fullCheck) {
+  const fullCheck =
+    typeof policy.fullCheck === "string" && policy.fullCheck.trim()
+      ? policy.fullCheck.trim()
+      : null;
+  if (requiresFullCheck) {
+    if (!fullCheck) {
+      throw new Error(`Política inválida en ${source}: requiresFullCheck es true pero fullCheck no está definido.`);
+    }
     checks.add(fullCheck);
   }
-  if (checks.size === 0 && fullCheck) {
+  if (checks.size === 0 && structuredChecks.length === 0 && fullCheck) {
     checks.add(fullCheck);
   }
 
-  const workerMap =
-    policy.workerByRisk && typeof policy.workerByRisk === "object" ? policy.workerByRisk : {};
-  const workerCfg = workerMap[String(riskLevel)] || workerMap["1"] || DEFAULT_POLICY.workerByRisk["1"];
+  const workerCfg = resolveModel("worker", riskLevel, payload, policy);
   const worker = {
     instanceId: workerCfg.instanceId,
     model: workerCfg.model,
@@ -190,6 +275,11 @@ export function applyPolicy(projectDir, validacion, payload = {}) {
     prNumber,
     baseBranch: typeof policy.baseBranch === "string" ? policy.baseBranch : "main",
     baseShaOverride,
+    forge: policy.forge === "none" ? "none" : "github",
+    allowNoChecks: policy.allowNoChecks === true,
+    ...(Array.isArray(policy.contextHints) && policy.contextHints.length > 0
+      ? { contextHints: policy.contextHints }
+      : {}),
     riskSuggested: suggested,
     riskFloor,
     riskLevel,

@@ -2,7 +2,8 @@
 import { spawn } from "node:child_process";
 import { copyFileSync, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { writeArtifact } from "../../shared/telemetry.ts";
+import { gitTry } from "../../shared/git.ts";
+import { scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 
 const TAIL_BYTES = 8192;
 const RUN_SCRIPT_RE = /^(bun|npm|pnpm)\s+run\s+([A-Za-z0-9:._-]+)$/;
@@ -53,7 +54,19 @@ function appendTail(prev, chunk) {
   return combined.slice(combined.length - TAIL_BYTES);
 }
 
-function loadScripts(worktreePath) {
+function loadScripts(worktreePath, baseSha = null) {
+  // Prefer package.json from baseSha so a worker cannot rewrite scripts to bypass checks.
+  if (baseSha) {
+    const res = gitTry(worktreePath, ["show", `${baseSha}:package.json`], 5000);
+    if (res.ok && res.stdout) {
+      try {
+        const pkg = JSON.parse(res.stdout);
+        return pkg && typeof pkg.scripts === "object" && pkg.scripts ? pkg.scripts : {};
+      } catch {
+        return null;
+      }
+    }
+  }
   const pkgPath = join(worktreePath, "package.json");
   if (!existsSync(pkgPath)) return null;
   try {
@@ -138,16 +151,49 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
       cmds.push(trimmed);
     }
   }
-  if (politica.requiresFullCheck && politica.fullCheck) {
+  if (politica.requiresFullCheck) {
+    if (!politica.fullCheck) {
+      return {
+        ok: false,
+        results: [
+          {
+            command: "requiresFullCheck",
+            exitCode: null,
+            durationMs: 0,
+            timedOut: false,
+            ok: false,
+            stdoutTail: "",
+            stderrTail: "requiresFullCheck es true, pero politica.fullCheck no está definido.",
+          },
+        ],
+      };
+    }
     const fc = String(politica.fullCheck).trim();
     if (fc && !seen.has(fc)) cmds.push(fc);
   }
   const structured = Array.isArray(politica.structuredChecks) ? politica.structuredChecks : [];
   if (cmds.length === 0 && structured.length === 0) {
-    return { ok: true, results: [] };
+    if (politica.allowNoChecks === true) {
+      return { ok: true, results: [] };
+    }
+    return {
+      ok: false,
+      results: [
+        {
+          command: "policy-checks",
+          exitCode: null,
+          durationMs: 0,
+          timedOut: false,
+          ok: false,
+          stdoutTail: "",
+          stderrTail: "No hay checks configurados para esta política (define checks/structuredChecks o allowNoChecks: true).",
+        },
+      ],
+    };
   }
 
-  const scripts = loadScripts(worktreePath);
+  const scripts = loadScripts(worktreePath, overrides.baseSha || null);
+  const iteration = overrides.iteration ?? 1;
   const results = [];
 
   for (const command of cmds) {
@@ -213,7 +259,12 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
       const logBody =
         `COMMAND: ${command}\nEXIT: ${outcome.exitCode}  TIMED_OUT: ${outcome.timedOut}  DURATION_MS: ${outcome.durationMs}\n` +
         `\n--- STDOUT ---\n${outcome.stdoutFull}\n\n--- STDERR ---\n${outcome.stderrFull}\n`;
-      writeArtifact(overrides.rootRunId, `checks/${results.length + 1}-${slug}.log`, logBody, overrides.runsRoot);
+      writeArtifact(
+        overrides.rootRunId,
+        scopedArtifactPath(`checks/${results.length + 1}-${slug}.log`, { iteration }),
+        logBody,
+        overrides.runsRoot,
+      );
     }
     results.push({
       command,
@@ -299,7 +350,12 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
       const logBody =
         `COMMAND: ${label}\nARGV: ${JSON.stringify([bin, ...args])}\nCWD: ${sc.cwd || "."}\nEXIT: ${outcome.exitCode}  TIMED_OUT: ${outcome.timedOut}  DURATION_MS: ${outcome.durationMs}\n` +
         `\n--- STDOUT ---\n${outcome.stdoutFull}\n\n--- STDERR ---\n${outcome.stderrFull}\n`;
-      writeArtifact(overrides.rootRunId, `checks/${results.length + 1}-${slug}.log`, logBody, overrides.runsRoot);
+      writeArtifact(
+        overrides.rootRunId,
+        scopedArtifactPath(`checks/${results.length + 1}-${slug}.log`, { iteration }),
+        logBody,
+        overrides.runsRoot,
+      );
     }
     results.push({
       command: label,

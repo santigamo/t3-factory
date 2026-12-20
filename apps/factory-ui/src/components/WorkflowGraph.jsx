@@ -107,6 +107,7 @@ const STEP_POSITIONS = {
   "verify-diff": { x: 20, y: 46 },
   cleanup: { x: 218, y: 46 },
   checks: { x: 416, y: 46 },
+  "fingerprint-after": { x: 20, y: 158 },
   "draft-pr": { x: 218, y: 158 },
   "wait-ci": { x: 416, y: 158 },
   // 04 · Inspección (review)
@@ -215,9 +216,9 @@ export default function WorkflowGraph({
           stepDef.kind === "agent"
             ? shortModelName(live?.metrics?.models?.[0]) ||
               (stepDef.id === "tech-lead"
-                ? "gemini-helium-high"
+                ? shortModelName(run?.input?.techLeadModel?.model) || null
                 : stepDef.id === "advise-blockers"
-                  ? "gemini-4-neon-high"
+                  ? shortModelName(run?.input?.advisorModel?.model) || null
                   : stepDef.id === "implement" && pol?.worker?.model
                     ? shortModelName(pol.worker.model)
                     : null)
@@ -292,26 +293,40 @@ export default function WorkflowGraph({
     const revActive =
       Boolean(findStep(run, "revision-humana")) ||
       (run?.openWaits || []).some((w) => w.name === "revision-humana");
-    const reworkRan = (run?.children || []).some((c) => c.workflow === "implementation-fix" || c.parentWait === "implementation-fix");
+    const reworkRan = (run?.children || []).some(
+      (c) => (c.parentWait || "").includes("implementation-fix") || c.workflow === "implementation-fix",
+    );
 
-    const crossEdges = [
-      { id: "cross-01-02", source: "detectar-conflictos", target: "prepare-worktree", dim: revActive },
-      ...(revActive ? [{ id: "cross-01b-02", source: "revision-humana", target: "prepare-worktree", dim: false }] : []),
-      { id: "cross-02-03", source: "implement", target: "verify-diff", dim: false },
-      { id: "cross-03-04", source: "wait-ci", target: "review-panel", dim: true },
-      { id: "cross-04-05", source: "filter-findings", target: "merge-staging", dim: true },
-      { id: "cross-05-06", source: "merge-staging", target: "manual-release", dim: true },
-      {
-        id: "cross-rework-04-02",
-        source: "filter-findings",
-        target: "implement",
-        sourceHandle: "bottom",
-        targetHandle: "bottom-target",
-        label: "1 arreglo",
-        conditional: true,
-        active: reworkRan,
-      },
-    ];
+    const crossEdges = Array.isArray(topology?.stageEdges) && topology.stageEdges.length > 0
+      ? topology.stageEdges.map((se) => ({
+          id: `cross-${se.from}-${se.to}`,
+          source: se.from,
+          target: se.to,
+          label: se.label,
+          conditional: Boolean(se.conditional),
+          sourceHandle: se.conditional ? "bottom" : undefined,
+          targetHandle: se.conditional ? "bottom-target" : undefined,
+          active: se.conditional ? reworkRan : false,
+          dim: Boolean(se.dim) || (se.from === "detectar-conflictos" && revActive),
+        }))
+      : [
+          { id: "cross-01-02", source: "detectar-conflictos", target: "prepare-worktree", dim: revActive },
+          ...(revActive ? [{ id: "cross-01b-02", source: "revision-humana", target: "prepare-worktree", dim: false }] : []),
+          { id: "cross-02-03", source: "implement", target: "verify-diff", dim: false },
+          { id: "cross-03-04", source: "wait-ci", target: "review-panel", dim: true },
+          { id: "cross-04-05", source: "filter-findings", target: "merge-staging", dim: true },
+          { id: "cross-05-06", source: "merge-staging", target: "manual-release", dim: true },
+          {
+            id: "cross-rework-04-02",
+            source: "filter-findings",
+            target: "implement",
+            sourceHandle: "bottom",
+            targetHandle: "bottom-target",
+            label: "1 arreglo",
+            conditional: true,
+            active: reworkRan,
+          },
+        ];
 
     for (const ce of crossEdges) {
       const srcSt = statusByStep[ce.source];

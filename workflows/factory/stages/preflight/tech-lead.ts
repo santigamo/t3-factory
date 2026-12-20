@@ -1,9 +1,12 @@
 // Tech Lead agent (read-only): reads raw context, validates task, proposes scope.
-function buildTechLeadPrompt(task) {
+function buildTechLeadPrompt(task, contextHints = []) {
+  const extraHints = contextHints.length
+    ? `\n\nPISTAS DEL PROYECTO:\n${contextHints.map((h) => `- ${h}`).join("\n")}`
+    : "";
   return (
     "Eres el Tech Lead revisando una tarea (con su plan) antes de pasársela a un desarrollador.\n\n" +
     "REGLA: SOLO LECTURA. No edites, crees ni borres ningún archivo. Responde siempre en español y cita rutas relativas completas desde la raíz del repo.\n\n" +
-    "1. CONTEXTO (progresivo y quirúrgico): parte siempre de la fuente más cruda (código, git y tests reales antes que docs o resúmenes). Empieza por el ticket, su épica/hermanas (`bd show <id>`), `AGENTS.md` y los archivos/símbolos directamente tocados. Si la tarea elimina o cambia un símbolo, variable o flag, haz `grep` de sus referencias en `*.md` para no dejar ningún doc desfasado fuera de `allowedPaths`; si habilita una capacidad ya existente en un módulo/componente hermano, incluye también el doc de ese módulo. Si un archivo a ampliar ya es largo (cerca del límite de líneas del repo), incluye un helper hermano en `allowedPaths` si ayuda a mantenerlo modular. Usa `grep` y rangos de líneas en archivos grandes (>500 líneas); evita listados globales (`bd list`) si el ticket ya nombra su épica. Consulta `~/wiki` o `gh` solo si aportan decisiones previas o si el ticket los cita. Lista en `fuentesConsultadas` solo lo que leíste de verdad.\n\n" +
+    "1. CONTEXTO (progresivo y quirúrgico): parte siempre de la fuente más cruda (código, git y tests reales antes que docs o resúmenes). Empieza por el ticket, su contexto/hermanas en el tracker del repo si existe, `AGENTS.md` y los archivos/símbolos directamente tocados. Si la tarea elimina o cambia un símbolo, variable o flag, haz `grep` de sus referencias en `*.md` para no dejar ningún doc desfasado fuera de `allowedPaths`; si habilita una capacidad ya existente en un módulo/componente hermano, incluye también el doc de ese módulo. Si un archivo a ampliar ya es largo (cerca del límite de líneas del repo), incluye un helper hermano en `allowedPaths` si ayuda a mantenerlo modular. Usa `grep` y rangos de líneas en archivos grandes (>500 líneas). Lista en `fuentesConsultadas` solo lo que leíste de verdad.\n\n" +
     "2. VEREDICTO Y ALCANCE:\n" +
     "- `veredicto`: `implementar` (lista, `bloqueantes: []`), `revisar` (requiere ≥1 bloqueante) o `yaResuelto` (ya existe en main; recomienda cerrar sin ampliar alcance).\n" +
     "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo.\n" +
@@ -19,7 +22,7 @@ function buildTechLeadPrompt(task) {
     "- Respeta límites y requisitos literales del ticket/épica; no inventes tolerancias ni recortes cobertura pedida. No sustituyas ni omitas un criterio explícito de aceptación o verificación del ticket: si crees que no aplica o no es viable, escálalo en `bloqueantes`.\n" +
     "- No reportes como bloqueante que un archivo/símbolo nuevo aún no exista.\n" +
     "- Mantén el JSON total por debajo de ~5 KB.\n\n" +
-    `TAREA:\n${task}`
+    `TAREA:\n${task}${extraHints}`
   );
 }
 

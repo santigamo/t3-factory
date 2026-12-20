@@ -1,0 +1,84 @@
+import { describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { applyPolicy, resolveModel, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+
+function withTmpPolicy(policyObj, fn) {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-pol-"));
+  try {
+    fs.mkdirSync(path.join(tmp, ".t3"), { recursive: true });
+    fs.writeFileSync(path.join(tmp, ".t3", "factory.policy.json"), JSON.stringify(policyObj));
+    return fn(tmp);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
+
+describe("applyPolicy & validatePolicy", () => {
+  test("rejects string risk '2' instead of silently downgrading to 1", () => {
+    expect(() =>
+      validatePolicy({ riskRules: [{ match: ["src/**"], risk: "2" }] }),
+    ).toThrow(/entero 1 o 2/);
+  });
+
+  test("rejects malformed and conflicting structuredChecks even when unmatched", () => {
+    expect(() =>
+      validatePolicy({
+        riskRules: [{ match: ["never/**"], structuredChecks: [{ label: "x", bin: "node", args: [123] }] }],
+      }),
+    ).toThrow(/malformado/);
+
+    expect(() =>
+      validatePolicy({
+        riskRules: [
+          { match: ["a/**"], structuredChecks: [{ label: "dup", bin: "node", args: ["-v"] }] },
+          { match: ["b/**"], structuredChecks: [{ label: "dup", bin: "node", args: ["-e", "1"] }] },
+        ],
+      }),
+    ).toThrow(/conflicto/);
+  });
+
+  test("fails closed when requiresFullCheck is true without fullCheck", () => {
+    withTmpPolicy(
+      { riskRules: [{ match: ["src/**"], risk: 2, requiresFullCheck: true }] },
+      (dir) => {
+        expect(() =>
+          applyPolicy(dir, { allowedPaths: ["src/a.ts"], stayClearPaths: [], riskSuggested: 1 }),
+        ).toThrow(/fullCheck/);
+      },
+    );
+  });
+
+  test("partial workerByRisk falls back to risk-2 default for risk 2 (not risk 1)", () => {
+    const picked = resolveModel("worker", 2, {}, {
+      workerByRisk: { "1": { instanceId: "opencode", model: "cheap-model" } },
+    });
+    expect(picked.model).not.toBe("cheap-model");
+    expect(picked.instanceId).toBe("antigravity");
+  });
+
+  test("supports forge: none, contextHints, and heading taskId without leaking body paths", () => {
+    withTmpPolicy(
+      {
+        baseBranch: "main",
+        forge: "none",
+        defaultChecks: ["pnpm run check"],
+        contextHints: ["Always inspect contracts/ first"],
+        riskRules: [{ match: ["infra/**"], risk: 2, checks: ["pnpm --filter @org/infra test"] }],
+      },
+      (dir) => {
+        const res = applyPolicy(
+          dir,
+          { allowedPaths: ["infra/src/main.ts"], stayClearPaths: [], riskSuggested: 1 },
+          { task: "# Task P1: enable trigger\nSee ~/some-wiki/doc.md" },
+        );
+        expect(res.forge).toBe("none");
+        expect(res.riskLevel).toBe(2);
+        expect(res.taskId).toBe("p1-enable-trigger");
+        expect(res.contextHints).toEqual(["Always inspect contracts/ first"]);
+        expect(res.requiredChecks).toEqual(["pnpm run check", "pnpm --filter @org/infra test"]);
+      },
+    );
+  });
+});

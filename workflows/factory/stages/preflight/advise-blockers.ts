@@ -3,11 +3,11 @@
 function buildAdvisorPrompt(payload, bloqueante, validacion) {
   const notas = (validacion.notas || []).map((n) => `- ${n}`).join("\n") || "- Ninguna.";
   return (
-    "Eres el revisor senior (**Gemini Neon**) evaluando EN SOLO LECTURA una duda bloqueante detectada por el Tech Lead antes de interrumpir la revisión humana.\n\n" +
+    "Eres el revisor senior evaluando EN SOLO LECTURA una duda bloqueante detectada por el Tech Lead antes de interrumpir la revisión humana.\n\n" +
     "REGLAS:\n" +
     "- SOLO LECTURA. No edites, crees ni borres ningún archivo.\n" +
     "- Responde siempre en español claro, directo y accionable.\n" +
-    "- Verifica en el repo real (código, git, tests, `bd show`) antes de recomendar. No te fíes a ciegas del resumen del Tech Lead.\n" +
+    "- Verifica en el repo real (código, git, tests y tracker del repo si existe) antes de recomendar. No te fíes a ciegas del resumen del Tech Lead.\n" +
     "- `opcionRecomendada` DEBE coincidir exactamente con una de las cadenas de `opciones`.\n" +
     "- Si la duda es innecesaria / resoluble con evidencia o convención del repo, marca `veredicto: \"sobrebloqueo\"`.\n" +
     "- `explicacion` (2-4 frases): por qué recomiendas esa opción y qué riesgo concreto evita.\n" +

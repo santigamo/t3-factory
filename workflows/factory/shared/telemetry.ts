@@ -1,8 +1,8 @@
-// Lightweight local per-run telemetry & artifact store (P1).
-// Writes private files under ~/.t3/factory-runs/<rootRunId>/ with recursive secret redaction.
+// Lightweight local per-run telemetry & artifact store.
+// Writes private files (0o700/0o600) under <T3_HOME>/factory-runs/<rootRunId>/ with recursive secret redaction.
+// Note: redacted `changes.patch` is a review artifact only — never use it as a source for git apply/commit.
 // Never throws into workflow control flow.
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import {
   appendFileSync,
   existsSync,
@@ -12,11 +12,13 @@ import {
   statSync,
   writeFileSync,
 } from "node:fs";
-import { homedir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
+import { gitTry } from "./git.ts";
+import { getRunsRoot, resolveT3Home } from "./paths.ts";
 
-const DEFAULT_RUNS_ROOT = join(homedir(), ".t3", "factory-runs");
-const WORKFLOW_ROOT = join(homedir(), ".t3", "workflows");
+const WORKFLOW_ROOT = join(resolveT3Home(), "workflows");
+const FACTORY_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
 const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
@@ -101,7 +103,16 @@ export function computeWorkflowHash(workflowRoot = WORKFLOW_ROOT) {
   }
 }
 
-export function getRunDir(rootRunId, runsRoot = DEFAULT_RUNS_ROOT) {
+const LOADED_FACTORY_COMMIT = (() => {
+  const r = gitTry(FACTORY_MODULE_DIR, ["rev-parse", "HEAD"], 3000);
+  return r.ok && r.stdout ? r.stdout : null;
+})();
+
+export function getLoadedFactoryCommit() {
+  return LOADED_FACTORY_COMMIT;
+}
+
+export function getRunDir(rootRunId, runsRoot = getRunsRoot()) {
   const cleaned = String(rootRunId || "").replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 80);
   if (!cleaned || cleaned === "." || cleaned === ".." || cleaned.includes("..")) return null;
   const base = resolve(runsRoot);
@@ -115,19 +126,23 @@ function ensureDirs(runDir) {
 }
 
 function readGitHeadSafe(projectDir) {
-  try {
-    return execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: projectDir,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      timeout: 3000,
-    }).trim();
-  } catch {
-    return null;
-  }
+  const r = gitTry(projectDir, ["rev-parse", "HEAD"], 3000);
+  return r.ok && r.stdout ? r.stdout : null;
 }
 
-export function initRunTelemetry(rootRunId, payload, extra = {}, runsRoot = DEFAULT_RUNS_ROOT) {
+// Builds an iteration-scoped artifact path when `iteration` is provided (prevents rework overwriting evidence).
+export function scopedArtifactPath(relPath, { stage = null, iteration = null } = {}) {
+  const cleanRel = String(relPath || "").replace(/^\/+/, "");
+  if (stage && typeof iteration === "number" && iteration >= 1) {
+    return `${stage}/iter-${iteration}/${cleanRel}`;
+  }
+  if (typeof iteration === "number" && iteration >= 2) {
+    return `iter-${iteration}/${cleanRel}`;
+  }
+  return cleanRel;
+}
+
+export function initRunTelemetry(rootRunId, payload, extra = {}, runsRoot = getRunsRoot()) {
   try {
     const runDir = getRunDir(rootRunId, runsRoot);
     if (!runDir) return null;
@@ -143,20 +158,27 @@ export function initRunTelemetry(rootRunId, payload, extra = {}, runsRoot = DEFA
         label: payload?.label || null,
         gitHeadAtStart: payload?.project ? readGitHeadSafe(payload.project) : null,
         workflowHash: computeWorkflowHash(),
+        factoryCommit: getLoadedFactoryCommit(),
         defaultModels: extra.defaultModels || null,
         taskHash: sha256Short(payload?.task || ""),
         taskPreview: redactSecrets(String(payload?.task || "").slice(0, 500)),
       };
       writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), { mode: 0o600 });
     }
-    appendEventOnce(rootRunId, "factory.started", "factory.started", { kind: payload?.kind || "new", project: payload?.project || null }, runsRoot);
+    appendEventOnce(
+      rootRunId,
+      "factory.started",
+      "factory.started",
+      { kind: payload?.kind || "new", project: payload?.project || null },
+      runsRoot,
+    );
     return runDir;
   } catch {
     return null;
   }
 }
 
-export function updateManifest(rootRunId, patch, runsRoot = DEFAULT_RUNS_ROOT) {
+export function updateManifest(rootRunId, patch, runsRoot = getRunsRoot()) {
   try {
     const runDir = getRunDir(rootRunId, runsRoot);
     if (!runDir) return;
@@ -187,12 +209,12 @@ function hasEventKey(eventsPath, key) {
   return false;
 }
 
-export function appendEvent(rootRunId, event, data = {}, runsRoot = DEFAULT_RUNS_ROOT) {
+export function appendEvent(rootRunId, event, data = {}, runsRoot = getRunsRoot()) {
   return appendEventOnce(rootRunId, null, event, data, runsRoot);
 }
 
 // Replay-safe event append: deduplicates by `eventKey` if already written to events.jsonl.
-export function appendEventOnce(rootRunId, eventKey, event, data = {}, runsRoot = DEFAULT_RUNS_ROOT) {
+export function appendEventOnce(rootRunId, eventKey, event, data = {}, runsRoot = getRunsRoot()) {
   try {
     const runDir = getRunDir(rootRunId, runsRoot);
     if (!runDir) return false;
@@ -213,7 +235,7 @@ export function appendEventOnce(rootRunId, eventKey, event, data = {}, runsRoot 
   }
 }
 
-export function writeArtifact(rootRunId, relPath, content, runsRoot = DEFAULT_RUNS_ROOT) {
+export function writeArtifact(rootRunId, relPath, content, runsRoot = getRunsRoot()) {
   try {
     const runDir = getRunDir(rootRunId, runsRoot);
     if (!runDir) return null;
@@ -237,7 +259,7 @@ export function policyHashOf(policySource) {
   return hashFileSafe(policySource);
 }
 
-export function listArtifacts(rootRunId, runsRoot = DEFAULT_RUNS_ROOT) {
+export function listArtifacts(rootRunId, runsRoot = getRunsRoot()) {
   try {
     const runDir = getRunDir(rootRunId, runsRoot);
     if (!runDir || !existsSync(runDir)) return [];

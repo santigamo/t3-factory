@@ -1,34 +1,64 @@
-// Simple relative path normalization and glob matching.
-// Supports `**`, `*`, and directory prefixes ending with `/`.
-import { posix } from "node:path";
+// Minimal path normalization and glob matching (no external deps).
 
 export function normalizeRelPath(raw) {
-  if (typeof raw !== "string") return { ok: false, error: "ruta no es string" };
-  const trimmed = raw.trim();
-  if (!trimmed) return { ok: false, error: "ruta vacía" };
-  if (trimmed.includes("\\")) return { ok: false, error: `barra invertida no permitida: "${raw}"` };
-  if (trimmed.startsWith("/")) return { ok: false, error: `ruta absoluta no permitida: "${raw}"` };
-  const norm = posix.normalize(trimmed);
-  if (!norm || norm === ".") return { ok: false, error: `ruta vacía o raíz: "${raw}"` };
-  if (norm === ".." || norm.startsWith("../")) {
-    return { ok: false, error: `ruta escapa del repo: "${raw}"` };
+  if (typeof raw !== "string") return { ok: false, reason: "no es string" };
+  const s = raw.trim().replaceAll("\\", "/");
+  if (!s) return { ok: false, reason: "vacía" };
+  if (s.includes("\0")) return { ok: false, reason: "carácter nulo" };
+  if (s.startsWith("/") || /^[A-Za-z]:\//.test(s)) return { ok: false, reason: "debe ser relativa" };
+  if (s.includes("//")) return { ok: false, reason: "barra doble" };
+  const hadTrailingSlash = s.endsWith("/");
+  const trimmed = hadTrailingSlash ? s.slice(0, -1) : s;
+  const parts = trimmed.split("/");
+  if (parts.some((p) => p === "" || p === "." || p === "..")) {
+    return { ok: false, reason: "sin normalizar ('.' o '..')" };
   }
-  return { ok: true, path: norm };
+  return { ok: true, path: hadTrailingSlash ? `${parts.join("/")}/` : parts.join("/") };
 }
 
 export function isGlobPattern(p) {
-  return /[*?\[]/.test(String(p || ""));
+  return typeof p === "string" && (p.endsWith("/") || /[*?\[]/.test(p));
 }
 
-export function matchGlob(pattern, relPath) {
-  const normP = posix.normalize(String(pattern || "").trim().replace(/\\/g, "/"));
-  const normF = posix.normalize(String(relPath || "").trim().replace(/\\/g, "/"));
-  if (!normP || normP === ".") return false;
-  if (normP.endsWith("/")) return normF.startsWith(normP);
-  const reStr = normP
-    .replace(/[.+^${}()|[\]\\]/g, "\\$&")
-    .replace(/\*\*/g, "__GLOBSTAR__")
-    .replace(/\*/g, "[^/]*")
-    .replace(/__GLOBSTAR__/g, ".*");
-  return new RegExp(`^${reStr}$`).test(normF);
+export function matchGlob(pattern, target) {
+  const np = normalizeRelPath(pattern);
+  const nt = normalizeRelPath(target);
+  if (!np.ok || !nt.ok) return false;
+  const pat = np.path;
+  const tgt = nt.path;
+  if (pat.endsWith("/")) {
+    return tgt.startsWith(pat);
+  }
+  // Convert glob safely:
+  //   **/* -> (?:.+/)?  (so `src/**/x.ts` matches both `src/x.ts` and `src/a/b/x.ts`)
+  //   **/  -> (?:.+/)?
+  //   **   -> .*
+  //   *    -> [^/]*
+  //   ?    -> [^/]
+  //   regex metachars (including `[` / `]`) escaped literally
+  let re = "^";
+  for (let i = 0; i < pat.length; i++) {
+    const ch = pat[i];
+    if (ch === "*") {
+      if (pat[i + 1] === "*") {
+        if (pat[i + 2] === "/") {
+          re += "(?:.+/)?";
+          i += 2;
+        } else {
+          re += ".*";
+          i += 1;
+        }
+      } else {
+        re += "[^/]*";
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else if (/[.+^${}()|[\]\\]/.test(ch)) {
+      re += `\\${ch}`;
+    } else {
+      re += ch;
+    }
+  }
+  re += "$";
+  return new RegExp(re).test(tgt);
 }

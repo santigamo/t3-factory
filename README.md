@@ -4,11 +4,11 @@ A durable, policy-driven software factory built on [T3 Code](https://t3.codes/) 
 
 ## Status
 
-Currently implemented and validated end-to-end (Stages 01–03 local):
+Implemented and validated end-to-end (Stages 01–03 local):
 
-1. **`preflight` (`pre-check`)** — Read-only Tech Lead analysis, deterministic handoff linter (`verify-handoff`), repo policy engine (`apply-policy`), open PR overlap detection (`detect-pr-conflicts`), parallel blocker advisor, and human review gate.
-2. **`implementation`** — Isolated git worktree creation (`prepare-worktree`) and scoped worker execution (`implement`) with strict `allowedPaths` / `stayClearPaths`.
-3. **`validation` (local)** — Deterministic diff & scope verifier (`verify-diff`), complete `changes.patch` capture (including untracked files), non-shell check runner (`checks` supporting npm/pnpm/bun scripts, `pnpm --filter <pkg> <action>`, and structured `argv` checks with canonical symlink containment), and post-check fingerprint re-verification.
+1. **`preflight` (`pre-check`)** — Read-only Tech Lead analysis, deterministic handoff linter (`verify-handoff`), strict fail-closed policy engine (`apply-policy`), Forge PR overlap check (`detect-pr-conflicts`, supports `github` or `none`), parallel blocker advisor, and human review gate with stable option IDs.
+2. **`implementation`** — Isolated git worktree owned by `rootRunId + branch` (supports `resumeWorktree` for rework loops) and scoped worker execution (`implement`).
+3. **`validation` (local)** — Deterministic diff & scope verifier (`verify-diff`, separates `diffBase` and `expectedHead`), complete review patch capture (`changes.patch`, including untracked files), non-shell check runner (`checks`: scripts validated against `baseSha:package.json`, `pnpm --filter <pkg> <action>`, and structured `argv` checks with canonical symlink/dangling-ancestor containment), and post-check fingerprint re-verification.
 
 Planned stations declared in `workflows/factory/topology.json`:
 - `validation` delivery (`cleanup`, `draft-pr`, `wait-ci`)
@@ -19,53 +19,76 @@ Planned stations declared in `workflows/factory/topology.json`:
 
 ```text
 t3-factory/
+├── package.json                    # Root test & syntax check scripts
 ├── workflows/
-│   ├── factory.ts                  # Main composition & default model config
+│   ├── factory.ts                  # Main composition & runStage helper
 │   └── factory/
-│       ├── schemas.ts              # Shared Effect schemas (uses T3's global Schema)
+│       ├── schemas.ts              # Schema composer (uses T3's global Schema)
+│       ├── env.d.ts                # Ambient T3 runtime globals
 │       ├── topology.json           # Stage/step catalog for React Flow UI
 │       ├── policies/
-│       │   └── example.json        # Policy template (repo policies are gitignored)
+│       │   └── example.json        # Generic policy template
 │       ├── shared/
+│       │   ├── paths.ts            # Single T3_HOME resolver (T3CODE_HOME || T3_HOME || ~/.t3)
+│       │   ├── git.ts              # Shared shell-free git helpers
 │       │   ├── glob.ts             # Path normalization & glob matching
-│       │   └── telemetry.ts        # Replay-safe events, redacted artifacts, manifest
+│       │   ├── forge.ts            # Minimal Forge port (github via gh | none)
+│       │   ├── schemas.ts          # Common schemas
+│       │   └── telemetry.ts        # Replay-safe events, iteration-scoped redacted artifacts
 │       └── stages/
 │           ├── preflight/
 │           ├── implementation/
 │           └── validation/
 ├── apps/
 │   └── factory-ui/                 # Local SQLite-backed live dashboard (React Flow + Vite)
+├── tests/                          # Unit tests (bun test)
 └── scripts/
-    └── install.sh                  # Symlinks workflows and UI into ~/.t3/
+    └── install.sh                  # Safe symlink installer (--backup) + dep check
 ```
 
-## Install
+## Requirements & Compatibility
+
+- **OS:** POSIX (macOS / Linux). Uses process-group kill (`process.kill(-pid)`) and `/dev/null` for untracked diffs.
+- **T3 Code:** tested against `t3 v0.1.17` (`T3.workflow`, `T3.invoke`, `T3.step`, `T3.agent`, `T3.wait`, `T3.stop`, `Effect`, `Schema`, `Option`). Note that `apps/factory-ui/server.py` reads T3's local `statev2.sqlite` schema in read-only mode; T3 schema upgrades may require UI reader updates.
+- **Tools:** `git`, `node` (>= 22, `--experimental-strip-types`), `python3` (stdlib only). Optional: `gh` (for PR conflicts unless `forge: "none"`), `bun` (for UI build & unit tests), `bd` (for optional Beads picker in the UI).
+
+## Install & Update
 
 ```bash
 git clone https://github.com/santigamo/t3-factory.git
 cd t3-factory
-chmod +x scripts/install.sh
-./scripts/install.sh
+./scripts/install.sh              # pass --backup if ~/.t3/workflows/factory or apps/factory-ui are real dirs
 ```
 
-> Repo-specific policies are loaded in order from:
-> 1. `<repo>/.t3/factory.policy.json`
-> 2. `~/.t3/workflows/factory/policies/<repo-name>.json`
-> 3. Built-in safe defaults
+- Uses `T3CODE_HOME` (or `T3_HOME`, defaulting to `~/.t3`) consistently across `install.sh`, workflows, and `server.py`.
+- Existing repo-specific policies in `~/.t3/workflows/factory/policies/` are migrated to `$T3_HOME/factory/policies/` when replacing a real directory.
+- **Updates:** after `git pull`, **restart the T3 server** whenever internal modules under `workflows/factory/` change (T3 hot-reloads `factory.ts`, not cached nested imports). The manifest records both `workflowHash` and `factoryCommit`.
 
-Start the UI locally:
+Policy lookup order:
+1. `<repo>/.t3/factory.policy.json`
+2. `$T3_HOME/factory/policies/<repo-name>.json`
+3. `$T3_HOME/workflows/factory/policies/<repo-name>.json`
+4. Safe defaults (`allowNoChecks: false`, so runs without configured checks fail closed)
+
+## Build & Run UI
 
 ```bash
 cd apps/factory-ui
 bun install && bun run build
-python3 server.py
+python3 server.py                 # listens on http://127.0.0.1:4319
 ```
 
-## Design Goals
+## Trust Model
 
-- **Repo-agnostic core:** project-specific rules, risk floors, checks, and worker models live in policy JSON, never in workflow code.
-- **Deterministic safety gates:** zero-token verification for scope, symlinks, diffs, local commits, deleted exports, markdown links, and checks.
-- **Replay-safe telemetry:** redacted artifacts, patch snapshots (including untracked files), and deduplicated `events.jsonl` under `~/.t3/factory-runs/<rootRunId>/`.
+- `.t3/factory.policy.json` and global policy files execute commands (`checks` and `structuredChecks`). Treat policy files as **trusted code**; review changes to policy files carefully (note that while shell binaries like `sh`/`bash` are blocked in `structuredChecks`, trusted binaries like `node`/`python` can still execute code).
+- Artifact files under `$T3_HOME/factory-runs/<rootRunId>/` are created with mode `0o700`/`0o600` and recursively redacted. **Do not apply or commit `changes.patch`** directly — it is a redacted review artifact.
+
+## Development & Tests
+
+```bash
+bun test
+bun run check:syntax
+```
 
 ## License
 

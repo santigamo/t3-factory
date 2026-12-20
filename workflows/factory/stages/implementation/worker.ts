@@ -14,6 +14,12 @@ function buildWorkerPrompt(payload, checkout) {
   const notaLines = validacion.notas?.length
     ? validacion.notas.map((n) => `- ${n}`).join("\n")
     : "- Ninguna.";
+  const hintLines = politica.contextHints?.length
+    ? `\n\nPISTAS DEL PROYECTO:\n${politica.contextHints.map((h) => `- ${h}`).join("\n")}`
+    : "";
+  const findingsBlock = payload.findings?.length
+    ? `\n\nHALLAZGOS DE INSPECCIÓN A CORREGIR:\n${payload.findings.map((f) => `- ${f}`).join("\n")}`
+    : "";
   const negRule = politica.requiresNegativeTest
     ? "\n- `requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test."
     : "";
@@ -27,7 +33,7 @@ function buildWorkerPrompt(payload, checkout) {
     "   - allowedPaths: " + JSON.stringify(politica.allowedPaths) + "\n" +
     "   - stayClearPaths: " + JSON.stringify(politica.stayClearPaths) + "\n" +
     "2. Las decisiones humanas prevalecen sobre defaults y notas. No inventes decisiones de producto ni nombres/IDs/cifras de clientes en el repo: si falta algo, devuelve `estado: \"bloqueado\"`. Toda afirmación de comportamiento u operativa en docs o `resumen` debe estar verificada en código real; si no pudiste comprobarla, márcala explícitamente como `sin comprobar`.\n" +
-    "3. Aplica `principle-foundational-thinking`: define primero tipos, contratos e invariantes antes de escribir lógica. Si tocas estado compartido, efectos o concurrencia, aíslalos explícitamente y reutiliza las abstracciones existentes.\n" +
+    "3. Define primero tipos, contratos e invariantes antes de escribir lógica. Si tocas estado compartido, efectos o concurrencia, aíslalos explícitamente y reutiliza las abstracciones existentes.\n" +
     "4. Implementa el cambio completo sin tocar áreas ajenas, con pruebas reales (si el ticket pide solo docs, mantén el cambio estrictamente en docs). Evita tests acoplados a detalles internos, tautológicos o sin ejercitar el comportamiento real. Si eliminas una condición/switch o amplías cobertura a un nuevo caso o entorno, sigue las convenciones de tests hermanos y parametriza las suites existentes del recurso; actualiza todas las secciones de documentación y operación que queden desfasadas." +
     negRule +
     "\n5. Ejecuta las pruebas dirigidas necesarias si procede. No modifiques checks para hacerlos pasar ni debilites assertions.\n" +
@@ -37,7 +43,7 @@ function buildWorkerPrompt(payload, checkout) {
     `TAREA:\n${task}\n\n` +
     `DECISIONES HUMANAS:\n${decLines}\n\n` +
     `DEFAULTS CONFIRMABLES:\n${confLines}\n\n` +
-    `NOTAS DEL TECH LEAD:\n${notaLines}\n\n` +
+    `NOTAS DEL TECH LEAD:\n${notaLines}${hintLines}${findingsBlock}\n\n` +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
   );
 }

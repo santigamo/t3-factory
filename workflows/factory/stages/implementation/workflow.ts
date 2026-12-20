@@ -1,5 +1,5 @@
-// Stage 02 · Taller (`implementation`): isolated worktree + scoped worker execution.
-import { appendEventOnce, writeArtifact } from "../../shared/telemetry.ts";
+// Stage 02 · Taller (`implementation`): isolated worktree (owned by rootRunId) + scoped worker execution.
+import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { makeWorkerNode } from "./worker.ts";
 import { prepareWorktree } from "./worktree.ts";
 
@@ -17,19 +17,27 @@ export function defineImplementationWorkflow(ctx) {
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
+      const iteration = payload.iteration ?? 1;
       const ticket = payload.politica.taskId || payload.politica.branch;
-      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}`);
+      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
       yield* tags(["factory", "implementation", `R${payload.politica.riskLevel}`]);
 
-      // 2a. Deterministic worktree owned by this child runId
+      // 2a. Worktree owned by rootRunId + branch (supports `resumeWorktree` for 04 -> 02 rework)
       const checkout = yield* step(
         "prepare-worktree",
         { returns: schemas.CheckoutSchema },
-        Effect.sync(() => prepareWorktree(payload.project, payload.politica, run.id)),
+        Effect.try({
+          try: () =>
+            prepareWorktree(payload.project, payload.politica, rootRunId, {
+              resume: Boolean(payload.resumeWorktree),
+            }),
+          catch: (err) => new Error(String(err?.message || err)),
+        }),
       );
       yield* Effect.sync(() => {
-        writeArtifact(rootRunId, "checkout.json", checkout);
+        writeArtifact(rootRunId, scopedArtifactPath("checkout.json", { iteration }), checkout);
         appendEventOnce(rootRunId, `${run.id}:implementation.worktree`, "implementation.worktree", {
+          iteration,
           branch: checkout.branch,
           baseBranch: checkout.baseBranch,
           baseSha: checkout.baseSha,
@@ -42,13 +50,17 @@ export function defineImplementationWorkflow(ctx) {
       const res = yield* worker.run(payload, checkout);
       if (res.outcome === "failed") {
         yield* Effect.sync(() =>
-          appendEventOnce(rootRunId, `${run.id}:implementation.worker_failed`, "implementation.worker_failed", { reason: res.reason }),
+          appendEventOnce(rootRunId, `${run.id}:implementation.worker_failed`, "implementation.worker_failed", {
+            iteration,
+            reason: res.reason,
+          }),
         );
         return yield* stop(`Worker falló: ${res.reason}`);
       }
       yield* Effect.sync(() => {
-        writeArtifact(rootRunId, "worker.json", res.value);
+        writeArtifact(rootRunId, scopedArtifactPath("worker.json", { iteration }), res.value);
         appendEventOnce(rootRunId, `${run.id}:implementation.worker_done`, "implementation.worker_done", {
+          iteration,
           estado: res.value.estado,
           threadId: res.thread?.threadId || null,
         });

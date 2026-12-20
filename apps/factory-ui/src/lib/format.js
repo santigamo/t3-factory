@@ -67,8 +67,8 @@ export function allStepsOf(run) {
   return Array.isArray(run.childSteps) ? run.childSteps : run.steps || [];
 }
 
-export function findStep(run, stepId) {
-  const steps = allStepsOf(run);
+export function findStep(run, stepId, childRunId = null) {
+  const steps = allStepsOf(run).filter((s) => !childRunId || s.childRunId === childRunId);
   if (stepId === "advise-blockers") {
     const subs = steps.filter((s) => s.name.startsWith("advise-blocker-"));
     const consolidated = [...steps].reverse().find((s) => s.name === "advise-blockers") || null;
@@ -76,7 +76,8 @@ export function findStep(run, stepId) {
     const anyRunning = subs.some((s) => s.status === "running");
     const allFailed = subs.every((s) => s.status === "failed");
     const status = anyRunning ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
-    const startMs = Math.min(...subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n)));
+    const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
+    const startMs = startTimes.length > 0 ? Math.min(...startTimes) : NaN;
     const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
     const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
     const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
@@ -186,6 +187,11 @@ export function normalizeBloqueantes(val, conflictos) {
       consecuencia: "Riesgo de conflictos de merge o pisar cambios en vuelo.",
       contexto: conflictos.conflicts.map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`).join("; "),
       opciones: ["Esperar / encolar tras merge", "Apilar sobre la rama del PR", "Seguir en paralelo asumiendo rebase"],
+      optionIds: [
+        { id: "enqueue", label: "Esperar / encolar tras merge" },
+        { id: "stack", label: "Apilar sobre la rama del PR" },
+        { id: "parallel", label: "Seguir en paralelo asumiendo rebase" },
+      ],
       recomendada: "Esperar / encolar tras merge",
     });
   }
@@ -196,6 +202,10 @@ export function normalizeBloqueantes(val, conflictos) {
       consecuencia: "Podríamos editar archivos ya modificados en otro PR abierto.",
       contexto: conflictos.error || "gh pr list falló",
       opciones: ["Continuar sin verificar PRs", "Reintentar más tarde"],
+      optionIds: [
+        { id: "continue_without_pr_check", label: "Continuar sin verificar PRs" },
+        { id: "retry_later", label: "Reintentar más tarde" },
+      ],
       recomendada: "Reintentar más tarde",
     });
   }
@@ -247,7 +257,10 @@ export function resolveStepStatus(stepDef, liveStep, run, stageStatus) {
   }
   if (liveStep) {
     if (
-      (stepDef.id === "verificar-handoff" || stepDef.id === "verificar-handoff-2") &&
+      (stepDef.id === "verificar-handoff" ||
+        stepDef.id === "verificar-handoff-2" ||
+        stepDef.id === "verify-diff" ||
+        stepDef.id === "checks") &&
       liveStep.result &&
       typeof liveStep.result === "object" &&
       liveStep.result.ok === false
@@ -461,7 +474,7 @@ export function describeRunProgress(run, topology, stepEstimates = {}, nowMs = D
       ? "Tú (revisión)"
       : currentStep?.status === "running" && currentStep?.kind === "deterministic"
         ? "Código · 0 tok"
-        : currentStep?.model || usedModels[usedModels.length - 1] || (run.workflow === "factory" ? "gemini-helium-high" : "Agente");
+        : currentStep?.model || usedModels[usedModels.length - 1] || "Agente";
 
   const remainingActiveSteps = Math.max(0, activeStepsTotal - activeStepsDone);
   const pct = activeStepsTotal > 0 ? Math.round((activeStepsDone / activeStepsTotal) * 100) : 0;

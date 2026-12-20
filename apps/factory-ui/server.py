@@ -12,10 +12,11 @@ import json
 import mimetypes
 import os
 import re
+import shutil
 import sqlite3
 import subprocess
 import sys
-from datetime import datetime
+from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -24,10 +25,11 @@ from urllib.parse import parse_qs, urlparse
 
 HOST = os.environ.get("FACTORY_UI_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FACTORY_UI_PORT", "4319"))
-T3_HOME = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3"))
+T3_HOME = Path(os.environ.get("T3CODE_HOME") or os.environ.get("T3_HOME") or (Path.home() / ".t3"))
 DB_PATH = T3_HOME / "userdata" / "statev2.sqlite"
 T3_BIN = Path(os.environ.get("T3_BIN", T3_HOME / "bin" / "t3"))
-BD_BIN = Path(os.environ.get("BD_BIN", "/opt/homebrew/bin/bd"))
+_BD_FOUND = shutil.which("bd")
+BD_BIN: Path | None = Path(os.environ["BD_BIN"]) if os.environ.get("BD_BIN") else (Path(_BD_FOUND) if _BD_FOUND else None)
 STATIC_DIR = Path(__file__).resolve().parent
 DIST_DIR = STATIC_DIR / "dist"
 TOPOLOGY_PATH = T3_HOME / "workflows" / "factory" / "topology.json"
@@ -78,7 +80,7 @@ def append_feedback(root_run_id: str, entry: dict[str, Any]) -> None:
             return
         run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
         fb_path = run_dir / "feedback.jsonl"
-        record = redact_value({"ts": datetime.utcnow().isoformat() + "Z", "rootRunId": root_run_id, **entry})
+        record = redact_value({"ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"), "rootRunId": root_run_id, **entry})
         with fb_path.open("a", encoding="utf-8") as fh:
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
         try:
@@ -257,20 +259,47 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
         except sqlite3.Error:
             pass
 
-        # Workflow runs
-        sql = """
-            SELECT run_id, workflow, version, idempotency_key, title, status, detail,
-                   result_json, input_json, pauses, started_at, updated_at, ended_at,
-                   tags_json, subject_key, subject_url, parent_run_id, parent_wait
-            FROM workflow_runs
-        """
-        params: list[Any] = []
+        # Workflow runs: fetch top-level roots first, then load ALL descendant runs recursively
+        root_sql = "SELECT run_id FROM workflow_runs WHERE parent_run_id IS NULL"
+        root_params: list[Any] = []
         if workflow_filter:
-            sql += " WHERE workflow = ? OR parent_run_id IN (SELECT run_id FROM workflow_runs WHERE workflow = ?)"
-            params.extend([workflow_filter, workflow_filter])
-        sql += " ORDER BY started_at DESC LIMIT 120"
+            root_sql += " AND workflow = ?"
+            root_params.append(workflow_filter)
+        root_sql += " ORDER BY started_at DESC LIMIT 80"
+        root_ids = [r["run_id"] for r in conn.execute(root_sql, root_params).fetchall()]
 
-        run_rows = conn.execute(sql, params).fetchall()
+        if root_ids:
+            run_rows = []
+            seen_rids: set[str] = set()
+            frontier = list(root_ids)
+            while frontier:
+                ph = ",".join("?" for _ in frontier)
+                batch = conn.execute(
+                    f"""
+                    SELECT run_id, workflow, version, idempotency_key, title, status, detail,
+                           result_json, input_json, pauses, started_at, updated_at, ended_at,
+                           tags_json, subject_key, subject_url, parent_run_id, parent_wait
+                    FROM workflow_runs
+                    WHERE run_id IN ({ph})
+                    """,
+                    frontier,
+                ).fetchall()
+                next_frontier: list[str] = []
+                for row in batch:
+                    if row["run_id"] not in seen_rids:
+                        seen_rids.add(row["run_id"])
+                        run_rows.append(row)
+                ch_rows = conn.execute(
+                    f"SELECT run_id FROM workflow_runs WHERE parent_run_id IN ({ph})",
+                    frontier,
+                ).fetchall()
+                for ch in ch_rows:
+                    if ch["run_id"] not in seen_rids:
+                        next_frontier.append(ch["run_id"])
+                frontier = next_frontier
+            run_rows.sort(key=lambda r: r["started_at"] or "", reverse=True)
+        else:
+            run_rows = []
         run_ids = [r["run_id"] for r in run_rows]
 
         steps_by_run: dict[str, list[dict[str, Any]]] = {}
@@ -468,16 +497,24 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
                             "raw": q,
                         }
                     )
+            human_gate_names = {"revision-humana", "approval"}
+            if TOPOLOGY_PATH.exists():
+                try:
+                    topo = json.loads(TOPOLOGY_PATH.read_text("utf-8"))
+                    for st in topo.get("stages", []):
+                        for sdef in st.get("steps", []):
+                            if sdef.get("kind") == "human" and sdef.get("id"):
+                                human_gate_names.add(str(sdef["id"]))
+                except Exception:
+                    pass
             for w in waits_by_run.get(rid, []):
                 if w["name"] in seen_wait_names:
                     continue
                 req = w["request"] if isinstance(w["request"], dict) else {}
-                # If CLI worked, only expose non-ask durable wait() gates (e.g. revision-humana)
+                # If CLI worked, only expose non-ask durable wait() gates declared in topology
                 if cli_ok and req.get("choices"):
                     continue
-                if not cli_ok and not req.get("choices") and w["name"] not in ("revision-humana", "approval"):
-                    continue
-                if cli_ok and not req.get("choices") and w["name"] not in ("revision-humana", "approval"):
+                if not req.get("choices") and w["name"] not in human_gate_names:
                     continue
                 open_waits.append(
                     {
@@ -523,7 +560,7 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
                 }
             )
 
-        # Roll up child runs (e.g. `pre-check`) into their parent `factory` run
+        # Recursive rollup of child & grandchild runs into their parent run
         by_id = {r["runId"]: r for r in runs}
         children_by_parent: dict[str, list[dict[str, Any]]] = {}
         for r in runs:
@@ -531,40 +568,49 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
             if pid and pid in by_id:
                 children_by_parent.setdefault(pid, []).append(r)
 
+        def rollup(node: dict[str, Any]) -> None:
+            children = sorted(
+                children_by_parent.get(node["runId"], []),
+                key=lambda c: c.get("startedAt") or "",
+            )
+            node["children"] = children
+            if not children:
+                return
+            merged_steps = list(node["steps"])
+            merged_waits = list(node["openWaits"])
+            in_sum = node["totals"]["inputTokens"]
+            cache_sum = node["totals"]["cachedInputTokens"]
+            out_sum = node["totals"]["outputTokens"]
+            for ch in children:
+                rollup(ch)
+                ch_steps = ch.get("childSteps") if ch.get("childSteps") else ch["steps"]
+                for s in ch_steps:
+                    merged_steps.append(
+                        {
+                            **s,
+                            "group": s.get("group") or ch["workflow"],
+                            "childRunId": s.get("childRunId") or ch["runId"],
+                        }
+                    )
+                for w in ch["openWaits"]:
+                    merged_waits.append({**w, "group": w.get("group") or ch["workflow"]})
+                in_sum += ch["totals"]["inputTokens"]
+                cache_sum += ch["totals"]["cachedInputTokens"]
+                out_sum += ch["totals"]["outputTokens"]
+            node["childSteps"] = merged_steps
+            node["openWaits"] = merged_waits
+            node["totals"] = {
+                "inputTokens": in_sum,
+                "cachedInputTokens": cache_sum,
+                "outputTokens": out_sum,
+            }
+
         top_runs: list[dict[str, Any]] = []
         for r in runs:
             pid = r.get("parentRunId")
             if pid and pid in by_id:
                 continue
-            children = sorted(
-                children_by_parent.get(r["runId"], []),
-                key=lambda c: c.get("startedAt") or "",
-            )
-            if children:
-                # Attach child runs for drill-down + bubble up steps, openWaits & token totals
-                r["children"] = children
-                merged_steps = list(r["steps"])
-                merged_waits = list(r["openWaits"])
-                in_sum = r["totals"]["inputTokens"]
-                cache_sum = r["totals"]["cachedInputTokens"]
-                out_sum = r["totals"]["outputTokens"]
-                for ch in children:
-                    for s in ch["steps"]:
-                        merged_steps.append({**s, "group": ch["workflow"], "childRunId": ch["runId"]})
-                    for w in ch["openWaits"]:
-                        merged_waits.append({**w, "group": ch["workflow"]})
-                    in_sum += ch["totals"]["inputTokens"]
-                    cache_sum += ch["totals"]["cachedInputTokens"]
-                    out_sum += ch["totals"]["outputTokens"]
-                r["childSteps"] = merged_steps
-                r["openWaits"] = merged_waits
-                r["totals"] = {
-                    "inputTokens": in_sum,
-                    "cachedInputTokens": cache_sum,
-                    "outputTokens": out_sum,
-                }
-            else:
-                r["children"] = []
+            rollup(r)
             top_runs.append(r)
 
     return {"runs": top_runs, "projects": projects}
@@ -590,8 +636,8 @@ def load_beads(project_path: str) -> dict[str, Any]:
     proj = Path(project_path)
     if not (proj / ".beads").exists():
         return {"beads": [], "hasBeads": False}
-    if not BD_BIN.exists():
-        return {"beads": [], "hasBeads": True, "error": f"No se encontró bd en {BD_BIN}"}
+    if not BD_BIN or not BD_BIN.exists():
+        return {"beads": [], "hasBeads": True, "error": "No se encontró bd en PATH ni en BD_BIN"}
     try:
         proc = subprocess.run(
             [str(BD_BIN), "list", "--status", "open", "--json"],
@@ -625,8 +671,8 @@ def load_bead_detail(project_path: str, bead_id: str) -> dict[str, Any]:
         raise ValueError("Proyecto no registrado en T3")
     if not BEAD_ID_RE.match(bead_id):
         raise ValueError("ID de bead inválido")
-    if not BD_BIN.exists():
-        raise FileNotFoundError(f"No se encontró bd en {BD_BIN}")
+    if not BD_BIN or not BD_BIN.exists():
+        raise FileNotFoundError("No se encontró bd en PATH ni en BD_BIN")
     proc = subprocess.run(
         [str(BD_BIN), "show", bead_id],
         cwd=project_path,
@@ -707,9 +753,12 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
         if parsed.path in {"/", "/index.html"}:
-            index_file = DIST_DIR / "index.html" if (DIST_DIR / "index.html").exists() else STATIC_DIR / "index.html"
+            index_file = DIST_DIR / "index.html"
             if not index_file.exists():
-                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Falta index.html"})
+                return self.send_json(
+                    HTTPStatus.SERVICE_UNAVAILABLE,
+                    {"error": "UI no compilada: ejecuta `bun install && bun run build` en apps/factory-ui/"},
+                )
             data = index_file.read_bytes()
             self.send_response(HTTPStatus.OK)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -721,8 +770,9 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
 
         if parsed.path.startswith("/assets/") and DIST_DIR.exists():
             rel = parsed.path.lstrip("/")
-            candidate = (DIST_DIR / rel).resolve()
-            if str(candidate).startswith(str(DIST_DIR.resolve())) and candidate.is_file():
+            dist_root = DIST_DIR.resolve()
+            candidate = (dist_root / rel).resolve()
+            if str(candidate).startswith(str(dist_root) + os.sep) and candidate.is_file():
                 ctype, _ = mimetypes.guess_type(str(candidate))
                 data = candidate.read_bytes()
                 self.send_response(HTTPStatus.OK)
@@ -890,6 +940,11 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             if not wf or not project or not task or not key:
                 return self.send_json(
                     HTTPStatus.BAD_REQUEST, {"error": "Faltan workflow, project, task o key"}
+                )
+            known = known_project_paths()
+            if known and project not in known:
+                return self.send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": f"Proyecto desconocido en T3 Code: {project}"}
                 )
             input_json = json.dumps({"project": project, "task": task}, ensure_ascii=False)
             code, out, err = run_t3_cli(

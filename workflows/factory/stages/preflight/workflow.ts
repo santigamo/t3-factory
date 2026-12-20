@@ -1,5 +1,4 @@
 // Stage 1 (preflight): registered as child workflow "pre-check".
-// Calls deterministic steps directly (no thin wrapper files).
 import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
 import { applyPolicy } from "./apply-policy.ts";
@@ -7,6 +6,63 @@ import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
 import { verifyHandoff, verifyScope } from "./verify-handoff.ts";
+
+export const PR_CONFLICT_OPTIONS = [
+  { id: "enqueue", label: "Esperar / encolar tras merge" },
+  { id: "stack", label: "Apilar sobre la rama del PR" },
+  { id: "parallel", label: "Seguir en paralelo asumiendo rebase" },
+];
+
+export const PR_UNKNOWN_OPTIONS = [
+  { id: "continue_without_pr_check", label: "Continuar sin verificar PRs" },
+  { id: "retry_later", label: "Reintentar más tarde" },
+];
+
+function resolveOptionId(decision, options) {
+  if (!decision) return null;
+  if (decision.optionId) return decision.optionId;
+  const hit = options.find((o) => o.label === decision.respuesta);
+  return hit ? hit.id : null;
+}
+
+// Pure, testable PR conflict decision reducer (matches stable option IDs first, labels as fallback).
+export function applyConflictDecisions(politicaInicial, revision, conflictosPr) {
+  const politica = {
+    ...politicaInicial,
+    stayClearPaths: [...(politicaInicial.stayClearPaths || [])],
+  };
+  let accionFinal = "implementar";
+  if (!revision) return { politica, accionFinal };
+
+  const conflictDec = revision.decisiones.find((d) => d.id === "pr-conflict");
+  const conflictId = resolveOptionId(conflictDec, PR_CONFLICT_OPTIONS);
+  if (conflictId === "enqueue") {
+    accionFinal = "encolar";
+  } else if (conflictId === "stack") {
+    const firstPr = conflictosPr?.conflicts?.[0];
+    if (firstPr?.branch) {
+      politica.baseBranch = firstPr.branch;
+      politica.baseShaOverride = null;
+    }
+  } else if (conflictId === "parallel") {
+    const seen = new Set(politica.stayClearPaths);
+    for (const c of conflictosPr?.conflicts || []) {
+      for (const op of c.otherPaths || []) {
+        if (!seen.has(op) && !politica.allowedPaths.includes(op)) {
+          seen.add(op);
+          politica.stayClearPaths.push(op);
+        }
+      }
+    }
+  }
+
+  const unknownDec = revision.decisiones.find((d) => d.id === "pr-conflict-unknown");
+  if (resolveOptionId(unknownDec, PR_UNKNOWN_OPTIONS) === "retry_later") {
+    accionFinal = "encolar";
+  }
+
+  return { politica, accionFinal };
+}
 
 export function definePreflightWorkflow(ctx) {
   const { T3, Effect, schemas } = ctx;
@@ -18,7 +74,11 @@ export function definePreflightWorkflow(ctx) {
 
   return workflow(
     "pre-check",
-    { version: 1, payload: schemas.FactoryPayloadSchema },
+    {
+      version: 1,
+      payload: schemas.FactoryPayloadSchema,
+      returns: schemas.PreflightResultSchema,
+    },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
       const tagModel = techLead.labelOf(payload);
@@ -52,7 +112,10 @@ export function definePreflightWorkflow(ctx) {
       const politicaInicial = yield* step(
         "aplicar-politica",
         { returns: schemas.PoliticaSchema },
-        Effect.sync(() => applyPolicy(payload.project, validacion.value, payload)),
+        Effect.try({
+          try: () => applyPolicy(payload.project, validacion.value, payload),
+          catch: (err) => new Error(String(err?.message || err)),
+        }),
       );
       yield* Effect.sync(() => {
         writeArtifact(rootRunId, "handoff.json", validacion.value);
@@ -73,12 +136,17 @@ export function definePreflightWorkflow(ctx) {
         });
       });
 
-      // 1d. Conflictos con PRs abiertos (0 tokens; excluye el propio PR en review-fixes)
+      // 1d. Conflictos con PRs abiertos (0 tokens; respeta forge: "none")
       const conflictosPr = yield* step(
         "detectar-conflictos",
         { returns: schemas.PrConflictsSchema },
         Effect.sync(() =>
-          detectPrConflicts(payload.project, politicaInicial.allowedPaths, politicaInicial.prNumber),
+          detectPrConflicts(
+            payload.project,
+            politicaInicial.allowedPaths,
+            politicaInicial.prNumber,
+            politicaInicial.forge || "github",
+          ),
         ),
       );
 
@@ -89,12 +157,9 @@ export function definePreflightWorkflow(ctx) {
           id: "pr-conflict",
           pregunta: `Hay ${conflictosPr.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
           consecuenciaSiFalla: "Riesgo de conflictos de merge o pisar cambios en vuelo de otro PR.",
-          opciones: [
-            "Esperar / encolar tras merge",
-            "Apilar sobre la rama del PR",
-            "Seguir en paralelo asumiendo rebase",
-          ],
-          recomendada: "Esperar / encolar tras merge",
+          opciones: PR_CONFLICT_OPTIONS.map((o) => o.label),
+          optionIds: PR_CONFLICT_OPTIONS,
+          recomendada: PR_CONFLICT_OPTIONS[0].label,
           contexto: conflictosPr.conflicts
             .map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`)
             .join("; "),
@@ -104,13 +169,14 @@ export function definePreflightWorkflow(ctx) {
           id: "pr-conflict-unknown",
           pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
           consecuenciaSiFalla: "Podríamos editar archivos ya modificados en otro PR abierto.",
-          opciones: ["Continuar sin verificar PRs", "Reintentar más tarde"],
-          recomendada: "Reintentar más tarde",
+          opciones: PR_UNKNOWN_OPTIONS.map((o) => o.label),
+          optionIds: PR_UNKNOWN_OPTIONS,
+          recomendada: PR_UNKNOWN_OPTIONS[1].label,
           contexto: conflictosPr.error || "gh pr list falló",
         });
       }
 
-      // 1e. Asesor paralelo Neon (solo si hay bloqueantes reales antes de pedir revisión humana)
+      // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
       const asesorias =
         requiereRevision && bloqueantes.length > 0
@@ -127,7 +193,7 @@ export function definePreflightWorkflow(ctx) {
         });
       });
 
-      // 1f. Revisión humana (con la recomendación y contexto extra de Neon)
+      // 1f. Revisión humana
       const revision = requiereRevision ? yield* humanReview(bloqueantes) : null;
       if (revision) {
         yield* Effect.sync(() => {
@@ -136,6 +202,7 @@ export function definePreflightWorkflow(ctx) {
             accion: revision.accion,
             decisiones: revision.decisiones.map((d) => ({
               id: d.id,
+              optionId: d.optionId || null,
               respuesta: d.respuesta,
               calidad: d.calidad || null,
             })),
@@ -143,51 +210,15 @@ export function definePreflightWorkflow(ctx) {
         });
       }
 
-      // Apply human PR conflict decisions deterministically onto the policy
-      const politica = {
-        ...politicaInicial,
-        stayClearPaths: [...politicaInicial.stayClearPaths],
-      };
-      let accionFinal = "implementar";
-      if (revision) {
-        const conflictDec = revision.decisiones.find((d) => d.id === "pr-conflict");
-        if (conflictDec) {
-          if (conflictDec.respuesta === "Esperar / encolar tras merge") {
-            accionFinal = "encolar";
-          } else if (conflictDec.respuesta === "Apilar sobre la rama del PR") {
-            const firstPr = conflictosPr.conflicts[0];
-            if (firstPr?.branch) {
-              politica.baseBranch = firstPr.branch;
-              politica.baseShaOverride = null; // Clear pinned SHA when stacking onto a PR branch
-            }
-          } else if (conflictDec.respuesta === "Seguir en paralelo asumiendo rebase") {
-            const seen = new Set(politica.stayClearPaths);
-            for (const c of conflictosPr.conflicts) {
-              for (const op of c.otherPaths || []) {
-                if (!seen.has(op) && !politica.allowedPaths.includes(op)) {
-                  seen.add(op);
-                  politica.stayClearPaths.push(op);
-                }
-              }
-            }
-          }
-        }
-        const unknownDec = revision.decisiones.find((d) => d.id === "pr-conflict-unknown");
-        if (unknownDec && unknownDec.respuesta === "Reintentar más tarde") {
-          accionFinal = "encolar";
-        }
-      }
-
+      const { politica, accionFinal } = applyConflictDecisions(politicaInicial, revision, conflictosPr);
       if (accionFinal === "encolar") {
         return yield* stop("encolado tras revisión de conflictos PR");
       }
 
-      // Persist final effective policy (includes stacked baseBranch and injected stayClearPaths)
       yield* Effect.sync(() => {
         writeArtifact(rootRunId, "policy.json", politica);
       });
 
-      // Final invariant: never advance to implementation with empty or invalid scope (e.g. approved yaResuelto/revisar)
       const scopeErrs = verifyScope({
         ...validacion.value,
         veredicto: "implementar",

@@ -1,8 +1,8 @@
 // Deterministic git diff & scope verifier (0 tokens).
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
 
 const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.py$|\/test_[^/]+\.py$|^test_[^/]+\.py$)/i;
@@ -58,16 +58,11 @@ function checkDeletedExportRefs(worktreePath, deletedExports, warnings) {
   for (const { file, symbol } of deletedExports) {
     if (seen.has(symbol)) continue;
     seen.add(symbol);
-    let out = "";
-    try {
-      out = gitBuf(worktreePath, ["grep", "-n", "-w", "-F", "--", symbol], 10000).toString("utf8").trim();
-    } catch {
-      // exit code 1 = no matches
-      continue;
-    }
-    if (!out) continue;
-    const hits = out.split(/\r?\n/).slice(0, 5);
-    const more = out.split(/\r?\n/).length > 5 ? "…" : "";
+    const res = gitTry(worktreePath, ["grep", "-n", "-w", "-F", "--", symbol], 10000);
+    if (!res.ok || !res.stdout) continue;
+    const allHits = res.stdout.split(/\r?\n/);
+    const hits = allHits.slice(0, 5);
+    const more = allHits.length > 5 ? "…" : "";
     warnings.push(
       `Símbolo exportado eliminado \`${symbol}\` (desde ${file}) aún aparece referenciado: ${hits.join(" ; ")}${more}`,
     );
@@ -159,22 +154,6 @@ function checkMarkdownAdditions(worktreePath, rootReal, baseSha, changedPaths, u
   }
 }
 
-function gitBuf(cwd, args, timeout = 15000) {
-  return execFileSync("git", args, {
-    cwd,
-    timeout,
-    stdio: ["ignore", "pipe", "pipe"],
-  });
-}
-
-function splitNullPaths(buf) {
-  if (!buf || buf.length === 0) return [];
-  return buf
-    .toString("utf8")
-    .split("\0")
-    .filter((s) => s.length > 0);
-}
-
 export function computeWorkspaceFingerprint(worktreePath, baseSha, untrackedPaths) {
   const hash = createHash("sha256");
   hash.update("BASE:");
@@ -205,13 +184,14 @@ export function computeWorkspaceFingerprint(worktreePath, baseSha, untrackedPath
   return hash.digest("hex");
 }
 
-export function verifyDiff(checkout, politica, worker = null) {
+export function verifyDiff(checkout, politica, worker = null, opts = {}) {
   const worktreePath = checkout.path;
-  const baseSha = checkout.baseSha;
+  const baseSha = opts.diffBase || checkout.baseSha;
+  const expectedHead = opts.expectedHead === undefined ? checkout.baseSha : opts.expectedHead;
   const violations = [];
   const warnings = [];
 
-  // 1) Verify worktree identity (root, branch, HEAD)
+  // 1) Verify worktree identity (root, branch, expected HEAD)
   let topLevel = "";
   let currentBranch = "";
   try {
@@ -224,13 +204,15 @@ export function verifyDiff(checkout, politica, worker = null) {
     if (currentBranch !== checkout.branch) {
       violations.push(`Rama inesperada: "${currentBranch}" != "${checkout.branch}".`);
     }
-    const headSha = gitBuf(worktreePath, ["rev-parse", "HEAD"]).toString("utf8").trim();
-    const expectedBase = String(baseSha || "").trim().toLowerCase();
-    const headLow = headSha.toLowerCase();
-    if (expectedBase && headLow !== expectedBase && !headLow.startsWith(expectedBase)) {
-      violations.push(
-        `HEAD se movió (${headSha.slice(0, 12)} != ${expectedBase.slice(0, 12)}); los commits locales están prohibidos.`,
-      );
+    if (expectedHead) {
+      const headSha = gitBuf(worktreePath, ["rev-parse", "HEAD"]).toString("utf8").trim();
+      const expectedLow = String(expectedHead).trim().toLowerCase();
+      const headLow = headSha.toLowerCase();
+      if (headLow !== expectedLow && !headLow.startsWith(expectedLow)) {
+        violations.push(
+          `HEAD se movió (${headSha.slice(0, 12)} != ${expectedLow.slice(0, 12)}); los commits locales están prohibidos en esta pasada.`,
+        );
+      }
     }
   } catch (err) {
     return {
@@ -249,9 +231,7 @@ export function verifyDiff(checkout, politica, worker = null) {
   const stagedPaths = splitNullPaths(
     gitBuf(worktreePath, ["diff", "--cached", "--name-only", "-z", "--no-renames", baseSha, "--"]),
   );
-  const untrackedPaths = splitNullPaths(
-    gitBuf(worktreePath, ["ls-files", "--others", "--exclude-standard", "-z"]),
-  );
+  const untrackedPaths = listUntrackedPaths(worktreePath);
 
   const allSet = new Set([...diffPaths, ...stagedPaths, ...untrackedPaths]);
   const changedPaths = [...allSet].sort();

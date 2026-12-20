@@ -1,0 +1,10 @@
+{
+  "name": "t3-factory",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test": "bun test",
+    "check:syntax": "find workflows -name '*.ts' -not -name '*.d.ts' -print0 | xargs -0 -n1 node --experimental-strip-types --check && python3 -m py_compile apps/factory-ui/server.py"
+  }
+}

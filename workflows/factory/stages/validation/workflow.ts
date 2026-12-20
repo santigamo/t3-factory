@@ -1,9 +1,29 @@
 // Stage 03 · Pruebas (`validation`): deterministic diff verification + local checks.
-// Incremento B will add `cleanup` (deslop), `verify-diff-2`, `draft-pr`, and `wait-ci`.
-import { execFileSync } from "node:child_process";
-import { appendEventOnce, writeArtifact } from "../../shared/telemetry.ts";
+import { gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
+import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { runChecks } from "./checks.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
+
+// Pure, testable review-patch builder including both tracked changes and untracked new files.
+export function capturePatch(worktreePath, diffBase, untrackedPaths = []) {
+  const warnings = [];
+  let patch = gitBuf(worktreePath, ["diff", "--binary", diffBase, "--"], 15000, 20 * 1024 * 1024).toString("utf8");
+  for (const rel of untrackedPaths) {
+    const res = gitTry(
+      worktreePath,
+      ["diff", "--no-index", "--binary", "--", "/dev/null", rel],
+      15000,
+      20 * 1024 * 1024,
+    );
+    // `git diff --no-index` exits 1 when files differ (expected for new files)
+    if (!res.ok && res.status === 1 && res.stdout) {
+      patch += (patch && !patch.endsWith("\n") ? "\n" : "") + res.stdout;
+    } else if (!res.ok) {
+      warnings.push(`No se pudo incluir "${rel}" en changes.patch: ${res.stderr}`);
+    }
+  }
+  return { patch, warnings };
+}
 
 export function defineValidationWorkflow(ctx) {
   const { T3, Effect, schemas } = ctx;
@@ -19,56 +39,36 @@ export function defineValidationWorkflow(ctx) {
     Effect.fn(function* (payload, run) {
       const { politica, implementation } = payload;
       const rootRunId = payload.rootRunId || run.id;
+      const iteration = payload.iteration ?? 1;
+      const diffBase = payload.diffBase || implementation.checkout.baseSha;
+      const expectedHead = payload.expectedHead === undefined ? implementation.checkout.baseSha : payload.expectedHead;
       const ticket = politica.taskId || politica.branch;
-      yield* title(`Pruebas [local]: ${ticket}`);
+      yield* title(`Pruebas [local]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
       yield* tags(["factory", "validation", `R${politica.riskLevel}`]);
 
-      // 3a. Verify real git diff against closed scope, compute fingerprint, and capture complete patch (incl. untracked) inside the step (replay-safe)
+      // 3a. Verify real git diff against closed scope, compute fingerprint, and capture complete patch (incl. untracked)
       const diff = yield* step(
         "verify-diff",
         { returns: schemas.DiffResultSchema },
         Effect.sync(() => {
-          const result = verifyDiff(implementation.checkout, politica, implementation.worker);
-          writeArtifact(rootRunId, "diff.json", result);
-          let patch = execFileSync(
-            "git",
-            ["diff", "--binary", implementation.checkout.baseSha, "--"],
-            {
-              cwd: implementation.checkout.path,
-              encoding: "utf8",
-              timeout: 15000,
-              maxBuffer: 20 * 1024 * 1024,
-              stdio: ["ignore", "pipe", "pipe"],
-            },
+          const result = verifyDiff(implementation.checkout, politica, implementation.worker, {
+            diffBase,
+            expectedHead,
+          });
+          const { patch, warnings: patchWarnings } = capturePatch(
+            implementation.checkout.path,
+            diffBase,
+            result.untrackedPaths,
           );
-          for (const rel of result.untrackedPaths || []) {
-            try {
-              execFileSync(
-                "git",
-                ["diff", "--no-index", "--binary", "--", "/dev/null", rel],
-                {
-                  cwd: implementation.checkout.path,
-                  encoding: "utf8",
-                  timeout: 15000,
-                  maxBuffer: 20 * 1024 * 1024,
-                  stdio: ["ignore", "pipe", "pipe"],
-                },
-              );
-            } catch (err) {
-              // `git diff --no-index` exits 1 when files differ (expected for new files)
-              if (err?.status === 1 && typeof err.stdout === "string") {
-                patch += (patch && !patch.endsWith("\n") ? "\n" : "") + err.stdout;
-              } else {
-                result.warnings.push(`No se pudo incluir "${rel}" en changes.patch: ${err?.message || err}`);
-              }
-            }
-          }
-          if (patch) writeArtifact(rootRunId, "changes.patch", patch);
-          else if (result.changedPaths.length > 0) {
+          result.warnings.push(...patchWarnings);
+          if (patch) {
+            writeArtifact(rootRunId, scopedArtifactPath("changes.patch", { iteration }), patch);
+          } else if (result.changedPaths.length > 0) {
             result.warnings.push("changes.patch quedó vacío pese a haber archivos modificados.");
           }
-          writeArtifact(rootRunId, "diff.json", result);
+          writeArtifact(rootRunId, scopedArtifactPath("diff.json", { iteration }), result);
           appendEventOnce(rootRunId, `${run.id}:validation.diff`, "validation.diff", {
+            iteration,
             ok: result.ok,
             changedPaths: result.changedPaths,
             violations: result.violations.length,
@@ -88,11 +88,16 @@ export function defineValidationWorkflow(ctx) {
         "checks",
         { returns: schemas.ChecksResultSchema },
         Effect.promise(() =>
-          runChecks(implementation.checkout.path, politica, { rootRunId }),
+          runChecks(implementation.checkout.path, politica, {
+            rootRunId,
+            iteration,
+            baseSha: implementation.checkout.baseSha,
+          }),
         ),
       );
       yield* Effect.sync(() => {
         appendEventOnce(rootRunId, `${run.id}:validation.checks`, "validation.checks", {
+          iteration,
           ok: checks.ok,
           commands: checks.results.map((r) => ({
             command: r.command,
@@ -114,21 +119,13 @@ export function defineValidationWorkflow(ctx) {
       const fingerprintAfter = yield* step(
         "fingerprint-after",
         { returns: ctx.Schema.String },
-        Effect.sync(() => {
-          const currentUntracked = execFileSync(
-            "git",
-            ["ls-files", "--others", "--exclude-standard", "-z"],
-            { cwd: implementation.checkout.path, timeout: 15000, stdio: ["ignore", "pipe", "pipe"] },
-          )
-            .toString("utf8")
-            .split("\0")
-            .filter((s) => s.length > 0);
-          return computeWorkspaceFingerprint(
+        Effect.sync(() =>
+          computeWorkspaceFingerprint(
             implementation.checkout.path,
-            implementation.checkout.baseSha,
-            currentUntracked,
-          );
-        }),
+            diffBase,
+            listUntrackedPaths(implementation.checkout.path),
+          ),
+        ),
       );
       if (fingerprintAfter !== diff.fingerprint) {
         return yield* stop("El árbol de trabajo cambió durante la ejecución de los checks.");
