@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdvisorPrompt, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
-import { consensusLine, consensusOf, realAdvice, recommendedPick } from "../apps/factory-ui/src/lib/review.js";
+import { conclusionOf, consensusLine, consensusOf, realAdvice, recommendedPick, reviewSummary } from "../apps/factory-ui/src/lib/review.js";
 
 const blocker = {
   id: "B1",
@@ -96,5 +96,23 @@ describe("consensusOf (UI)", () => {
     expect(recommendedPick(blocker, advice())).toBe("Opción larga B");
     expect(recommendedPick(blocker, advice({ ok: false }))).toBe("Opción larga A");
     expect(recommendedPick(blocker, null)).toBe("Opción larga A");
+  });
+});
+
+describe("list summary and notes", () => {
+  test("the list row says when they disagree, before anything else", () => {
+    const blockers = [blocker, { ...blocker, id: "B2" }];
+    expect(reviewSummary(blockers, [advice(), advice({ blockerId: "B2", opcionRecomendada: "Opción larga A" })])).toEqual({
+      tone: "warn",
+      label: "1 de 2 con discrepancia",
+    });
+    expect(reviewSummary([blocker], [advice({ opcionRecomendada: "Opción larga A" })])?.label).toBe("Tech Lead y asesor coinciden");
+    expect(reviewSummary([blocker], [advice({ ok: false })])?.label).toBe("Sin segunda opinión");
+    expect(reviewSummary([], [])).toBeNull();
+  });
+
+  test("the note takes the answer's first paragraph as plain text", () => {
+    const answer = "**Elegiría la opción 1**: ver [held.ts:35](/x/held.ts:35) y `SUM(x)`.\n\nEvidencia larga...";
+    expect(conclusionOf(answer)).toBe("Elegiría la opción 1: ver held.ts:35 y SUM(x).");
   });
 });

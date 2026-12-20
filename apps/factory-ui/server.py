@@ -1083,8 +1083,10 @@ def build_question_prompt(run: dict[str, Any], blocker_id: str | None, question:
         "## Pregunta del revisor",
         question,
         "",
-        "Responde en español, en pocas líneas. Cita archivo:línea cuando afirmes algo del código."
-        + (" Termina diciendo qué opción elegirías y por qué." if blocker else ""),
+        "Responde en español, en pocas líneas. Empieza con un primer párrafo de una o dos frases con la conclusión"
+        + (" (qué opción elegirías y por qué)" if blocker else "")
+        + ", que el revisor podrá pasar tal cual como nota al implementador; después, la evidencia."
+        " Cita archivo:línea cuando afirmes algo del código.",
     ]
     return "\n".join(parts)
 

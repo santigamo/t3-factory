@@ -1,12 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
-import { consensusLine, consensusOf, realAdvice, recommendedPick } from "@/lib/review.js";
+import { conclusionOf, consensusLine, consensusOf, realAdvice, recommendedPick } from "@/lib/review.js";
 
 const CALIDAD = [
   { key: "necesario", label: "Sí" },
@@ -63,7 +62,7 @@ export function useQuestions(runId) {
   return { questions, reload };
 }
 
-export function Answer({ q }) {
+export function Answer({ q, onUseAsNote }) {
   return (
     <div className="border-l-2 border-border pl-3">
       <p className="text-xs font-medium text-foreground">{q.question}</p>
@@ -78,9 +77,34 @@ export function Answer({ q }) {
       )}
       {q.status === "failed" && <p className="mt-1 text-xs text-destructive">No hubo respuesta. Prueba a preguntar de nuevo.</p>}
       {q.answer && (
-        <div className="mt-1 text-xs leading-relaxed text-foreground/90">
-          <MiniMarkdown text={q.answer} />
+        <div className="mt-1 flex flex-col gap-1.5 text-xs leading-relaxed text-foreground/90">
+          {(() => {
+            // Lead paragraph visible; the evidence folded (the side agent is asked to conclude first).
+            const [lead, ...rest] = q.answer.trim().split(/\n\s*\n/);
+            return (
+              <>
+                <MiniMarkdown text={lead} />
+                {rest.length > 0 && (
+                  <Disclosure label="Ver la respuesta completa">
+                    <div className="text-foreground/90">
+                      <MiniMarkdown text={rest.join("\n\n")} />
+                    </div>
+                  </Disclosure>
+                )}
+              </>
+            );
+          })()}
         </div>
+      )}
+      {q.answer && onUseAsNote && (
+        <Button
+          size="xs"
+          variant="ghost"
+          className="-ml-2 self-start text-muted-foreground"
+          onClick={() => onUseAsNote(conclusionOf(q.answer))}
+        >
+          Usar como nota
+        </Button>
       )}
       {/^https:\/\//.test(q.link || "") && (
         <a
@@ -96,7 +120,7 @@ export function Answer({ q }) {
   );
 }
 
-export function AskBox({ runId, blockerId, questions, onAsked }) {
+export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -128,7 +152,7 @@ export function AskBox({ runId, blockerId, questions, onAsked }) {
   return (
     <div className="flex flex-col gap-2">
       {mine.map((q) => (
-        <Answer key={q.id} q={q} />
+        <Answer key={q.id} q={q} onUseAsNote={onUseAsNote} />
       ))}
       {open ? (
         <div className="flex flex-col gap-2">
@@ -295,16 +319,96 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         </span>
       </div>
       {noteOpen && (
-        <Input
+        <Textarea
           autoFocus={!cur.note}
           value={cur.note}
           onChange={(e) => setDec(b.id, { note: e.target.value })}
           placeholder="Nota para el implementador sobre esta decisión…"
-          className="text-xs"
+          className="min-h-9 text-xs"
         />
       )}
-      <AskBox runId={runId} blockerId={b.id} questions={questions} onAsked={onAsked} />
+      <AskBox
+        runId={runId}
+        blockerId={b.id}
+        questions={questions}
+        onAsked={onAsked}
+        onUseAsNote={(text) => {
+          setDec(b.id, { note: cur.note ? `${cur.note}\n${text}` : text });
+          setNoteOpen(true);
+        }}
+      />
     </section>
+  );
+}
+
+function areaOf(path) {
+  const segs = String(path).split("/");
+  if (["apps", "packages", "services", "libs"].includes(segs[0]) && segs[1]) return segs[1];
+  return segs.length > 1 ? segs[0] : "raíz";
+}
+
+// What "Implementar" signs off on, in one line; the detail folded.
+function ApprovalSummary({ politica, val }) {
+  const paths = Array.isArray(politica?.allowedPaths) ? politica.allowedPaths : [];
+  if (!paths.length) return null;
+  const areas = [...new Set(paths.map(areaOf))];
+  const areaText =
+    areas.length > 3 ? `${areas.slice(0, 3).join(", ")} y ${areas.length - 3} más` : areas.join(", ").replace(/, ([^,]*)$/, " y $1");
+  const checks = Array.isArray(politica.requiredChecks) ? politica.requiredChecks : [];
+  const minor = Array.isArray(val?.confirmables) ? val.confirmables : [];
+  const parts = [
+    `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"} en ${areaText}`,
+    politica.riskLevel != null ? `riesgo ${politica.riskLevel}` : null,
+    checks.length
+      ? `${checks.length} ${checks.length === 1 ? "check" : "checks"}${politica.requiresNegativeTest ? " y prueba negativa" : ""}`
+      : null,
+    minor.length ? `${minor.length} ${minor.length === 1 ? "decisión menor" : "decisiones menores"} del Tech Lead` : null,
+  ].filter(Boolean);
+  return (
+    <Disclosure label={`Implementar aprueba: ${parts.join(" · ")}`}>
+      <div>
+        <p className="text-foreground">Archivos</p>
+        <ul className="font-mono text-[11px]">
+          {paths.map((p) => (
+            <li key={p} className="break-all">
+              {p}
+            </li>
+          ))}
+        </ul>
+      </div>
+      {checks.length > 0 && (
+        <div>
+          <p className="text-foreground">Checks</p>
+          <ul className="font-mono text-[11px]">
+            {checks.map((c) => (
+              <li key={c}>{c}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {minor.length > 0 && (
+        <div>
+          <p className="text-foreground">Lo que decidió el Tech Lead por su cuenta</p>
+          <ul className="flex flex-col gap-1">
+            {minor.map((c) => (
+              <li key={c.id}>
+                {c.tema}: {c.defaultElegido}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {politica.stayClearPaths?.length > 0 && (
+        <div>
+          <p className="text-foreground">No puede tocar</p>
+          <ul className="font-mono text-[11px]">
+            {politica.stayClearPaths.map((p) => (
+              <li key={p}>{p}</li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </Disclosure>
   );
 }
 
@@ -449,6 +553,8 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
       ))}
 
       {bloqueantes.length === 0 && <AskBox runId={run.runId} blockerId={null} questions={questions} onAsked={reload} />}
+
+      <ApprovalSummary politica={politica} val={val} />
 
       {!hasAllowedPaths && (
         <p className="text-xs text-amber-700 dark:text-amber-400">

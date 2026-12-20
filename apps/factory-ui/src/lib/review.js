@@ -50,3 +50,28 @@ export function recommendedPick(b, adv) {
 export function realAdvice(b, adv) {
   return consensusOf(b, adv).advIdx >= 0 ? adv : null;
 }
+
+// Short label for a whole review (list rows): the most decision-relevant state wins.
+export function reviewSummary(blockers, advice) {
+  const list = Array.isArray(blockers) ? blockers : [];
+  const byId = Object.fromEntries((Array.isArray(advice) ? advice : []).map((a) => [a.blockerId, a]));
+  const states = list.map((b) => consensusOf(b, byId[b.id]).state);
+  const count = (st) => states.filter((x) => x === st).length;
+  if (count("discrepan")) return { tone: "warn", label: list.length > 1 ? `${count("discrepan")} de ${list.length} con discrepancia` : "Tech Lead y asesor discrepan" };
+  if (count("sin_opinion")) return { tone: "muted", label: "Sin segunda opinión" };
+  if (list.length && count("coinciden") === list.length) return { tone: "ok", label: "Tech Lead y asesor coinciden" };
+  return null;
+}
+
+// The answer's opening paragraph as plain text: the conclusion the side agent is asked to lead with.
+export function conclusionOf(answer) {
+  const first =
+    String(answer || "")
+      .trim()
+      .split(/\n\s*\n/)[0] || "";
+  return first
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/\*\*|`/g, "")
+    .trim()
+    .slice(0, 800);
+}

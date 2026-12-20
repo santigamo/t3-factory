@@ -1,11 +1,24 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Ban, ChevronDown, CircleCheck, CircleDashed, CirclePause, CircleX, Clock, LoaderCircle, Plus, Search, Workflow } from "lucide-react";
+import {
+  Ban,
+  ChevronDown,
+  CircleCheck,
+  CircleDashed,
+  CirclePause,
+  CircleX,
+  Clock,
+  LoaderCircle,
+  Plus,
+  Search,
+  Workflow,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
+import { reviewSummary } from "@/lib/review.js";
 import {
   buildListModel,
   deadlineInfo,
@@ -38,11 +51,7 @@ export function StateIcon({ state, className }) {
 
 function Chips({ run }) {
   return runChips(run).map((c) => (
-    <Badge
-      key={c.label}
-      variant="outline"
-      className={cn(c.tone === "warn" && "border-amber-500/50 text-amber-700 dark:text-amber-400")}
-    >
+    <Badge key={c.label} variant="outline" className={cn(c.tone === "warn" && "border-amber-500/50 text-amber-700 dark:text-amber-400")}>
       {c.label}
     </Badge>
   ));
@@ -53,8 +62,11 @@ function WaitingRow({ run, nowMs, attempt, total, showRepo }) {
   const wait = run.waits?.[0];
   const what =
     wait?.name === "revision-humana" && wait.decisions
-      ? `Revisión humana · ${wait.decisions} ${wait.decisions === 1 ? "decisión" : "decisiones"}`
+      ? `${wait.decisions} ${wait.decisions === 1 ? "decisión" : "decisiones"}`
       : stepLabel(wait?.name) || "Necesita tu respuesta";
+  // What you will decide, so the list is enough to triage.
+  const blockers = wait?.blockers || [];
+  const summary = reviewSummary(blockers, wait?.advice);
   return (
     <li className="relative flex flex-wrap items-start gap-x-3 gap-y-2 px-4 py-3 hover:bg-muted/50">
       <StateIcon state="needs_you" className="mt-0.5" />
@@ -67,11 +79,20 @@ function WaitingRow({ run, nowMs, attempt, total, showRepo }) {
           {showRepo && run.repo && <span>{run.repo}</span>}
           <Chips run={run} />
           <span>{what}</span>
+          {summary && (
+            <span className={cn(summary.tone === "warn" && "font-medium text-amber-700 dark:text-amber-400")}>{summary.label}</span>
+          )}
           <span>
             {timeOfDay(run.startedAt)}
             {total > 1 ? ` · intento ${attempt} de ${total}` : ""}
           </span>
         </div>
+        {blockers[0]?.pregunta && (
+          <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-foreground/80">
+            {blockers[0].pregunta}
+            {blockers.length > 1 && <span className="text-muted-foreground"> (y {blockers.length - 1} más)</span>}
+          </p>
+        )}
       </div>
       <div className="flex w-full shrink-0 items-center justify-between gap-3 pl-7 sm:w-auto sm:pl-0">
         {deadline && (
@@ -186,11 +207,16 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
     return (
       <Empty className="border py-16">
         <EmptyHeader>
-          <EmptyMedia variant="icon"><Workflow /></EmptyMedia>
+          <EmptyMedia variant="icon">
+            <Workflow />
+          </EmptyMedia>
           <EmptyTitle className="font-sans">Todavía no hay runs</EmptyTitle>
           <EmptyDescription>Lanza una tarea para verla pasar por las etapas.</EmptyDescription>
         </EmptyHeader>
-        <Button onClick={onNewTask}><Plus />Nueva tarea</Button>
+        <Button onClick={onNewTask}>
+          <Plus />
+          Nueva tarea
+        </Button>
       </Empty>
     );
   }
@@ -222,9 +248,15 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
         <div className="mb-2 flex flex-wrap items-center gap-2">
           <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
-              <TabsTrigger value="active">En curso <span className="tabular-nums text-muted-foreground">{model.counts.active}</span></TabsTrigger>
-              <TabsTrigger value="finished">Terminados <span className="tabular-nums text-muted-foreground">{model.counts.finished}</span></TabsTrigger>
-              <TabsTrigger value="all">Todos <span className="tabular-nums text-muted-foreground">{model.counts.all}</span></TabsTrigger>
+              <TabsTrigger value="active">
+                En curso <span className="tabular-nums text-muted-foreground">{model.counts.active}</span>
+              </TabsTrigger>
+              <TabsTrigger value="finished">
+                Terminados <span className="tabular-nums text-muted-foreground">{model.counts.finished}</span>
+              </TabsTrigger>
+              <TabsTrigger value="all">
+                Todos <span className="tabular-nums text-muted-foreground">{model.counts.all}</span>
+              </TabsTrigger>
             </TabsList>
           </Tabs>
           <div className="relative w-full sm:ml-auto sm:w-auto">
@@ -237,7 +269,12 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
               className="h-8 w-full pl-7 sm:w-56"
             />
           </div>
-          <Button variant={showCancelled ? "secondary" : "ghost"} size="sm" onClick={() => setShowCancelled(!showCancelled)} aria-pressed={showCancelled}>
+          <Button
+            variant={showCancelled ? "secondary" : "ghost"}
+            size="sm"
+            onClick={() => setShowCancelled(!showCancelled)}
+            aria-pressed={showCancelled}
+          >
             {showCancelled ? "Ocultar cancelados" : "Mostrar cancelados"}
           </Button>
         </div>
@@ -245,8 +282,12 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
         {model.groups.length === 0 ? (
           <Empty className="border py-10">
             <EmptyHeader>
-              <EmptyTitle className="font-sans">{query ? "Nada coincide con la búsqueda" : tab === "active" ? "Nada en curso ahora mismo" : "Nada en esta vista"}</EmptyTitle>
-              {tab === "active" && !query && <EmptyDescription>Lo que espera tu respuesta aparece arriba, en "Te esperan".</EmptyDescription>}
+              <EmptyTitle className="font-sans">
+                {query ? "Nada coincide con la búsqueda" : tab === "active" ? "Nada en curso ahora mismo" : "Nada en esta vista"}
+              </EmptyTitle>
+              {tab === "active" && !query && (
+                <EmptyDescription>Lo que espera tu respuesta aparece arriba, en "Te esperan".</EmptyDescription>
+              )}
             </EmptyHeader>
           </Empty>
         ) : (
