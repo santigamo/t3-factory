@@ -83,6 +83,11 @@ def preview_policy(project: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 TOPOLOGY_PATH = T3_HOME / "workflows" / "factory" / "topology.json"
 FACTORY_RUNS_DIR = T3_HOME / "factory-runs"
+try:
+    # Lets the UI build `t3-thread://v2/<environmentId>/<threadId>` links to agent threads.
+    ENVIRONMENT_ID = (T3_HOME / "userdata" / "environment-id").read_text("utf-8").strip() or None
+except OSError:
+    ENVIRONMENT_ID = None
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
 BEAD_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
 
@@ -493,6 +498,7 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
                         "attempts": sr["attempts"],
                         "detail": sr["detail"],
                         "hasThread": bool(tid),
+                        "threadId": tid,
                         "turnId": turn_id,
                         "startedAt": sr["started_at"],
                         "endedAt": sr["ended_at"],
@@ -663,6 +669,170 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
             top_runs.append(r)
 
     return {"runs": top_runs, "projects": projects}
+
+
+# ---------------------------------------------------------------------------
+# Lightweight run summaries for the run list (the full runs payload is ~1 MB).
+# ---------------------------------------------------------------------------
+
+STAGE_BY_WORKFLOW = {"pre-check": "preflight", "preflight": "preflight", "implementation": "implementation", "validation": "validation"}
+TASK_ID_RE = re.compile(r"\b([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b", re.I)
+KEY_ID_RE = re.compile(r"^([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:-[a-z0-9]+)?)", re.I)
+FAILED_STATES = {"stopped", "failed", "cancelled", "paused"}
+
+
+def _task_id(run: dict[str, Any]) -> str | None:
+    meta = (run.get("input") or {}).get("beadMeta") if isinstance(run.get("input"), dict) else None
+    if isinstance(meta, dict) and meta.get("id"):
+        return str(meta["id"])
+    m = TASK_ID_RE.search(run.get("title") or "")
+    if m:
+        return m.group(1)
+    mk = KEY_ID_RE.match(run.get("key") or "")
+    return mk.group(1) if mk else None
+
+
+def _clean_title(run: dict[str, Any], task_id: str | None) -> str:
+    t = run.get("title") or run.get("key") or ""
+    t = re.sub(r"^factory(\s*\[[^\]]+\])?:\s*", "", t, flags=re.I)
+    t = re.sub(r"[○◐●]\s*", "", t)
+    t = re.sub(r"\[[^\]]*\]", "", t)
+    t = re.sub(r"\[[^\]]*$", "", t).strip()
+    if task_id:
+        t = re.sub(rf"^{re.escape(task_id)}\s*[·:\-]?\s*", "", t, flags=re.I)
+    return t.lstrip("·:- ").strip() or run.get("key") or "Sin título"
+
+
+def _task_first_line(inp: dict[str, Any]) -> str:
+    """The task's own first line (e.g. `○ eccos-e4fu [BUG] · Title [● P1 · OPEN]`); run titles are cut at 74 chars."""
+    task = inp.get("task") if isinstance(inp, dict) else None
+    if not isinstance(task, str):
+        return ""
+    first = task.strip().splitlines()[0] if task.strip() else ""
+    return first.lstrip("# ").strip()[:300]
+
+
+def _stop_reason(run: dict[str, Any]) -> str:
+    if isinstance(run.get("detail"), str) and run["detail"].strip():
+        return run["detail"].strip()
+    for c in run.get("children") or []:
+        if c.get("status") in FAILED_STATES and c.get("detail"):
+            return str(c["detail"]).strip()
+    steps = run.get("childSteps") or run.get("steps") or []
+    for s in reversed(steps):
+        res = s.get("result")
+        if isinstance(res, dict) and res.get("ok") is False:
+            for k in ("error", "errores", "violations"):
+                v = res.get(k)
+                if isinstance(v, str) and v:
+                    return f"{s['name']}: {v}"
+                if isinstance(v, list) and v:
+                    return f"{s['name']}: {v[0]}"
+            return f"{s['name']}: verificación fallida"
+        if s.get("status") in FAILED_STATES and s.get("detail"):
+            return f"{s['name']}: {s['detail']}"
+    return ""
+
+
+def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
+    task_id = _task_id(run)
+    inp = run.get("input") if isinstance(run.get("input"), dict) else {}
+    steps = run.get("childSteps") or run.get("steps") or []
+
+    def last_result(*names: str) -> dict[str, Any] | None:
+        for name in names:
+            for s in reversed(steps):
+                if s.get("name") == name and isinstance(s.get("result"), dict):
+                    return s["result"]
+        return None
+
+    validacion = last_result("tech-lead-fix", "tech-lead") or {}
+    politica = last_result("aplicar-politica") or {}
+    ficha = validacion.get("ficha") if isinstance(validacion.get("ficha"), dict) else None
+
+    stages = []
+    current = None
+    for c in run.get("children") or []:
+        stage = STAGE_BY_WORKFLOW.get(c.get("workflow") or "")
+        if not stage:
+            continue
+        stages.append(
+            {"id": stage, "status": c.get("status"), "startedAt": c.get("startedAt"), "durationMs": c.get("durationMs")}
+        )
+        if c.get("status") in ("running", "waiting"):
+            live = [s for s in c.get("steps") or [] if s.get("status") in ("running", "waiting")]
+            current = {"stage": stage, "step": live[-1]["name"] if live else None}
+
+    waits = []
+    for w in run.get("openWaits") or []:
+        waits.append(
+            {
+                "name": w.get("name"),
+                "title": w.get("title"),
+                "deadline": w.get("deadline"),
+                "openedAt": w.get("openedAt"),
+                "decisions": len(validacion.get("bloqueantes") or []) if w.get("name") == "revision-humana" else None,
+            }
+        )
+    if waits and current is None:
+        current = {"stage": "preflight", "step": waits[0]["name"]}
+
+    result = run.get("result") if isinstance(run.get("result"), dict) else {}
+    changed = (((result.get("validation") or {}).get("diff") or {}).get("changedPaths")) or []
+    meta = inp.get("beadMeta") if isinstance(inp.get("beadMeta"), dict) else None
+    project = inp.get("project") if isinstance(inp.get("project"), str) else ""
+
+    return {
+        "runId": run.get("runId"),
+        "key": run.get("key"),
+        "taskId": task_id,
+        "title": _clean_title({**run, "title": _task_first_line(inp) or run.get("title")}, task_id),
+        "repo": project.rstrip("/").split("/")[-1] if project else None,
+        "status": run.get("status"),
+        "needsYou": bool(waits),
+        "startedAt": run.get("startedAt"),
+        "updatedAt": run.get("updatedAt"),
+        "endedAt": run.get("endedAt"),
+        "durationMs": run.get("durationMs"),
+        "reason": _stop_reason(run) if run.get("status") in FAILED_STATES else "",
+        "current": current,
+        "stages": stages,
+        "waits": waits,
+        "ficha": {"tipo": ficha.get("tipo"), "impacto": ficha.get("impacto"), "objetivo": ficha.get("objetivo")} if ficha else None,
+        "riskLevel": politica.get("riskLevel"),
+        "bead": {"issueType": meta.get("issueType"), "priority": meta.get("priority"), "parentTitle": (meta.get("parent") or {}).get("title")} if meta else None,
+        "outcome": {"estado": result.get("estado"), "changedFiles": len(changed)} if result else None,
+    }
+
+
+def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
+    data = load_runs(workflow_filter)
+    out: dict[str, Any] = {"runs": [summarize_run(r) for r in data.get("runs", [])], "projects": data.get("projects", [])}
+    if data.get("error"):
+        out["error"] = data["error"]
+    return out
+
+
+def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 1024) -> dict[str, Any]:
+    """Text content of one artifact under factory-runs/<rootRunId>/, contained and redacted."""
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
+        raise ValueError("runId inválido")
+    runs_root = FACTORY_RUNS_DIR.resolve()
+    base = (runs_root / root_run_id).resolve()
+    if base.parent != runs_root:
+        raise ValueError("runId inválido")
+    target = (base / rel_path).resolve()
+    if not str(target).startswith(str(base) + os.sep) or not target.is_file():
+        raise FileNotFoundError("Artefacto no encontrado")
+    size = target.stat().st_size
+    with target.open("rb") as fh:
+        raw = fh.read(max_bytes)
+    return {
+        "path": str(target.relative_to(base)),
+        "bytes": size,
+        "truncated": size > max_bytes,
+        "text": redact_secrets(raw.decode("utf-8", errors="replace")),
+    }
 
 
 def known_project_paths() -> set[str]:
@@ -890,6 +1060,32 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             if not project:
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta project"})
             return self.send_json(HTTPStatus.OK, preview_policy(project))
+
+        if parsed.path == "/api/runs-summary":
+            qs = parse_qs(parsed.query)
+            wf = (qs.get("workflow") or [""])[0].strip() or None
+            return self.send_json(HTTPStatus.OK, load_run_summaries(wf))
+
+        if parsed.path == "/api/run":
+            qs = parse_qs(parsed.query)
+            run_id = (qs.get("id") or [""])[0].strip()
+            if not run_id or not SAFE_ID_RE.match(run_id):
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta id"})
+            data = load_runs(None)
+            run = next((r for r in data.get("runs", []) if r.get("runId") == run_id), None)
+            if not run:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Run no encontrado"})
+            return self.send_json(HTTPStatus.OK, {"run": run, "environmentId": ENVIRONMENT_ID})
+
+        if parsed.path == "/api/artifact":
+            qs = parse_qs(parsed.query)
+            try:
+                art = read_run_artifact(
+                    (qs.get("runId") or [""])[0].strip(), (qs.get("path") or [""])[0].strip()
+                )
+            except (ValueError, FileNotFoundError) as exc:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            return self.send_json(HTTPStatus.OK, art)
 
         if parsed.path == "/api/beads":
             qs = parse_qs(parsed.query)

@@ -1,0 +1,211 @@
+// Pure helpers for the run list (level 1). Input: summaries from GET /api/runs-summary.
+
+export const STAGE_LABEL = {
+  preflight: "01 Encargo",
+  implementation: "02 Taller",
+  validation: "03 Pruebas",
+  review: "04 Inspección",
+};
+
+const STEP_LABEL = {
+  "cargar-politica": "Cargar política",
+  "tech-lead": "Tech Lead",
+  "verificar-handoff": "Verificar plan",
+  "verificar-handoff-2": "Verificar plan",
+  "tech-lead-fix": "Corregir plan",
+  "aplicar-politica": "Aplicar política",
+  "detectar-conflictos": "Conflictos con PRs",
+  "advise-blockers": "Asesor de bloqueantes",
+  "revision-humana": "Revisión humana",
+  "prepare-worktree": "Preparar worktree",
+  implement: "Implementar",
+  "verify-diff": "Revisar el diff",
+  checks: "Checks",
+  "fingerprint-after": "Comprobar árbol",
+};
+
+export function stepLabel(name) {
+  if (!name) return "";
+  if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
+  return STEP_LABEL[name] || name;
+}
+
+export const TIPO_LABEL = { fix: "Fix", feature: "Feature", ui: "UI", ops: "Ops", docs: "Docs", refactor: "Refactor" };
+export const BEAD_TYPE_LABEL = { bug: "Bug", feature: "Feature", task: "Tarea", epic: "Épica", chore: "Mantenimiento" };
+
+const ACTIVE = new Set(["running", "waiting"]);
+const FAILED = new Set(["stopped", "failed", "paused"]);
+
+// "running" | "needs_you" | "done" | "failed" | "cancelled"
+export function runState(run) {
+  if (run.needsYou) return "needs_you";
+  if (ACTIVE.has(run.status)) return "running";
+  if (run.status === "completed") return "done";
+  if (run.status === "cancelled") return "cancelled";
+  if (FAILED.has(run.status)) return "failed";
+  return "done";
+}
+
+// At most two chips: what it is, and one warning (customer impact beats risk 2).
+export function runChips(run) {
+  const chips = [];
+  const tipo = run.ficha?.tipo ? TIPO_LABEL[run.ficha.tipo] || run.ficha.tipo : null;
+  const beadType = run.bead?.issueType ? BEAD_TYPE_LABEL[run.bead.issueType] || run.bead.issueType : null;
+  if (tipo || beadType) chips.push({ label: tipo || beadType, tone: "neutral" });
+  if (run.ficha?.impacto === "cliente") chips.push({ label: "Cliente", tone: "warn" });
+  else if (run.riskLevel === 2) chips.push({ label: "Riesgo 2", tone: "warn" });
+  return chips;
+}
+
+// Strip the engine prefix "Pruebas stopped: " so the reason reads on its own.
+export function shortReason(reason) {
+  return String(reason || "")
+    .replace(/^[\wÀ-ÿ ]+ (stopped|failed|cancelled): /i, "")
+    .trim();
+}
+
+export function statusLine(run) {
+  const state = runState(run);
+  if (state === "running" || state === "needs_you") {
+    if (!run.current) return "";
+    const stage = STAGE_LABEL[run.current.stage] || run.current.stage;
+    const step = stepLabel(run.current.step);
+    return step ? `${stage} › ${step}` : stage;
+  }
+  if (state === "done") {
+    const n = run.outcome?.changedFiles;
+    if (run.outcome?.estado === "local_validation_passed") {
+      return `Validado en local${n ? ` · ${n} ${n === 1 ? "archivo" : "archivos"}` : ""}`;
+    }
+    return "Completado";
+  }
+  if (state === "cancelled") return run.reason ? `Cancelado: ${shortReason(run.reason)}` : "Cancelado";
+  return shortReason(run.reason) || "Parado";
+}
+
+const ts = (iso) => (iso ? Date.parse(iso) || 0 : 0);
+
+// One group per task (bead): newest attempt first. Runs without a task id stand alone.
+export function groupByTask(runs) {
+  const groups = new Map();
+  for (const r of runs) {
+    const k = r.taskId || `run:${r.runId}`;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(r);
+  }
+  const out = [];
+  for (const [key, list] of groups) {
+    list.sort((a, b) => ts(b.startedAt) - ts(a.startedAt));
+    out.push({ key, head: list[0], attempts: list });
+  }
+  out.sort((a, b) => ts(b.head.startedAt) - ts(a.head.startedAt));
+  return out;
+}
+
+export function matchesQuery(run, query) {
+  const q = query.trim().toLowerCase();
+  if (!q) return true;
+  return [run.taskId, run.title, run.key, run.runId].some((v) => String(v || "").toLowerCase().includes(q));
+}
+
+// Splits summaries into the "Te esperan" section and the tabbed list.
+export function buildListModel(runs, { tab = "active", query = "", showCancelled = false } = {}) {
+  const visible = runs.filter((r) => matchesQuery(r, query) && (showCancelled || r.status !== "cancelled"));
+  const waiting = visible
+    .filter((r) => r.needsYou)
+    .sort((a, b) => ts(soonestDeadline(a)) - ts(soonestDeadline(b)));
+  const rest = visible.filter((r) => !r.needsYou);
+  const groups = groupByTask(rest);
+  const byTab = {
+    active: groups.filter((g) => runState(g.head) === "running"),
+    finished: groups.filter((g) => ["done", "failed", "cancelled"].includes(runState(g.head))),
+    all: groups,
+  };
+  // Attempt counts include every run of the task (also cancelled and the waiting one).
+  const totalByTask = new Map();
+  for (const r of runs) if (r.taskId) totalByTask.set(r.taskId, (totalByTask.get(r.taskId) || 0) + 1);
+  return {
+    waiting,
+    counts: { active: byTab.active.length, finished: byTab.finished.length, all: byTab.all.length },
+    groups: byTab[tab] || byTab.all,
+    totalByTask,
+  };
+}
+
+export function soonestDeadline(run) {
+  const ds = (run.waits || []).map((w) => w.deadline).filter(Boolean).sort();
+  return ds[0] || null;
+}
+
+export function fmtDuration(ms) {
+  if (ms == null || ms < 0) return "";
+  const s = Math.round(ms / 1000);
+  if (s < 60) return `${s}s`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h}h ${String(m % 60).padStart(2, "0")}m`;
+  return `${Math.floor(h / 24)}d ${h % 24}h`;
+}
+
+export function runDurationMs(run, nowMs) {
+  if (run.durationMs != null) return run.durationMs;
+  const start = ts(run.startedAt);
+  return start ? Math.max(0, nowMs - start) : null;
+}
+
+// "caduca en 1d 4h" style countdown; `urgent` under 6 hours.
+export function deadlineInfo(iso, nowMs) {
+  if (!iso) return null;
+  const left = ts(iso) - nowMs;
+  if (left <= 0) return { label: "caducada", urgent: true };
+  return { label: `caduca en ${fmtDuration(left).replace(/ \d+s$/, "")}`, urgent: left < 6 * 3600 * 1000 };
+}
+
+const DAY_MS = 24 * 3600 * 1000;
+
+function startOfDay(ms) {
+  const d = new Date(ms);
+  d.setHours(0, 0, 0, 0);
+  return d.getTime();
+}
+
+export function dayLabel(iso, nowMs) {
+  const t = ts(iso);
+  if (!t) return "Sin fecha";
+  const diff = Math.round((startOfDay(nowMs) - startOfDay(t)) / DAY_MS);
+  if (diff === 0) return "Hoy";
+  if (diff === 1) return "Ayer";
+  return new Date(t).toLocaleDateString("es-ES", { day: "numeric", month: "short" });
+}
+
+export function timeOfDay(iso) {
+  const t = ts(iso);
+  return t ? new Date(t).toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit" }) : "";
+}
+
+// Consecutive day sections for a list of groups already sorted newest first.
+export function sectionsByDay(groups, nowMs) {
+  const sections = [];
+  for (const g of groups) {
+    const label = dayLabel(g.head.startedAt, nowMs);
+    const last = sections[sections.length - 1];
+    if (last && last.label === label) last.groups.push(g);
+    else sections.push({ label, groups: [g] });
+  }
+  return sections;
+}
+
+// Hash routes: #/  ·  #/run/<id>  ·  #/run/<id>/<step>
+export function parseRoute(hash) {
+  const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  if (parts[0] === "run" && parts[1]) return { view: "run", runId: parts[1], step: parts[2] || null };
+  return { view: "list" };
+}
+
+export function routeHash(route) {
+  if (route.view === "run" && route.runId) {
+    return `#/run/${encodeURIComponent(route.runId)}${route.step ? `/${encodeURIComponent(route.step)}` : ""}`;
+  }
+  return "#/";
+}

@@ -1,8 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
-import RunPulseCard from "./components/RunPulseCard.jsx";
 import WorkflowGraph from "./components/WorkflowGraph.jsx";
 import NodeDetailPanel from "./components/NodeDetailPanel.jsx";
 import FichaCard, { BeadMetaLine } from "./components/FichaCard.jsx";
+import RunList from "./components/RunList.jsx";
+import { parseRoute, routeHash } from "./lib/runList.js";
 import {
   cleanTitle,
   columnForRun,
@@ -254,8 +255,6 @@ export default function App() {
   const [projects, setProjects] = useState([]);
   const [view, setView] = useState("live"); // "live" | "detail"
   const [wfFilter, setWfFilter] = useState("factory");
-  const [showHistory, setShowHistory] = useState(false);
-  const [historyFilter, setHistoryFilter] = useState("done"); // "done" | "stopped" | "all"
   const [selectedRunId, setSelectedRunId] = useState(null);
   const [selectedStepId, setSelectedStepId] = useState("tech-lead");
   const [showNew, setShowNew] = useState(false);
@@ -266,6 +265,31 @@ export default function App() {
   const [toast, setToast] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
   const [theme, setTheme] = useState(() => localStorage.getItem("factory-ui-theme") || "light");
+  // Level 1 (run list) uses the light summaries; the run detail still loads full runs.
+  const [summaries, setSummaries] = useState([]);
+  const [summariesLoaded, setSummariesLoaded] = useState(false);
+  const [runsLoaded, setRunsLoaded] = useState(false);
+
+  const navigate = useCallback((route) => {
+    const next = routeHash(route);
+    if (window.location.hash !== next) window.location.hash = next;
+  }, []);
+
+  useEffect(() => {
+    const apply = () => {
+      const route = parseRoute(window.location.hash);
+      if (route.view === "run") {
+        setSelectedRunId(route.runId);
+        if (route.step) setSelectedStepId(route.step);
+        setView("detail");
+      } else {
+        setView("live");
+      }
+    };
+    apply();
+    window.addEventListener("hashchange", apply);
+    return () => window.removeEventListener("hashchange", apply);
+  }, []);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -300,7 +324,31 @@ export default function App() {
         setLiveOk(true);
       }
       setRuns(d.runs || []);
+      setRunsLoaded(true);
       setProjects(d.projects || []);
+      setLastUpdated(new Date().toLocaleTimeString("es-ES"));
+    } catch (err) {
+      setBackendError(err?.message || "No se pudo conectar con Factory UI");
+      setLiveOk(false);
+    }
+  }, [wfFilter]);
+
+  const fetchSummaries = useCallback(async () => {
+    const qs = wfFilter ? `?workflow=${encodeURIComponent(wfFilter)}` : "";
+    try {
+      const r = await fetch(`/api/runs-summary${qs}`);
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "Error");
+      if (d.error) {
+        setBackendError(String(d.error));
+        setLiveOk(false);
+      } else {
+        setBackendError("");
+        setLiveOk(true);
+      }
+      setSummaries(d.runs || []);
+      setProjects(d.projects || []);
+      setSummariesLoaded(true);
       setLastUpdated(new Date().toLocaleTimeString("es-ES"));
     } catch (err) {
       setBackendError(err?.message || "No se pudo conectar con Factory UI");
@@ -312,20 +360,22 @@ export default function App() {
     fetchTopology();
   }, [fetchTopology]);
 
+  const refresh = view === "live" ? fetchSummaries : fetchRuns;
+
   useEffect(() => {
-    fetchRuns();
+    refresh();
     const id = setInterval(() => {
-      if (!document.hidden) fetchRuns();
+      if (!document.hidden) refresh();
     }, 3000);
     const onVis = () => {
-      if (!document.hidden) fetchRuns();
+      if (!document.hidden) refresh();
     };
     document.addEventListener("visibilitychange", onVis);
     return () => {
       clearInterval(id);
       document.removeEventListener("visibilitychange", onVis);
     };
-  }, [fetchRuns]);
+  }, [refresh]);
 
   const stepEstimates = useMemo(() => estimateStepDurations(runs), [runs]);
 
@@ -348,36 +398,29 @@ export default function App() {
   const historyCount = completedRuns.length + stoppedRuns.length;
 
   // Live 1-second clock only while at least one run is active
+  const listActive = useMemo(
+    () => summaries.filter((r) => r.needsYou || r.status === "running" || r.status === "waiting").length,
+    [summaries],
+  );
+  const listWaiting = useMemo(() => summaries.filter((r) => r.needsYou).length, [summaries]);
+
   useEffect(() => {
-    if (activeRuns.length === 0) return;
+    if (activeRuns.length === 0 && listActive === 0) return;
     setNowMs(Date.now());
     const id = setInterval(() => setNowMs(Date.now()), 1000);
     return () => clearInterval(id);
-  }, [activeRuns.length]);
+  }, [activeRuns.length, listActive]);
 
-  const activeAgents = useMemo(() => {
-    const set = new Set();
-    for (const r of activeRuns) {
-      const info = describeRunProgress(r, topology, stepEstimates, nowMs);
-      if (info.currentStep?.kind === "agent" && info.currentStep.status === "running") {
-        set.add(info.assignedAgent);
-      }
-    }
-    return [...set];
-  }, [activeRuns, topology, stepEstimates, nowMs]);
+  const openGraph = useCallback(
+    (run, stepId = null) => {
+      navigate({ view: "run", runId: run.runId, step: stepId || run.openWaits?.[0]?.name || null });
+    },
+    [navigate],
+  );
 
-  const openGraph = useCallback((run, stepId = null) => {
-    setSelectedRunId(run.runId);
-    if (stepId) {
-      setSelectedStepId(stepId);
-    } else {
-      setSelectedStepId(run.openWaits?.[0]?.name || "tech-lead");
-    }
-    setView("detail");
-  }, []);
-
-  const selectedRun =
-    runs.find((r) => r.runId === selectedRunId) || activeRuns[0] || runs[0] || null;
+  const selectedRun = selectedRunId
+    ? runs.find((r) => r.runId === selectedRunId) || null
+    : activeRuns[0] || runs[0] || null;
   const selectedInfo = useMemo(
     () => (selectedRun ? describeRunProgress(selectedRun, topology, stepEstimates, nowMs) : null),
     [selectedRun, topology, stepEstimates, nowMs],
@@ -406,13 +449,6 @@ export default function App() {
     }
   };
 
-  const visibleHistory =
-    historyFilter === "done"
-      ? completedRuns
-      : historyFilter === "stopped"
-        ? stoppedRuns
-        : [...completedRuns, ...stoppedRuns];
-
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -424,16 +460,11 @@ export default function App() {
           </div>
           <div className="toolbar">
             <div className="tabs">
-              <button className={`tab ${view === "live" ? "active" : ""}`} onClick={() => setView("live")}>
-                En vivo
-                {activeRuns.length > 0 && (
-                  <span className={`tab-count ${needsYouRuns.length > 0 ? "tab-count-warn" : ""}`}>
-                    {activeRuns.length}
-                  </span>
+              <button className={`tab ${view === "live" ? "active" : ""}`} onClick={() => navigate({ view: "list" })}>
+                Tareas
+                {listActive > 0 && (
+                  <span className={`tab-count ${listWaiting > 0 ? "tab-count-warn" : ""}`}>{listActive}</span>
                 )}
-              </button>
-              <button className={`tab ${view === "detail" ? "active" : ""}`} onClick={() => setView("detail")}>
-                Grafo
               </button>
             </div>
             <select className="select" value={wfFilter} onChange={(e) => setWfFilter(e.target.value)}>
@@ -452,186 +483,19 @@ export default function App() {
 
       <main className="main">
         {view === "live" && (
-          <div className="stack" style={{ gap: 18 }}>
-            {/* Compact Bird's-Eye Summary Bar */}
-            <section className="summary-bar">
-              <div className="summary-metrics">
-                <div className={`sum-pill ${needsYouRuns.length > 0 ? "sum-warn" : ""}`}>
-                  <span className="sum-num">{needsYouRuns.length}</span>
-                  <span className="sum-lbl">Requieren tu acción</span>
-                </div>
-                <div className={`sum-pill ${runningRuns.length > 0 ? "sum-info" : ""}`}>
-                  <span className="sum-num">{runningRuns.length}</span>
-                  <span className="sum-lbl">En curso</span>
-                </div>
-                <div className="sum-pill">
-                  <span className="sum-lbl">Agentes activos</span>
-                  <span className="sum-agents">
-                    {activeAgents.length > 0 ? (
-                      activeAgents.map((a) => (
-                        <span key={a} className="badge badge-info badge-mono">{a}</span>
-                      ))
-                    ) : (
-                      <span className="muted" style={{ fontSize: 12 }}>Ninguno ahora</span>
-                    )}
-                  </span>
-                </div>
-              </div>
-
-              {historyCount > 0 && (
-                <button
-                  type="button"
-                  className={`btn ${showHistory ? "" : "btn-ghost"}`}
-                  onClick={() => setShowHistory((v) => !v)}
-                >
-                  {showHistory ? "Ocultar historial" : `Historial (${historyCount})`}
-                </button>
-              )}
-            </section>
-
-            {/* Active Runs Stack (Needs You first, then Running) */}
+          <div className="ui mx-auto w-full max-w-5xl text-foreground">
             {backendError && (
-              <section className="blocker-card" style={{ borderColor: "var(--danger)" }}>
-                <strong>Error de backend</strong>
-                <div className="muted" style={{ marginTop: 4 }}>{backendError}</div>
-              </section>
-            )}
-            {activeRuns.length === 0 && !backendError ? (
-              <section className="empty-state">
-                <div className="empty-icon">✓</div>
-                <h2>Todo despejado</h2>
-                <p className="muted">
-                  No hay ninguna tarea ejecutándose ni esperando tu respuesta ahora mismo.
-                  Las pausadas, paradas y completadas están ocultas.
-                </p>
-                <div className="row" style={{ justifyContent: "center", marginTop: 6 }}>
-                  <button type="button" className="btn btn-primary" onClick={() => setShowNew(true)}>
-                    + Lanzar nueva tarea
-                  </button>
-                  {completedRuns.length > 0 && (
-                    <button
-                      type="button"
-                      className="btn"
-                      onClick={() => {
-                        setHistoryFilter("done");
-                        setShowHistory(true);
-                      }}
-                    >
-                      Inspeccionar completadas ({completedRuns.length})
-                    </button>
-                  )}
-                </div>
-              </section>
-            ) : (
-              <div className="pulse-list">
-                {needsYouRuns.length > 0 && (
-                  <div className="group-section">
-                    <div className="group-head group-head-warn">
-                      <span>Necesitan tu acción</span>
-                      <span>{needsYouRuns.length}</span>
-                    </div>
-                    {needsYouRuns.map((r) => (
-                      <RunPulseCard
-                        key={r.runId}
-                        run={r}
-                        topology={topology}
-                        stepEstimates={stepEstimates}
-                        nowMs={nowMs}
-                        onOpenGraph={openGraph}
-                        onCancel={cancelRun}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                {runningRuns.length > 0 && (
-                  <div className="group-section">
-                    <div className="group-head group-head-info">
-                      <span>En curso ahora</span>
-                      <span>{runningRuns.length}</span>
-                    </div>
-                    {runningRuns.map((r) => (
-                      <RunPulseCard
-                        key={r.runId}
-                        run={r}
-                        topology={topology}
-                        stepEstimates={stepEstimates}
-                        nowMs={nowMs}
-                        onOpenGraph={openGraph}
-                        onCancel={cancelRun}
-                      />
-                    ))}
-                  </div>
-                )}
+              <div className="mb-4 border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
+                Sin conexión con el servidor ({backendError}). Se muestran los últimos datos.
               </div>
             )}
-
-            {/* Optional Collapsed History Section */}
-            {showHistory && historyCount > 0 && (
-              <section className="history-box">
-                <div className="history-head">
-                  <div className="row">
-                    <strong>Historial</strong>
-                    <span className="muted" style={{ fontSize: 12 }}>Solo para inspección en el grafo</span>
-                  </div>
-                  <div className="tabs">
-                    <button
-                      className={`tab ${historyFilter === "done" ? "active" : ""}`}
-                      onClick={() => setHistoryFilter("done")}
-                    >
-                      Completadas ({completedRuns.length})
-                    </button>
-                    <button
-                      className={`tab ${historyFilter === "stopped" ? "active" : ""}`}
-                      onClick={() => setHistoryFilter("stopped")}
-                    >
-                      Paradas ({stoppedRuns.length})
-                    </button>
-                    <button
-                      className={`tab ${historyFilter === "all" ? "active" : ""}`}
-                      onClick={() => setHistoryFilter("all")}
-                    >
-                      Todas ({historyCount})
-                    </button>
-                  </div>
-                </div>
-                <div className="history-list">
-                  {visibleHistory.slice(0, 20).map((r) => {
-                    const tid = extractTaskId(r);
-                    const p = extractPolitica(r);
-                    const reason = ["stopped", "failed", "paused", "cancelled"].includes(r.status) ? stopReason(r) : "";
-                    return (
-                      <button
-                        key={r.runId}
-                        type="button"
-                        className="history-row"
-                        onClick={() => openGraph(r)}
-                      >
-                        <div className="history-row-main">
-                          <span className={`badge badge-${statusTone(r.status, false, r.detail)}`}>{statusLabel(r)}</span>
-                          {tid && <code className="history-id">{tid}</code>}
-                          <span className="history-title">
-                            {cleanTitle(r)}
-                            {reason && <span className="muted" style={{ display: "block", fontSize: 12 }}>{reason}</span>}
-                          </span>
-                        </div>
-                        <div className="history-row-meta">
-                          {p && <span className="badge badge-mono">R{p.riskLevel}</span>}
-                          <span className="mono muted">{fmtMs(r.durationMs)}</span>
-                          {r.totals?.inputTokens > 0 && (
-                            <span className="mono muted">
-                              {fmtNum(uncachedIn(r.totals))} / {fmtNum(r.totals.outputTokens)}
-                            </span>
-                          )}
-                          <span className="muted">{fmtDate(r.startedAt)}</span>
-                          <span className="history-arrow">Grafo →</span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </section>
-            )}
+            <RunList
+              runs={summaries}
+              nowMs={nowMs}
+              error={backendError}
+              loaded={summariesLoaded}
+              onNewTask={() => setShowNew(true)}
+            />
           </div>
         )}
 
@@ -643,7 +507,7 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-ghost btn-back"
-                    onClick={() => setView("live")}
+                    onClick={() => navigate({ view: "list" })}
                   >
                     ← En vivo
                   </button>
@@ -783,7 +647,18 @@ export default function App() {
           </div>
         )}
 
-        {view === "detail" && !selectedRun && (
+        {view === "detail" && !selectedRun && selectedRunId && (
+          <section className="empty-state">
+            <h2>{runsLoaded ? "No se encontró este run" : "Cargando el run…"}</h2>
+            {runsLoaded && (
+              <button type="button" className="btn" onClick={() => navigate({ view: "list" })}>
+                ← Volver a la lista
+              </button>
+            )}
+          </section>
+        )}
+
+        {view === "detail" && !selectedRun && !selectedRunId && (
           <section className="empty-state">
             <div className="empty-icon">◇</div>
             <h2>Sin runs para mostrar</h2>
@@ -810,12 +685,8 @@ export default function App() {
           onToast={showToast}
           onLaunched={(rid) => {
             setShowNew(false);
-            fetchRuns();
-            if (rid) {
-              setSelectedRunId(rid);
-              setSelectedStepId("tech-lead");
-              setView("live");
-            }
+            fetchSummaries();
+            if (rid) navigate({ view: "run", runId: rid });
           }}
         />
       )}
