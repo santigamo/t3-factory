@@ -71,10 +71,12 @@ function stepStatus(def, live, result, run, ctx) {
   if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
-    // The human gate waits on you even if the run is paused around it, as in the list.
-    if (isRunActive(run) && def.kind === "human") return "waiting";
-    if (run?.status === "paused" || ctx.stagePaused) return "paused";
-    if (isRunActive(run)) return "running";
+    if (isRunActive(run)) {
+      // The human gate waits on you even if the run is paused around it, as in the list.
+      if (def.kind === "human") return "waiting";
+      if (run?.status === "paused" || ctx.stagePaused) return "paused";
+      return "running";
+    }
     if (cancelled) return "cancelled";
     // A queued stop left this step open on purpose; the stage reads "encolada", not failed.
     if (run?.status === "stopped" && QUEUED_RE.test(String(ctx.stageDetail || run?.detail || ""))) return "skipped";

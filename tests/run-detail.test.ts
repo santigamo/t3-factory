@@ -287,6 +287,14 @@ describe("buildRunTrace", () => {
     expect(t.stages[0].status).toBe("queued");
   });
 
+  test("a paused child under a run that already stopped on a queue is encolada, not en pausa", () => {
+    const t = buildRunTrace(
+      { status: "stopped", detail: "Encargo stopped: encolado tras revisión de conflictos PR", openWaits: [], childSteps: [step("cargar-politica", {}), step("tech-lead", null, { status: "running", endedAt: null, durationMs: null })], children: [{ workflow: "pre-check", parentWait: "preflight", status: "paused" }] },
+      topology,
+    );
+    expect(t.stages[0].status).toBe("queued");
+  });
+
   test("old preflight-only runs: finished stage hides steps that did not exist, later stages were not needed", () => {
     const run = { status: "completed", openWaits: [], childSteps: preflightOk.slice(1) };
     const t = buildRunTrace(run, topology);
