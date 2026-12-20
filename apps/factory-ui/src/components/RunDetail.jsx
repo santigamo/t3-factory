@@ -440,6 +440,10 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
               {run.totals?.inputTokens > 0 && (
                 <span className="mr-2">
                   {fmtNum(uncachedIn(run.totals))} tokens nuevos de entrada · {fmtNum(run.totals.outputTokens)} de salida
+                  {run.totals.inputTokens > 0 && ` · caché ${Math.round(((run.totals.cachedInputTokens || 0) / run.totals.inputTokens) * 100)} %`}
+                  {run.totals.usageIncomplete && (
+                    <span title="Algún turno no tiene el uso de tokens registrado por su proveedor"> · incompleto</span>
+                  )}
                 </span>
               )}
               {runLevelArtifacts(artifacts).map((p) => (

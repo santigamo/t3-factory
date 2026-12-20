@@ -3,7 +3,7 @@ import { FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum } from "@/lib/format.js";
+import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
 import { artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
 
@@ -327,11 +327,16 @@ export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmi
   // While the review waits, its JSON is not yours yet: no artifact chips under the form.
   const files = checksListed || step.status === "waiting" ? [] : artifactsForStep(step.id, artifacts);
   const showRaw = step.live && step.status !== "waiting";
+  const metrics = step.live?.metrics || null;
   const facts = [];
   if (step.durationMs != null) facts.push(fmtMs(step.durationMs));
-  if (step.model) facts.push(step.model);
-  if (step.tokensIn || step.tokensOut) facts.push(`${fmtNum(step.tokensIn)} tokens nuevos de entrada, ${fmtNum(step.tokensOut)} de salida`);
+  if (metrics) facts.push(...stepMetricFacts(metrics));
+  else {
+    if (step.model) facts.push(step.model);
+    if (step.tokensIn || step.tokensOut) facts.push(`${fmtNum(step.tokensIn)} tokens nuevos de entrada, ${fmtNum(step.tokensOut)} de salida`);
+  }
   if (step.attempts > 1) facts.push(`intento ${step.attempts}`);
+  const rows = turnRows(metrics);
   return (
     <div className="flex flex-col gap-3 text-xs text-muted-foreground">
       <StepContent step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
@@ -349,7 +354,54 @@ export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmi
         </div>
       )}
       {facts.length > 0 && <p className="text-[11px] text-muted-foreground/80">{facts.join(" · ")}</p>}
+      {rows.length > 0 && <TurnTable rows={rows} />}
     </div>
+  );
+}
+
+// Every agent turn of the step: who ran it, how long, tokens, cache, context, tools and speed.
+// "—" means the provider did not record it (e.g. Antigravity has no honest speed).
+function TurnTable({ rows }) {
+  return (
+    <details className="text-[11px]">
+      <summary className="w-fit cursor-pointer text-muted-foreground/80 hover:text-foreground">
+        Detalle por turno ({rows.length})
+      </summary>
+      <div className="mt-1.5 overflow-x-auto">
+        <table className="w-full min-w-[640px] border-collapse text-left tabular-nums">
+          <thead className="text-muted-foreground">
+            <tr className="border-b">
+              {["#", "Proveedor · modelo", "Duración", "Entrada nueva", "Salida", "Caché", "Contexto", "Herramientas", "Velocidad"].map((h) => (
+                <th key={h} scope="col" className="py-1 pr-3 font-normal whitespace-nowrap">
+                  {h}
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((r) => (
+              <tr key={r.key} className="border-b border-border/50 align-top">
+                <td className="py-1 pr-3">{r.n}</td>
+                <td className="py-1 pr-3 text-foreground/80">
+                  {r.who}
+                  {r.options && <span className="block text-muted-foreground">{r.options}</span>}
+                  {r.status && r.status !== "completed" && <span className="block text-amber-700 dark:text-amber-400">{r.status}</span>}
+                </td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.duration}</td>
+                <td className="py-1 pr-3" title={r.noUsage ? "El proveedor no registró el uso de este turno" : undefined}>
+                  {r.input}
+                </td>
+                <td className="py-1 pr-3">{r.output}</td>
+                <td className="py-1 pr-3">{r.cache}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.context}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.tools}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.speed}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </details>
   );
 }
 

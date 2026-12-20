@@ -626,3 +626,58 @@ export function describeRunProgress(run, topology, stepEstimates = {}, nowMs = D
     firstBlocker: bloqueantes[0] || null,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Per-turn metrics (server: turn_metrics_for_steps). Missing data stays missing: never a 0.
+// ---------------------------------------------------------------------------
+
+const PROVIDER_LABEL = { claudeAgent: "Claude", codex: "Codex", opencode: "OpenCode", antigravity: "Antigravity" };
+
+export function providerLabel(p) {
+  return p ? PROVIDER_LABEL[p] || p : null;
+}
+
+export function fmtPct(ratio) {
+  return ratio == null || Number.isNaN(ratio) ? null : `${Math.round(ratio * 100)} %`;
+}
+
+export function fmtContext(used, max) {
+  if (used == null || !max) return null;
+  return `${fmtNum(used)} de ${fmtNum(max)}`;
+}
+
+// The facts of an agent step, short enough for one line. `m` is step.live.metrics.
+export function stepMetricFacts(m) {
+  if (!m) return [];
+  const facts = [];
+  const who = [m.providers?.map(providerLabel).join(" + "), m.models?.map(shortModelName).join(", ")].filter(Boolean).join(" · ");
+  if (who) facts.push(who);
+  if (m.usageStatus === "unavailable") facts.push("uso de tokens no registrado por el proveedor");
+  else {
+    if (m.inputTokens != null) facts.push(`${fmtNum(uncachedIn(m))} tokens nuevos de entrada, ${fmtNum(m.outputTokens)} de salida`);
+    if (m.cacheHitRatio != null) facts.push(`caché ${fmtPct(m.cacheHitRatio)}`);
+    if (m.usageStatus === "partial") facts.push("algún turno sin uso registrado");
+  }
+  const ctx = fmtContext(m.usedTokens, m.maxTokens);
+  if (ctx) facts.push(`contexto ${ctx}`);
+  return facts;
+}
+
+// One row per turn for the detail table.
+export function turnRows(m) {
+  return (m?.turnsDetail || []).map((t) => ({
+    key: `${t.ordinal}-${t.startedAt}`,
+    n: t.ordinal,
+    who: [providerLabel(t.provider), shortModelName(t.model)].filter(Boolean).join(" · "),
+    options: t.modelOptions || null,
+    duration: t.durationMs != null ? fmtMs(t.durationMs) : "—",
+    input: t.inputTokens != null ? fmtNum(Math.max(0, t.inputTokens - (t.cachedInputTokens || 0))) : "—",
+    output: t.outputTokens != null ? fmtNum(t.outputTokens) : "—",
+    cache: fmtPct(t.cacheHitRatio) || "—",
+    context: fmtContext(t.contextUsed, t.contextMax) || "—",
+    tools: t.toolCalls ? `${t.toolCalls}${t.toolMs ? ` · ${fmtMs(t.toolMs)}` : ""}` : "0",
+    speed: t.speedTps != null ? `${Math.round(t.speedTps)} tok/s${t.speedMethod === "final" ? " (última respuesta)" : ""}` : "—",
+    noUsage: t.usageStatus === "unavailable",
+    status: t.status,
+  }));
+}
