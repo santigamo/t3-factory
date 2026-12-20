@@ -34,15 +34,20 @@ export const TIPO_LABEL = { fix: "Fix", feature: "Feature", ui: "UI", ops: "Ops"
 export const BEAD_TYPE_LABEL = { bug: "Bug", feature: "Feature", task: "Tarea", epic: "Épica", chore: "Mantenimiento" };
 
 const ACTIVE = new Set(["running", "waiting"]);
-const FAILED = new Set(["stopped", "failed", "paused"]);
 
-// "running" | "needs_you" | "done" | "failed" | "cancelled"
+export function isQueued(run) {
+  return run.status === "stopped" && /encolad/i.test(String(run.reason || ""));
+}
+
+// "needs_you" | "running" | "paused" | "done" | "queued" | "failed" | "cancelled"
 export function runState(run) {
   if (run.needsYou) return "needs_you";
   if (ACTIVE.has(run.status)) return "running";
+  if (run.status === "paused") return "paused";
   if (run.status === "completed") return "done";
   if (run.status === "cancelled") return "cancelled";
-  if (FAILED.has(run.status)) return "failed";
+  if (isQueued(run)) return "queued";
+  if (run.status === "stopped" || run.status === "failed") return "failed";
   return "done";
 }
 
@@ -80,10 +85,17 @@ export function statusLine(run) {
     return "Completado";
   }
   if (state === "cancelled") return run.reason ? `Cancelado: ${shortReason(run.reason)}` : "Cancelado";
+  if (state === "queued") return `Encolado: ${shortReason(run.reason)}`;
+  if (state === "paused") return `Pausado${run.reason ? `: ${shortReason(run.reason)}` : ""} · se reintenta solo`;
   return shortReason(run.reason) || "Parado";
 }
 
 const ts = (iso) => (iso ? Date.parse(iso) || 0 : 0);
+// Deadlines: unknown or invalid sorts last.
+const deadlineMs = (iso) => {
+  const t = iso ? Date.parse(iso) : NaN;
+  return Number.isFinite(t) ? t : Infinity;
+};
 
 // One group per task (bead): newest attempt first. Runs without a task id stand alone.
 export function groupByTask(runs) {
@@ -108,32 +120,47 @@ export function matchesQuery(run, query) {
   return [run.taskId, run.title, run.key, run.runId].some((v) => String(v || "").toLowerCase().includes(q));
 }
 
-// Splits summaries into the "Te esperan" section and the tabbed list.
+// Splits summaries into "Te esperan" and the tabbed list. Every run lands in exactly one
+// place: a task whose latest visible attempt waits on you lives only in "Te esperan".
 export function buildListModel(runs, { tab = "active", query = "", showCancelled = false } = {}) {
   const visible = runs.filter((r) => matchesQuery(r, query) && (showCancelled || r.status !== "cancelled"));
+
+  // Real attempt number of each run within its task, over the task's full history.
+  const attemptOf = new Map();
+  const totalByTask = new Map();
+  const cancelledByTask = new Map();
+  for (const g of groupByTask(runs)) {
+    const ordered = [...g.attempts].reverse();
+    ordered.forEach((r, i) => attemptOf.set(r.runId, i + 1));
+    totalByTask.set(g.key, ordered.length);
+    cancelledByTask.set(g.key, ordered.filter((r) => r.status === "cancelled").length);
+  }
+
+  const visibleGroups = groupByTask(visible);
+  const waitingTasks = new Set(visibleGroups.filter((g) => g.head.needsYou).map((g) => g.key));
   const waiting = visible
     .filter((r) => r.needsYou)
-    .sort((a, b) => ts(soonestDeadline(a)) - ts(soonestDeadline(b)));
-  const rest = visible.filter((r) => !r.needsYou);
-  const groups = groupByTask(rest);
+    .sort((a, b) => deadlineMs(soonestDeadline(a)) - deadlineMs(soonestDeadline(b)));
+  const groups = groupByTask(visible.filter((r) => !r.needsYou)).filter((g) => !waitingTasks.has(g.key));
+
   const byTab = {
     active: groups.filter((g) => runState(g.head) === "running"),
-    finished: groups.filter((g) => ["done", "failed", "cancelled"].includes(runState(g.head))),
+    finished: groups.filter((g) => runState(g.head) !== "running"),
     all: groups,
   };
-  // Attempt counts include every run of the task (also cancelled and the waiting one).
-  const totalByTask = new Map();
-  for (const r of runs) if (r.taskId) totalByTask.set(r.taskId, (totalByTask.get(r.taskId) || 0) + 1);
   return {
     waiting,
     counts: { active: byTab.active.length, finished: byTab.finished.length, all: byTab.all.length },
     groups: byTab[tab] || byTab.all,
+    attemptOf,
     totalByTask,
+    hiddenCancelled: showCancelled ? new Map() : cancelledByTask,
   };
 }
 
 export function soonestDeadline(run) {
-  const ds = (run.waits || []).map((w) => w.deadline).filter(Boolean).sort();
+  const ds = (run.waits || []).map((w) => w.deadline).filter((d) => Number.isFinite(deadlineMs(d)));
+  ds.sort((a, b) => deadlineMs(a) - deadlineMs(b));
   return ds[0] || null;
 }
 
@@ -156,8 +183,9 @@ export function runDurationMs(run, nowMs) {
 
 // "caduca en 1d 4h" style countdown; `urgent` under 6 hours.
 export function deadlineInfo(iso, nowMs) {
-  if (!iso) return null;
-  const left = ts(iso) - nowMs;
+  const at = deadlineMs(iso);
+  if (!Number.isFinite(at)) return null;
+  const left = at - nowMs;
   if (left <= 0) return { label: "caducada", urgent: true };
   return { label: `caduca en ${fmtDuration(left).replace(/ \d+s$/, "")}`, urgent: left < 6 * 3600 * 1000 };
 }
@@ -197,8 +225,17 @@ export function sectionsByDay(groups, nowMs) {
 }
 
 // Hash routes: #/  ·  #/run/<id>  ·  #/run/<id>/<step>
+const safeDecode = (v) => {
+  try {
+    return decodeURIComponent(v);
+  } catch {
+    return v;
+  }
+};
+
 export function parseRoute(hash) {
-  const parts = String(hash || "").replace(/^#\/?/, "").split("/").filter(Boolean).map(decodeURIComponent);
+  const path = String(hash || "").replace(/^#\/?/, "").split("?")[0];
+  const parts = path.split("/").filter(Boolean).map(safeDecode);
   if (parts[0] === "run" && parts[1]) return { view: "run", runId: parts[1], step: parts[2] || null };
   return { view: "list" };
 }
@@ -208,4 +245,10 @@ export function routeHash(route) {
     return `#/run/${encodeURIComponent(route.runId)}${route.step ? `/${encodeURIComponent(route.step)}` : ""}`;
   }
   return "#/";
+}
+
+// List tab from "#/?tab=finished"; null when the URL doesn't say.
+export function tabFromHash(hash) {
+  const t = new URLSearchParams(String(hash || "").split("?")[1] || "").get("tab");
+  return ["active", "finished", "all"].includes(t) ? t : null;
 }

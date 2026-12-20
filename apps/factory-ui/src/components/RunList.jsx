@@ -1,5 +1,5 @@
-import React, { useMemo, useState } from "react";
-import { Ban, ChevronDown, CircleCheck, CircleX, Clock, LoaderCircle, Plus, Search, Workflow } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { Ban, ChevronDown, CircleCheck, CircleDashed, CirclePause, CircleX, Clock, LoaderCircle, Plus, Search, Workflow } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty";
@@ -16,6 +16,7 @@ import {
   runState,
   sectionsByDay,
   soonestDeadline,
+  tabFromHash,
   statusLine,
   stepLabel,
   timeOfDay,
@@ -30,6 +31,8 @@ function StateIcon({ state, className }) {
   if (state === "needs_you") return <Clock aria-label="Te espera" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
   if (state === "done") return <CircleCheck aria-label="Completado" className={cn(cls, "text-emerald-600 dark:text-emerald-400")} />;
   if (state === "failed") return <CircleX aria-label="Parado" className={cn(cls, "text-destructive")} />;
+  if (state === "paused") return <CirclePause aria-label="Pausado" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
+  if (state === "queued") return <CircleDashed aria-label="Encolado" className={cn(cls, "text-muted-foreground")} />;
   return <Ban aria-label="Cancelado" className={cn(cls, "text-muted-foreground")} />;
 }
 
@@ -45,7 +48,7 @@ function Chips({ run }) {
   ));
 }
 
-function WaitingRow({ run, nowMs }) {
+function WaitingRow({ run, nowMs, attempt, total, showRepo }) {
   const deadline = deadlineInfo(soonestDeadline(run), nowMs);
   const wait = run.waits?.[0];
   const what =
@@ -61,8 +64,13 @@ function WaitingRow({ run, nowMs }) {
         </a>
         <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
           <span className="font-mono">{run.taskId || run.key}</span>
+          {showRepo && run.repo && <span>{run.repo}</span>}
           <Chips run={run} />
           <span>{what}</span>
+          <span>
+            {timeOfDay(run.startedAt)}
+            {total > 1 ? ` · intento ${attempt} de ${total}` : ""}
+          </span>
         </div>
       </div>
       <div className="flex w-full shrink-0 items-center justify-between gap-3 pl-7 sm:w-auto sm:pl-0">
@@ -82,13 +90,14 @@ function WaitingRow({ run, nowMs }) {
   );
 }
 
-function GroupRow({ group, total, nowMs }) {
+function GroupRow({ group, attempt, total, hiddenCancelled, nowMs, showRepo }) {
   const [open, setOpen] = useState(false);
   const { head, attempts } = group;
   const state = runState(head);
   const line = statusLine(head);
   const others = attempts.slice(1);
   const count = Math.max(total || 0, attempts.length);
+  const hidden = hiddenCancelled || 0;
   return (
     <li className="px-4 py-3 hover:bg-muted/50">
       <div className="relative flex items-start gap-3">
@@ -99,6 +108,7 @@ function GroupRow({ group, total, nowMs }) {
           </a>
           <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
             <span className="font-mono">{head.taskId || head.key}</span>
+            {showRepo && head.repo && <span>{head.repo}</span>}
             <Chips run={head} />
             {line && (
               <span className={cn("min-w-0 truncate", state === "failed" && "text-destructive")} title={line}>
@@ -121,7 +131,8 @@ function GroupRow({ group, total, nowMs }) {
             onClick={() => setOpen(!open)}
             disabled={others.length === 0}
           >
-            Intento {count} de {count}
+            Intento {attempt || count} de {count}
+            {hidden > 0 ? ` · ${hidden} ${hidden === 1 ? "cancelado oculto" : "cancelados ocultos"}` : ""}
             {others.length > 0 && <ChevronDown className={cn("size-3 transition-transform", open && "rotate-180")} />}
           </button>
           {open && (
@@ -146,20 +157,27 @@ function GroupRow({ group, total, nowMs }) {
 }
 
 export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
-  // The tab lives in the URL (#/?tab=finished) so a view can be linked and survives reloads.
-  const [tab, setTabState] = useState(() => {
-    const t = new URLSearchParams(window.location.hash.split("?")[1] || "").get("tab");
-    return ["active", "finished", "all"].includes(t) ? t : "active";
-  });
+  // The tab lives in the URL (#/?tab=finished) so a view can be linked, reloaded and navigated.
+  const [urlTab, setUrlTab] = useState(() => tabFromHash(window.location.hash));
+  useEffect(() => {
+    const onHash = () => setUrlTab(tabFromHash(window.location.hash));
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
   const setTab = (t) => {
-    setTabState(t);
-    window.history.replaceState(null, "", t === "active" ? "#/" : `#/?tab=${t}`);
+    setUrlTab(t);
+    window.history.replaceState(null, "", `#/?tab=${t}`);
+    setLimit(PAGE);
   };
   const [query, setQuery] = useState("");
   const [showCancelled, setShowCancelled] = useState(false);
   const [limit, setLimit] = useState(PAGE);
 
+  // With nothing running, open on "Todos" so what just finished or failed is in sight.
+  const counts = useMemo(() => buildListModel(runs, { query, showCancelled }).counts, [runs, query, showCancelled]);
+  const tab = urlTab || (counts.active > 0 ? "active" : "all");
   const model = useMemo(() => buildListModel(runs, { tab, query, showCancelled }), [runs, tab, query, showCancelled]);
+  const showRepo = useMemo(() => new Set(runs.map((r) => r.repo).filter(Boolean)).size > 1, [runs]);
   const shown = model.groups.slice(0, limit);
   const sections = tab === "active" ? [{ label: null, groups: shown }] : sectionsByDay(shown, nowMs);
 
@@ -168,7 +186,7 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
       <Empty className="border py-16">
         <EmptyHeader>
           <EmptyMedia variant="icon"><Workflow /></EmptyMedia>
-          <EmptyTitle>Todavía no hay runs</EmptyTitle>
+          <EmptyTitle className="font-sans">Todavía no hay runs</EmptyTitle>
           <EmptyDescription>Lanza una tarea para verla pasar por las etapas.</EmptyDescription>
         </EmptyHeader>
         <Button onClick={onNewTask}><Plus />Nueva tarea</Button>
@@ -186,7 +204,14 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
           </h2>
           <ul className="divide-y border border-amber-500/40 bg-card">
             {model.waiting.map((r) => (
-              <WaitingRow key={r.runId} run={r} nowMs={nowMs} />
+              <WaitingRow
+                key={r.runId}
+                run={r}
+                nowMs={nowMs}
+                attempt={model.attemptOf.get(r.runId)}
+                total={r.taskId ? model.totalByTask.get(r.taskId) : 1}
+                showRepo={showRepo}
+              />
             ))}
           </ul>
         </section>
@@ -194,7 +219,7 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
 
       <section aria-label="Runs">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <Tabs value={tab} onValueChange={(v) => { setTab(v); setLimit(PAGE); }}>
+          <Tabs value={tab} onValueChange={setTab}>
             <TabsList>
               <TabsTrigger value="active">En curso <span className="tabular-nums text-muted-foreground">{model.counts.active}</span></TabsTrigger>
               <TabsTrigger value="finished">Terminados <span className="tabular-nums text-muted-foreground">{model.counts.finished}</span></TabsTrigger>
@@ -219,7 +244,7 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
         {model.groups.length === 0 ? (
           <Empty className="border py-10">
             <EmptyHeader>
-              <EmptyTitle>{query ? "Nada coincide con la búsqueda" : tab === "active" ? "Nada en curso ahora mismo" : "Nada en esta vista"}</EmptyTitle>
+              <EmptyTitle className="font-sans">{query ? "Nada coincide con la búsqueda" : tab === "active" ? "Nada en curso ahora mismo" : "Nada en esta vista"}</EmptyTitle>
               {tab === "active" && !query && <EmptyDescription>Lo que espera tu respuesta aparece arriba, en "Te esperan".</EmptyDescription>}
             </EmptyHeader>
           </Empty>
@@ -230,7 +255,15 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
                 {s.label && <h3 className="mb-1 text-xs font-semibold uppercase tracking-wide text-muted-foreground">{s.label}</h3>}
                 <ul className="divide-y border bg-card">
                   {s.groups.map((g) => (
-                    <GroupRow key={g.key} group={g} total={g.head.taskId ? model.totalByTask.get(g.head.taskId) : 1} nowMs={nowMs} />
+                    <GroupRow
+                      key={g.key}
+                      group={g}
+                      attempt={model.attemptOf.get(g.head.runId)}
+                      total={model.totalByTask.get(g.key) || 1}
+                      hiddenCancelled={model.hiddenCancelled.get(g.key)}
+                      nowMs={nowMs}
+                      showRepo={showRepo}
+                    />
                   ))}
                 </ul>
               </div>

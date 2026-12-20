@@ -93,7 +93,12 @@ BEAD_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
 
 
 SECRET_PATTERNS = [
-    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    # Open-ended: a key cut by a size cap (no END line) is still redacted.
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|$)"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED_JWT]"),
+    (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"), "[REDACTED_TELEGRAM_TOKEN]"),
+    (re.compile(r"\bEAA[A-Za-z0-9]{20,}\b"), "[REDACTED_META_TOKEN]"),
+    (re.compile(r"(Basic\s+)[A-Za-z0-9+/=]{12,}", re.I), r"\1[REDACTED_BASIC]"),
     (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
@@ -113,7 +118,7 @@ def redact_secrets(text: str) -> str:
 
 
 def redact_value(val: Any, depth: int = 0) -> Any:
-    if depth > 10 or val is None:
+    if depth > 40 or val is None:
         return val
     if isinstance(val, str):
         return redact_secrets(val)
@@ -285,7 +290,7 @@ def load_open_questions_cli() -> tuple[bool, list[dict[str, Any]]]:
     return False, []
 
 
-def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
+def load_runs(workflow_filter: str | None = None, root_id: str | None = None) -> dict[str, Any]:
     if not DB_PATH.exists():
         return {"runs": [], "projects": [], "error": f"No existe {DB_PATH}"}
 
@@ -319,6 +324,9 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
         if workflow_filter:
             root_sql += " AND workflow = ?"
             root_params.append(workflow_filter)
+        if root_id:
+            root_sql += " AND run_id = ?"
+            root_params.append(root_id)
         root_sql += " ORDER BY started_at DESC LIMIT 80"
         root_ids = [r["run_id"] for r in conn.execute(root_sql, root_params).fetchall()]
 
@@ -676,20 +684,24 @@ def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 STAGE_BY_WORKFLOW = {"pre-check": "preflight", "preflight": "preflight", "implementation": "implementation", "validation": "validation"}
-TASK_ID_RE = re.compile(r"\b([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b", re.I)
-KEY_ID_RE = re.compile(r"^([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:-[a-z0-9]+)?)", re.I)
 FAILED_STATES = {"stopped", "failed", "cancelled", "paused"}
 
 
+# A bead line looks like `○ eccos-e4fu [BUG] · Title` (optionally after `factory[...]: `). Only that
+# shape counts: any hyphenated word in a free-text title (rate-limit, pre-check) is not a task id.
+BEAD_LINE_RE = re.compile(r"^(?:factory(?:\s*\[[^\]]+\])?:\s*)?[○◐●]\s+([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b", re.I)
+
+
 def _task_id(run: dict[str, Any]) -> str | None:
-    meta = (run.get("input") or {}).get("beadMeta") if isinstance(run.get("input"), dict) else None
+    inp = run.get("input") if isinstance(run.get("input"), dict) else {}
+    meta = inp.get("beadMeta")
     if isinstance(meta, dict) and meta.get("id"):
         return str(meta["id"])
-    m = TASK_ID_RE.search(run.get("title") or "")
-    if m:
-        return m.group(1)
-    mk = KEY_ID_RE.match(run.get("key") or "")
-    return mk.group(1) if mk else None
+    for line in (_task_first_line(inp), run.get("title") or ""):
+        m = BEAD_LINE_RE.match(line.strip())
+        if m:
+            return m.group(1)
+    return None
 
 
 def _clean_title(run: dict[str, Any], task_id: str | None) -> str:
@@ -722,6 +734,10 @@ def _stop_reason(run: dict[str, Any]) -> str:
     for s in reversed(steps):
         res = s.get("result")
         if isinstance(res, dict) and res.get("ok") is False:
+            failed = next((c for c in res.get("results") or [] if isinstance(c, dict) and not c.get("ok")), None)
+            if failed:
+                how = "timeout" if failed.get("timedOut") else f"exit {failed.get('exitCode')}"
+                return f"{s['name']}: {failed.get('command')} ({how})"
             for k in ("error", "errores", "violations"):
                 v = res.get(k)
                 if isinstance(v, str) and v:
@@ -747,6 +763,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         return None
 
     validacion = last_result("tech-lead-fix", "tech-lead") or {}
+    conflictos = last_result("detectar-conflictos") or {}
     politica = last_result("aplicar-politica") or {}
     ficha = validacion.get("ficha") if isinstance(validacion.get("ficha"), dict) else None
 
@@ -771,11 +788,17 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
                 "title": w.get("title"),
                 "deadline": w.get("deadline"),
                 "openedAt": w.get("openedAt"),
-                "decisions": len(validacion.get("bloqueantes") or []) if w.get("name") == "revision-humana" else None,
+                "decisions": (
+                    len(validacion.get("bloqueantes") or [])
+                    + (1 if conflictos.get("status") in ("conflict", "unknown") else 0)
+                )
+                if w.get("name") == "revision-humana"
+                else None,
             }
         )
     if waits and current is None:
-        current = {"stage": "preflight", "step": waits[0]["name"]}
+        group = (run.get("openWaits") or [{}])[0].get("group")
+        current = {"stage": STAGE_BY_WORKFLOW.get(group or "", "preflight"), "step": waits[0]["name"]}
 
     result = run.get("result") if isinstance(run.get("result"), dict) else {}
     changed = (((result.get("validation") or {}).get("diff") or {}).get("changedPaths")) or []
@@ -807,7 +830,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 
 def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
     data = load_runs(workflow_filter)
-    out: dict[str, Any] = {"runs": [summarize_run(r) for r in data.get("runs", [])], "projects": data.get("projects", [])}
+    out: dict[str, Any] = {"runs": redact_value([summarize_run(r) for r in data.get("runs", [])]), "projects": data.get("projects", [])}
     if data.get("error"):
         out["error"] = data["error"]
     return out
@@ -821,6 +844,8 @@ def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 10
     base = (runs_root / root_run_id).resolve()
     if base.parent != runs_root:
         raise ValueError("runId inválido")
+    if not rel_path or "\x00" in rel_path or Path(rel_path).is_absolute():
+        raise ValueError("Ruta inválida")
     target = (base / rel_path).resolve()
     if not str(target).startswith(str(base) + os.sep) or not target.is_file():
         raise FileNotFoundError("Artefacto no encontrado")
@@ -1064,18 +1089,24 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
         if parsed.path == "/api/runs-summary":
             qs = parse_qs(parsed.query)
             wf = (qs.get("workflow") or [""])[0].strip() or None
-            return self.send_json(HTTPStatus.OK, load_run_summaries(wf))
+            try:
+                return self.send_json(HTTPStatus.OK, load_run_summaries(wf))
+            except Exception as exc:  # keep the UI on JSON (it shows the last data dimmed)
+                return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"No se pudieron leer los runs: {exc}"})
 
         if parsed.path == "/api/run":
             qs = parse_qs(parsed.query)
             run_id = (qs.get("id") or [""])[0].strip()
             if not run_id or not SAFE_ID_RE.match(run_id):
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta id"})
-            data = load_runs(None)
+            try:
+                data = load_runs(None, root_id=run_id)
+            except Exception as exc:
+                return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": f"No se pudo leer el run: {exc}"})
             run = next((r for r in data.get("runs", []) if r.get("runId") == run_id), None)
             if not run:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Run no encontrado"})
-            return self.send_json(HTTPStatus.OK, {"run": run, "environmentId": ENVIRONMENT_ID})
+            return self.send_json(HTTPStatus.OK, {"run": redact_value(run), "environmentId": ENVIRONMENT_ID})
 
         if parsed.path == "/api/artifact":
             qs = parse_qs(parsed.query)
@@ -1085,6 +1116,8 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 )
             except (ValueError, FileNotFoundError) as exc:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except OSError:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Artefacto no legible"})
             return self.send_json(HTTPStatus.OK, art)
 
         if parsed.path == "/api/beads":

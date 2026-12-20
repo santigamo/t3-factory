@@ -270,6 +270,10 @@ export default function App() {
   const [summariesLoaded, setSummariesLoaded] = useState(false);
   const [runsLoaded, setRunsLoaded] = useState(false);
 
+  const lastListHash = React.useRef("#/");
+  // A run opened directly that isn't in the loaded list (older, other workflow): fetched alone.
+  const [lookup, setLookup] = useState({ id: null, status: "idle", run: null });
+
   const navigate = useCallback((route) => {
     const next = routeHash(route);
     if (window.location.hash !== next) window.location.hash = next;
@@ -280,9 +284,10 @@ export default function App() {
       const route = parseRoute(window.location.hash);
       if (route.view === "run") {
         setSelectedRunId(route.runId);
-        if (route.step) setSelectedStepId(route.step);
+        setSelectedStepId(route.step || null);
         setView("detail");
       } else {
+        lastListHash.current = window.location.hash || "#/";
         setView("live");
       }
     };
@@ -360,7 +365,10 @@ export default function App() {
     fetchTopology();
   }, [fetchTopology]);
 
-  const refresh = view === "live" ? fetchSummaries : fetchRuns;
+  const refresh = useCallback(() => {
+    fetchSummaries();
+    if (view === "detail") fetchRuns();
+  }, [view, fetchSummaries, fetchRuns]);
 
   useEffect(() => {
     refresh();
@@ -418,9 +426,29 @@ export default function App() {
     [navigate],
   );
 
+  const listedRun = selectedRunId ? runs.find((r) => r.runId === selectedRunId) || null : null;
   const selectedRun = selectedRunId
-    ? runs.find((r) => r.runId === selectedRunId) || null
+    ? listedRun || (lookup.id === selectedRunId ? lookup.run : null)
     : activeRuns[0] || runs[0] || null;
+
+  useEffect(() => {
+    if (view !== "detail" || !selectedRunId || !runsLoaded || listedRun) return;
+    if (lookup.id === selectedRunId && lookup.status !== "idle") return;
+    setLookup({ id: selectedRunId, status: "loading", run: null });
+    fetch(`/api/run?id=${encodeURIComponent(selectedRunId)}`)
+      .then(async (r) => {
+        const d = await r.json();
+        setLookup({ id: selectedRunId, status: r.ok ? "ok" : "missing", run: r.ok ? d.run : null });
+      })
+      .catch(() => setLookup({ id: selectedRunId, status: "missing", run: null }));
+  }, [view, selectedRunId, runsLoaded, listedRun, lookup]);
+
+  // No step in the URL: open where the run waits for you, else the Tech Lead.
+  useEffect(() => {
+    if (view === "detail" && selectedRun && !selectedStepId) {
+      setSelectedStepId(selectedRun.openWaits?.[0]?.name || "tech-lead");
+    }
+  }, [view, selectedRun, selectedStepId]);
   const selectedInfo = useMemo(
     () => (selectedRun ? describeRunProgress(selectedRun, topology, stepEstimates, nowMs) : null),
     [selectedRun, topology, stepEstimates, nowMs],
@@ -507,9 +535,11 @@ export default function App() {
                   <button
                     type="button"
                     className="btn btn-ghost btn-back"
-                    onClick={() => navigate({ view: "list" })}
+                    onClick={() => {
+                      window.location.hash = lastListHash.current;
+                    }}
                   >
-                    ← En vivo
+                    ← Tareas
                   </button>
                   <select
                     className="select run-switcher"
@@ -649,8 +679,8 @@ export default function App() {
 
         {view === "detail" && !selectedRun && selectedRunId && (
           <section className="empty-state">
-            <h2>{runsLoaded ? "No se encontró este run" : "Cargando el run…"}</h2>
-            {runsLoaded && (
+            <h2>{lookup.id === selectedRunId && lookup.status === "missing" ? "No se encontró este run" : "Cargando el run…"}</h2>
+            {lookup.id === selectedRunId && lookup.status === "missing" && (
               <button type="button" className="btn" onClick={() => navigate({ view: "list" })}>
                 ← Volver a la lista
               </button>

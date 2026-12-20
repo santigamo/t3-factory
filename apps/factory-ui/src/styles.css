@@ -82,7 +82,7 @@ body {
 .muted { color: var(--muted); }
 .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: 12px; }
-.w-full { width: 100%; }
+/* .w-full now comes from Tailwind (an unlayered copy here beat sm:w-auto). */
 
 /* Topbar */
 .topbar {
