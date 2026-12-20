@@ -20,9 +20,9 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
       if (!dec) {
         return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
       }
-      if (dec.optionId) {
+      if (dec.optionId !== undefined) {
         const hit = Array.isArray(b.optionIds) ? b.optionIds.find((o) => o.id === dec.optionId) : null;
-        if (!hit || (dec.respuesta && dec.respuesta !== hit.label)) {
+        if (!hit || dec.respuesta !== hit.label) {
           return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
         }
       } else if (!b.opciones.includes(dec.respuesta)) {

@@ -60,6 +60,25 @@ describe("checks runner", () => {
   });
 
   test("validates script names against baseSha package.json (worker cannot add fake script)", async () => {
+    const repoNoPkg = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-nopkg-"));
+    try {
+      const git0 = (...a) => execFileSync("git", a, { cwd: repoNoPkg, encoding: "utf8" }).trim();
+      git0("init", "-b", "feat/nopkg");
+      git0("config", "user.email", "t@example.com");
+      git0("config", "user.name", "T");
+      fs.writeFileSync(path.join(repoNoPkg, "README.md"), "base\n");
+      git0("add", ".");
+      git0("commit", "-m", "base without package.json");
+      const baseNoPkg = git0("rev-parse", "HEAD");
+      fs.writeFileSync(path.join(repoNoPkg, "package.json"), JSON.stringify({ name: "tmp", scripts: { test: "true" } }));
+
+      const missingBase = await runChecks(repoNoPkg, { requiredChecks: ["bun run test"] }, { baseSha: baseNoPkg });
+      expect(missingBase.ok).toBe(false);
+      expect(missingBase.results[0].stderrTail).toMatch(/no se pudo leer/i);
+    } finally {
+      fs.rmSync(repoNoPkg, { recursive: true, force: true });
+    }
+
     const repo = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-git-"));
     try {
       const git = (...a) => execFileSync("git", a, { cwd: repo, encoding: "utf8" }).trim();

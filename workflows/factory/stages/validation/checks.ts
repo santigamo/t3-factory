@@ -197,6 +197,7 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
     };
   }
 
+  const hasBaseSha = Boolean(overrides.baseSha);
   const { baseScripts, worktreeScripts } = loadScripts(worktreePath, overrides.baseSha || null);
   const iteration = overrides.iteration ?? 1;
   const results = [];
@@ -210,8 +211,7 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
     if (runMatch) {
       bin = runMatch[1];
       const scriptName = runMatch[2];
-      const allowedScripts = baseScripts !== null ? baseScripts : worktreeScripts;
-      if (allowedScripts !== null && !(scriptName in allowedScripts)) {
+      if (hasBaseSha && baseScripts === null) {
         results.push({
           command,
           exitCode: null,
@@ -219,12 +219,25 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
           timedOut: false,
           ok: false,
           stdoutTail: "",
-          stderrTail: `Script "${scriptName}" no existe en package.json${baseScripts !== null ? " de baseSha" : " del worktree"}.`,
+          stderrTail: `No se pudo leer package.json en baseSha (${overrides.baseSha}) para validar el script "${scriptName}".`,
+        });
+        return { ok: false, results };
+      }
+      const allowedScripts = hasBaseSha ? baseScripts : worktreeScripts;
+      if (allowedScripts !== null && !Object.hasOwn(allowedScripts, scriptName)) {
+        results.push({
+          command,
+          exitCode: null,
+          durationMs: 0,
+          timedOut: false,
+          ok: false,
+          stdoutTail: "",
+          stderrTail: `Script "${scriptName}" no existe en package.json${hasBaseSha ? " de baseSha" : " del worktree"}.`,
         });
         return { ok: false, results };
       }
       if (
-        baseScripts !== null &&
+        hasBaseSha &&
         (worktreeScripts === null || baseScripts[scriptName] !== worktreeScripts[scriptName])
       ) {
         results.push({

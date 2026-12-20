@@ -20,7 +20,7 @@ export const PR_UNKNOWN_OPTIONS = [
 
 function resolveOptionId(decision, options) {
   if (!decision) return null;
-  if (decision.optionId) {
+  if (decision.optionId !== undefined) {
     const valid = options.find((o) => o.id === decision.optionId);
     return valid ? valid.id : null;
   }
@@ -122,7 +122,7 @@ export function definePreflightWorkflow(ctx) {
         "aplicar-politica",
         { returns: schemas.PoliticaSchema },
         Effect.try({
-          try: () => applyPolicy(payload.project, validacion.value, payload),
+          try: () => applyPolicy(payload.project, validacion.value, { ...payload, rootRunId }),
           catch: (err) => new Error(String(err?.message || err)),
         }),
       );
