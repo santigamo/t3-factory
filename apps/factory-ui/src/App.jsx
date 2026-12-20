@@ -365,10 +365,23 @@ export default function App() {
     fetchTopology();
   }, [fetchTopology]);
 
+  // A run opened from outside the list is polled on its own while it is still alive.
+  const refetchLookup = useCallback(() => {
+    const id = lookup.id;
+    if (!id || lookup.status !== "ok") return;
+    fetch(`/api/run?id=${encodeURIComponent(id)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setLookup((prev) => (prev.id === id ? { ...prev, run: d.run } : prev)))
+      .catch(() => {});
+  }, [lookup.id, lookup.status]);
+
   const refresh = useCallback(() => {
     fetchSummaries();
-    if (view === "detail") fetchRuns();
-  }, [view, fetchSummaries, fetchRuns]);
+    if (view === "detail") {
+      fetchRuns();
+      if (lookup.status === "ok" && ["running", "waiting"].includes(lookup.run?.status)) refetchLookup();
+    }
+  }, [view, fetchSummaries, fetchRuns, lookup.status, lookup.run?.status, refetchLookup]);
 
   useEffect(() => {
     refresh();
@@ -545,10 +558,14 @@ export default function App() {
                     className="select run-switcher"
                     value={selectedRun.runId}
                     onChange={(e) => {
+                      if (e.target.value === selectedRun.runId) return;
                       const next = runs.find((x) => x.runId === e.target.value);
                       if (next) openGraph(next);
                     }}
                   >
+                    {!runs.some((x) => x.runId === selectedRun.runId) && (
+                      <option value={selectedRun.runId}>{cleanTitle(selectedRun).slice(0, 48)}</option>
+                    )}
                     {activeRuns.length > 0 && (
                       <optgroup label="Activas">
                         {activeRuns.map((r) => (
@@ -670,7 +687,10 @@ export default function App() {
                 topology={topology}
                 run={selectedRun}
                 selectedStepId={selectedStepId}
-                onRefresh={fetchRuns}
+                onRefresh={() => {
+                  fetchRuns();
+                  refetchLookup();
+                }}
                 onToast={showToast}
               />
             </div>

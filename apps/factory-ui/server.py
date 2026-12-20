@@ -98,7 +98,8 @@ SECRET_PATTERNS = [
     (re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}"), "[REDACTED_JWT]"),
     (re.compile(r"\b\d{8,10}:[A-Za-z0-9_-]{35}\b"), "[REDACTED_TELEGRAM_TOKEN]"),
     (re.compile(r"\bEAA[A-Za-z0-9]{20,}\b"), "[REDACTED_META_TOKEN]"),
-    (re.compile(r"(Basic\s+)[A-Za-z0-9+/=]{12,}", re.I), r"\1[REDACTED_BASIC]"),
+    # Only the header form: "basic <word>" in prose is not a credential.
+    (re.compile(r"(Authorization[\"']?\s*[:=]\s*[\"']?Basic\s+)[A-Za-z0-9+/=]{8,}", re.I), r"\1[REDACTED_BASIC]"),
     (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),

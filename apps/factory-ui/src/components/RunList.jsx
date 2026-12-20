@@ -166,7 +166,8 @@ export default function RunList({ runs, nowMs, error, loaded, onNewTask }) {
   }, []);
   const setTab = (t) => {
     setUrlTab(t);
-    window.history.replaceState(null, "", `#/?tab=${t}`);
+    // replace (not replaceState) so hashchange fires and the app remembers this list view.
+    window.location.replace(`#/?tab=${t}`);
     setLimit(PAGE);
   };
   const [query, setQuery] = useState("");
