@@ -350,7 +350,7 @@ def _claude_decode_speed(samples: list[tuple[float, int, int, int]]) -> float | 
         if in1 == in0 and c1 == c0 and o1 > o0 and t1 > t0:
             tok += o1 - o0
             sec += t1 - t0
-    return tok / sec if sec > 0 and tok > 0 else None
+    return tok / sec if sec >= MIN_SPEED_SECONDS and tok >= MIN_SPEED_TOKENS else None
 
 
 def _final_reply_speed(items: list[dict[str, Any]], turn_start: float | None, final_tokens: int) -> float | None:
@@ -799,14 +799,15 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
 
             if turn_ids:
                 r_ph = ",".join("?" for _ in turn_ids)
-                for orow in conn.execute(
+                for orow in _rows(
+                    conn,
                     f"""
-                    SELECT run_id, json_extract(payload_json, '$.output.value') AS output_value
+                    SELECT run_id, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.output.value') END AS output_value
                     FROM orchestration_v2_projection_runs
                     WHERE run_id IN ({r_ph})
                     """,
                     turn_ids,
-                ).fetchall():
+                ):
                     if orow["output_value"] is not None:
                         outputs_by_turn[orow["run_id"]] = parse_json(orow["output_value"])
 

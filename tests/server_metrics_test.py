@@ -221,6 +221,17 @@ class Speed(unittest.TestCase):
         t = db.metrics([step("a", "th", 0, 10, turn_id="r1")])[("wf", "a")]["turnsDetail"][0]
         self.assertEqual((t["speedTps"], t["speedMethod"]), (100.0, "decode"))
 
+    def test_no_decode_speed_from_two_close_snapshots(self):
+        db = Db()
+        pt = db.turn("th", "r1", 1, 0, provider="claudeAgent", ttu=USAGE)
+        db.conn.execute("UPDATE orchestration_v2_projection_provider_turns SET provider_turn_id=? WHERE provider_turn_id=?",
+                        ("provider-turn:provider:claudeAgent:y", pt))
+        for sec, out in ((1, 10), (1.002, 12)):
+            db.event("th", "provider-turn.updated", {"id": "provider-turn:provider:claudeAgent:y",
+                     "tokenUsage": {"updatedAt": at(sec), "inputTokens": 5, "cachedInputTokens": 0, "outputTokens": out}})
+        t = db.metrics([step("a", "th", 0, 10, turn_id="r1")])[("wf", "a")]["turnsDetail"][0]
+        self.assertIsNone(t["speedTps"])
+
 
 class Robustness(unittest.TestCase):
     def test_malformed_json_does_not_raise(self):
