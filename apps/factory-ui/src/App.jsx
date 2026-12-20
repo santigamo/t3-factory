@@ -110,6 +110,7 @@ export default function App() {
         return prev.run ? prev : { id, status: "error", run: null };
       });
     } catch {
+      if (seq < detailSeq.current.applied) return;
       setDetail((prev) => (prev.id !== id || prev.run ? prev : { id, status: "error", run: null }));
     }
   }, []);

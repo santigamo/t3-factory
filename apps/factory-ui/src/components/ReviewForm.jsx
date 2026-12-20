@@ -32,11 +32,15 @@ export function useQuestions(runId) {
     if (!runId) return;
     const ctrl = new AbortController();
     let timer = null;
+    let failures = 0;
     const load = async () => {
+      let ok = false;
       try {
         const r = await fetch(`/api/questions?runId=${encodeURIComponent(runId)}`, { signal: ctrl.signal });
         const d = r.ok ? await r.json() : null;
+        if (ctrl.signal.aborted) return;
         if (d && Array.isArray(d.questions)) {
+          ok = true;
           latest.current = d.questions;
           setQuestions(d.questions);
         }
@@ -44,8 +48,10 @@ export function useQuestions(runId) {
         if (ctrl.signal.aborted) return;
       }
       if (ctrl.signal.aborted) return;
+      failures = ok ? 0 : failures + 1;
       const pending = latest.current.some((q) => q.status === "thinking" || q.status === "needs_input");
-      if (pending) timer = setTimeout(load, document.hidden ? 15000 : 4000);
+      // A failed read says nothing about the questions: retry a few times even if none looked pending.
+      if (pending || (!ok && failures <= 5)) timer = setTimeout(load, document.hidden ? 15000 : 4000);
     };
     load();
     return () => {

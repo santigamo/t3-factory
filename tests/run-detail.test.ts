@@ -315,6 +315,11 @@ describe("buildRunTrace", () => {
     expect(t.stages[0].status).toBe("queued");
   });
 
+  test("queued with no child workflow (stage ran in the root run) still reads queued", () => {
+    const run = { status: "stopped", detail: "encolado tras el PR #12", openWaits: [], childSteps: preflightOk };
+    expect(buildRunTrace(run, topology).stages[0].status).toBe("queued");
+  });
+
   test("steps of another workflow version that sit before steps that ran are hidden in a cancelled stage", () => {
     const run = {
       status: "cancelled",

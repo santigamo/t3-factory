@@ -154,6 +154,7 @@ function stageStatusOf(steps, child, run, laterStarted) {
   if (cs === "running" || cs === "waiting") return "running";
   if (started) {
     if (laterStarted || run.status === "completed") return "done";
+    if (run.status === "stopped" && QUEUED_RE.test(String(run.detail || ""))) return "queued";
     if (isRunActive(run)) return "running";
     return run.status === "cancelled" ? "cancelled" : "failed";
   }

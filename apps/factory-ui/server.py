@@ -913,9 +913,15 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
         if not item.get("ok") and i in logs:
             try:
                 # The failure is at the end of a log that can weigh megabytes: read its last 1 MB.
-                text = read_run_artifact(root_run_id, logs[i], max_bytes=1024 * 1024, from_end=True)["text"]
-                item["stderrTail"] = _log_tail(text, "STDERR")
-                item["stdoutTail"] = _log_tail(text, "STDOUT")
+                art = read_run_artifact(root_run_id, logs[i], max_bytes=1024 * 1024, from_end=True)
+                text = art["text"]
+                if art["truncated"] and "\n--- STDERR ---" not in text and "--- STDOUT ---" not in text:
+                    # Only the end of a huge STDERR fits in the window.
+                    item["stderrTail"] = text.strip()[-2500:]
+                    item["stdoutTail"] = ""
+                else:
+                    item["stderrTail"] = _log_tail(text, "STDERR")
+                    item["stdoutTail"] = _log_tail(text, "STDOUT")
             except (ValueError, OSError):
                 pass
         results.append(item)
@@ -924,21 +930,22 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
 
 def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
     """T3 cuts step results at ~8 KB; a cut `checks` result can't be parsed and would hide a failure."""
-    step_lists = [run.get("childSteps") or [], run.get("steps") or []]
+    # (steps, run id of the workflow they belong to when the step itself doesn't say)
+    step_lists = [(run.get("childSteps") or [], None), (run.get("steps") or [], None)]
     for child in run.get("children") or []:
         if isinstance(child, dict):
-            step_lists.append(child.get("steps") or [])
+            step_lists.append((child.get("steps") or [], child.get("runId")))
     final = None
     if isinstance(run.get("result"), dict) and isinstance(run["result"].get("validation"), dict):
         final = run["result"]["validation"].get("checks")
-    for steps in step_lists:
+    for steps, owner_id in step_lists:
         for step in steps:
             if step.get("name") != "checks" or not isinstance(step.get("result"), str):
                 continue
             if isinstance(parse_json(step["result"]), dict):
                 continue
             # Events are per validation run (one per iteration); the run's final result only fits the last one.
-            full = _checks_from_events(run.get("runId") or "", step.get("childRunId"))
+            full = _checks_from_events(run.get("runId") or "", step.get("childRunId") or owner_id)
             if not isinstance(full, dict) and isinstance(final, dict):
                 full = final
             if isinstance(full, dict):
