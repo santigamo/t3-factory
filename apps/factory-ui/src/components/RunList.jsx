@@ -19,6 +19,7 @@ import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { cn } from "@/lib/utils";
 import { reviewSummary } from "@/lib/review.js";
+import StageTrack from "@/components/StageTrack.jsx";
 import {
   buildListModel,
   deadlineInfo,
@@ -95,6 +96,7 @@ function WaitingRow({ run, nowMs, attempt, total, showRepo }) {
         )}
       </div>
       <div className="flex w-full shrink-0 items-center justify-between gap-3 pl-7 sm:w-auto sm:pl-0">
+        <StageTrack run={run} href={routeHash({ view: "run", runId: run.runId, step: wait?.name })} className="hidden md:block" />
         {deadline && (
           <span className={cn("text-xs", deadline.urgent ? "font-medium text-destructive" : "text-muted-foreground")}>
             {deadline.label}
@@ -138,7 +140,8 @@ function GroupRow({ group, attempt, total, hiddenCancelled, nowMs, showRepo }) {
             )}
           </div>
         </div>
-        <div className="flex shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
+        <StageTrack run={head} href={routeHash({ view: "run", runId: head.runId })} className="mt-0.5 hidden shrink-0 sm:block" />
+        <div className="flex w-16 shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">
           <span className="font-medium tabular-nums text-foreground">{fmtDuration(runDurationMs(head, nowMs))}</span>
           <span>{timeOfDay(head.startedAt)}</span>
         </div>

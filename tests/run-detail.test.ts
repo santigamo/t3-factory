@@ -243,6 +243,15 @@ describe("buildRunTrace", () => {
     expect(t.focusStepId).toBe("prepare-worktree");
   });
 
+  test("a child left live under a cancelled or stopped run is never shown running", () => {
+    const base = { openWaits: [], childSteps: [...preflightOk] };
+    const live = [{ workflow: "pre-check", status: "completed" }, { workflow: "implementation", parentWait: "implementation", status: "running" }];
+    const cancelled = buildRunTrace({ ...base, status: "cancelled", children: live }, topology);
+    expect(cancelled.stages[1].status).toBe("cancelled");
+    const stopped = buildRunTrace({ ...base, status: "stopped", children: live }, topology);
+    expect(stopped.stages[1].status).toBe("failed");
+  });
+
   test("old preflight-only runs: finished stage hides steps that did not exist, later stages were not needed", () => {
     const run = { status: "completed", openWaits: [], childSteps: preflightOk.slice(1) };
     const t = buildRunTrace(run, topology);

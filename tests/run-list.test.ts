@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
+  TRACK_STATE_WORD,
+  stageTrack,
   buildListModel,
   deadlineInfo,
   parseRoute,
@@ -137,5 +139,75 @@ describe("review fixes (Neon, delivery 1)", () => {
     expect(tabFromHash("#/?tab=finished")).toBe("finished");
     expect(tabFromHash("#/?tab=nope")).toBeNull();
     expect(tabFromHash("#/")).toBeNull();
+  });
+});
+
+describe("stage track (list stepper)", () => {
+  const st = (id: string, status: string, durationMs: number | null = 1000) => ({ id, status, startedAt: "2026-12-20T10:00:00Z", durationMs });
+  const states = (run: any) => stageTrack(run)?.map((s: any) => s.state);
+  const all3 = (status = "completed") => [st("preflight", status), st("implementation", status), st("validation", status)];
+
+  test("runs recorded before stages existed get no track", () => {
+    expect(stageTrack({ status: "completed", stages: [] })).toBeNull();
+    expect(stageTrack({ status: "completed" })).toBeNull();
+  });
+  test("a completed run is all done, with the stage word and duration in the title", () => {
+    const run = { status: "completed", stages: all3() };
+    expect(states(run)).toEqual(["done", "done", "done"]);
+    expect(stageTrack(run)[1].title).toBe("02 Taller · terminada 1s");
+  });
+  test("a missing duration leaves no trailing space", () => {
+    expect(stageTrack({ status: "running", stages: [st("preflight", "running", null)] })[0].title).toBe("01 Encargo · en curso");
+  });
+  test("a completed run that never reached a station says it did not run, not that it was not needed", () => {
+    expect(states({ status: "completed", stages: [st("preflight", "completed")] })).toEqual(["done", "notneeded", "notneeded"]);
+    expect(TRACK_STATE_WORD.notneeded).toBe("no se ejecutó");
+  });
+  test("a live run shows where it is and what is still ahead", () => {
+    expect(states({ status: "running", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "running", "pending"]);
+  });
+  test("a child waiting on an agent turn is running, not waiting on you", () => {
+    const run = { status: "running", needsYou: false, current: { stage: "implementation", step: "implement" }, stages: [st("preflight", "completed"), st("implementation", "waiting")] };
+    expect(states(run)).toEqual(["done", "running", "pending"]);
+  });
+  test("only the station holding the human gate is te espera", () => {
+    const run = { status: "running", needsYou: true, current: { stage: "preflight", step: "revision-humana" }, stages: [st("preflight", "waiting"), st("implementation", "running")] };
+    expect(states(run)).toEqual(["waiting", "running", "pending"]);
+  });
+  test("a paused run shows its live station paused, and a paused child too", () => {
+    expect(states({ status: "paused", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "paused", "pending"]);
+    expect(states({ status: "running", stages: [st("preflight", "completed"), st("implementation", "paused")] })).toEqual(["done", "paused", "pending"]);
+  });
+  test("a failed station is failed and the stations after it did not get there", () => {
+    expect(states({ status: "stopped", reason: "verify-diff falló", stages: [st("preflight", "completed"), st("implementation", "completed"), st("validation", "stopped")] })).toEqual(["done", "done", "failed"]);
+    expect(states({ status: "failed", stages: [st("preflight", "completed"), st("implementation", "failed")] })).toEqual(["done", "failed", "skipped"]);
+  });
+  test("a queued stop is not a failure", () => {
+    expect(states({ status: "stopped", reason: "Encolado: hay otro run del mismo repo", stages: [st("preflight", "stopped")] })).toEqual(["queued", "skipped", "skipped"]);
+  });
+  test("a cancelled run is cancelled in every station it did not finish", () => {
+    expect(states({ status: "cancelled", stages: [st("preflight", "cancelled")] })).toEqual(["cancelled", "cancelled", "cancelled"]);
+    expect(states({ status: "cancelled", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "cancelled", "cancelled"]);
+  });
+  test("a child left live under a run that stopped is failed, never a spinner", () => {
+    expect(states({ status: "stopped", reason: "x", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "failed", "skipped"]);
+  });
+  test("an unknown child status falls back to pending", () => {
+    expect(states({ status: "running", stages: [st("preflight", "weird")] })).toEqual(["pending", "pending", "pending"]);
+  });
+  test("with retries, the last child of a stage counts", () => {
+    expect(states({ status: "running", stages: [st("preflight", "failed"), st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "running", "pending"]);
+  });
+  test("only the station that needs attention keeps its name", () => {
+    const named = (run: any) => stageTrack(run).filter((s: any) => s.expanded).map((s: any) => s.id);
+    expect(named({ status: "completed", stages: all3() })).toEqual([]);
+    expect(named({ status: "running", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["implementation"]);
+    expect(named({ status: "running", needsYou: true, current: { stage: "preflight" }, stages: [st("preflight", "running")] })).toEqual(["preflight"]);
+    expect(named({ status: "stopped", reason: "x", stages: [st("preflight", "completed"), st("implementation", "completed"), st("validation", "stopped")] })).toEqual(["validation"]);
+    expect(named({ status: "cancelled", stages: [st("preflight", "cancelled")] })).toEqual([]);
+  });
+  test("the list uses the same words as the run page", async () => {
+    const { STAGE_STATUS_WORD } = await import("../apps/factory-ui/src/lib/runDetail.js");
+    expect(TRACK_STATE_WORD).toEqual(STAGE_STATUS_WORD);
   });
 });

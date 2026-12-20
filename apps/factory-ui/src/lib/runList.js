@@ -252,3 +252,77 @@ export function tabFromHash(hash) {
   const t = new URLSearchParams(String(hash || "").split("?")[1] || "").get("tab");
   return ["active", "finished", "all"].includes(t) ? t : null;
 }
+
+// The three stations a run goes through today, as a compact track for its list row.
+// Returns null for runs recorded before stages existed, so the row shows no track at all.
+// The states and words mirror stageStatusOf/STAGE_STATUS_WORD in runDetail.js: the list and
+// the run page must never disagree about the same run (a test checks the words match).
+export const TRACK_STATIONS = [
+  { id: "preflight", label: "Encargo" },
+  { id: "implementation", label: "Taller" },
+  { id: "validation", label: "Pruebas" },
+];
+
+export const TRACK_STATE_WORD = {
+  done: "terminada",
+  running: "en curso",
+  paused: "en pausa",
+  waiting: "te espera",
+  failed: "falló",
+  pending: "pendiente",
+  skipped: "no llegó",
+  notneeded: "no se ejecutó",
+  queued: "encolada",
+  cancelled: "cancelada",
+};
+
+// Only the station that needs attention keeps its name; the rest collapse to their icon.
+const TRACK_EXPANDED = new Set(["running", "waiting", "paused", "failed", "queued"]);
+
+function runIsActive(run) {
+  return Boolean(run.needsYou) || ["running", "waiting", "paused"].includes(run.status);
+}
+
+function trackState(stage, run) {
+  const cs = stage.status;
+  if (cs === "completed") return "done";
+  if (cs === "cancelled") return "cancelled";
+  if (cs === "stopped" && isQueued(run)) return "queued";
+  if (cs === "stopped" || cs === "failed") return "failed";
+  if (cs === "running" || cs === "waiting" || cs === "paused") {
+    // A child still marked live under a run that already ended did not keep going.
+    if (!runIsActive(run)) return run.status === "cancelled" ? "cancelled" : isQueued(run) ? "queued" : "failed";
+    // Only the human gate is "te espera"; a child waiting on an agent turn is just running.
+    if (run.needsYou && run.current?.stage === stage.id) return "waiting";
+    if (cs === "paused" || run.status === "paused") return "paused";
+    return "running";
+  }
+  return "pending";
+}
+
+function unstartedState(run) {
+  if (runIsActive(run)) return "pending";
+  if (run.status === "completed") return "notneeded";
+  return run.status === "cancelled" ? "cancelled" : "skipped";
+}
+
+export function stageTrack(run) {
+  const stages = Array.isArray(run?.stages) ? run.stages : [];
+  if (stages.length === 0) return null;
+  // Retries can repeat a stage; the last child is the one that counts.
+  const byId = new Map(stages.map((s) => [s.id, s]));
+  return TRACK_STATIONS.map((st) => {
+    const stage = byId.get(st.id);
+    const state = stage ? trackState(stage, run) : unstartedState(run);
+    const word = TRACK_STATE_WORD[state];
+    const dur = stage?.durationMs != null ? fmtDuration(stage.durationMs) : "";
+    return {
+      ...st,
+      state,
+      word,
+      expanded: TRACK_EXPANDED.has(state),
+      durationMs: stage?.durationMs ?? null,
+      title: `${STAGE_LABEL[st.id]} · ${word}${dur ? ` ${dur}` : ""}`,
+    };
+  });
+}

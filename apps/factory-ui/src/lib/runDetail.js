@@ -28,7 +28,7 @@ export const STAGE_STATUS_WORD = {
   failed: "falló",
   pending: "pendiente",
   skipped: "no llegó",
-  notneeded: "no hizo falta",
+  notneeded: "no se ejecutó",
   queued: "encolada",
   cancelled: "cancelada",
 };
@@ -153,8 +153,11 @@ function stageStatusOf(steps, child, run, laterStarted) {
   // Queued behind an open PR: the stage stopped on purpose, it did not fail.
   if (cs === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
   if (cs === "stopped" || cs === "failed") return "failed";
-  if (cs === "paused") return "paused";
-  if (cs === "running" || cs === "waiting") return "running";
+  if (cs === "paused" || cs === "running" || cs === "waiting") {
+    // A child still marked live under a run that already ended did not keep going.
+    if (!isRunActive(run)) return run.status === "cancelled" ? "cancelled" : "failed";
+    return cs === "paused" ? "paused" : "running";
+  }
   if (started) {
     if (laterStarted || run.status === "completed") return "done";
     if (run.status === "stopped" && QUEUED_RE.test(String(run.detail || ""))) return "queued";
