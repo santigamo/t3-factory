@@ -39,7 +39,8 @@ export function consensusLine(c, adv) {
   }
 }
 
-// The option to preselect: the advisor's when it is a real opinion, else the Tech Lead's.
+// The option both would point at: the advisor's when it is a real opinion, else the Tech Lead's.
+// (The card preselects only on agreement; see shouldPreselect.)
 export function recommendedPick(b, adv) {
   const c = consensusOf(b, adv);
   if (c.advIdx >= 0) return b.opciones[c.advIdx];
@@ -67,7 +68,9 @@ export function optionTag(c, oi) {
 // A line above the options only for what the tags cannot say: a disagreement, a missing second
 // opinion, or an advisor who thinks the stop was not needed.
 export function consensusNote(c, adv) {
-  if (c.state === "discrepan") return { tone: "warn", text: "El Tech Lead y el asesor no coinciden." };
+  if (c.state === "discrepan") {
+    return { tone: "warn", text: c.byDefault ? "El asesor no elige la opción por defecto." : "El Tech Lead y el asesor no coinciden." };
+  }
   if (c.state === "sin_opinion") return { tone: "muted", text: consensusLine(c, adv) };
   if (adv?.veredicto === "sobrebloqueo" && c.advIdx >= 0) return { tone: "muted", text: "El asesor cree que no hacía falta frenar aquí." };
   return null;

@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdvisorPrompt, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
-import { conclusionOf, consensusLine, consensusOf, realAdvice, recommendedPick, reviewSummary } from "../apps/factory-ui/src/lib/review.js";
+import { conclusionOf, consensusLine, consensusNote, consensusOf, optionTag, realAdvice, recommendedPick, reviewSummary, shouldPreselect } from "../apps/factory-ui/src/lib/review.js";
 
 const blocker = {
   id: "B1",
@@ -134,7 +134,7 @@ describe("open-PR blockers in the list", () => {
 });
 
 describe("simplified card: preselect, one tag, one note", () => {
-  const { shouldPreselect, optionTag, consensusNote, consensusOf: cOf } = require("../apps/factory-ui/src/lib/review.js");
+  const cOf = consensusOf;
   const b = { id: "b1", opciones: ["A", "B"], recomendada: "A" };
   const pr = { id: "pr-conflict", opciones: ["Esperar", "Apilar"], recomendada: "Esperar" };
   const adv = (pick: string, extra: any = {}) => ({ blockerId: "b1", ok: true, opcionRecomendada: pick, confianza: "alta", veredicto: "bloqueante_real", ...extra });
@@ -163,5 +163,16 @@ describe("simplified card: preselect, one tag, one note", () => {
     expect(consensusNote(cOf(b, adv("A", { ok: false })), adv("A", { ok: false }))?.text).toContain("Sin segunda opinión");
     expect(consensusNote(cOf(b, adv("A", { veredicto: "sobrebloqueo" })), adv("A", { veredicto: "sobrebloqueo" }))?.text).toContain("no hacía falta frenar");
     expect(consensusNote(cOf(b, null), null)).toBeNull();
+  });
+  test("an open-PR disagreement is about the default option, not the Tech Lead", () => {
+    const a = { ...adv("Apilar"), blockerId: "pr-conflict" };
+    expect(consensusNote(cOf(pr, a), a)?.text).toBe("El asesor no elige la opción por defecto.");
+  });
+  test("with no Tech Lead pick, only the advisor is tagged and nothing is preselected", () => {
+    const solo = { id: "b2", opciones: ["A", "B"], recomendada: null };
+    const a = { ...adv("B"), blockerId: "b2" };
+    expect(shouldPreselect(solo, a)).toBe(false);
+    const c = cOf(solo, a);
+    expect([optionTag(c, 0), optionTag(c, 1)]).toEqual([null, "Asesor"]);
   });
 });

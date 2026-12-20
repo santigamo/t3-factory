@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
@@ -212,6 +212,35 @@ function Radio({ selected }) {
   );
 }
 
+// The note that will be sent, always visible in full or on demand, with edit and remove.
+function NoteLine({ note, fromAdvisor, onEdit, onRemove }) {
+  const [full, setFull] = useState(false);
+  const text = String(note || "").trim();
+  const short = firstLine(text);
+  const truncated = short !== text;
+  return (
+    <p className="text-xs leading-relaxed text-muted-foreground">
+      <span className="font-medium text-foreground/80">{fromAdvisor ? "Nota del asesor que se enviará: " : "Tu nota: "}</span>
+      <span className="whitespace-pre-wrap">{full ? text : short}</span>{" "}
+      {truncated && (
+        <>
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setFull(!full)}>
+            {full ? "ver menos" : "ver completa"}
+          </button>
+          {" · "}
+        </>
+      )}
+      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onEdit}>
+        editar
+      </button>
+      {" · "}
+      <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={onRemove}>
+        quitar
+      </button>
+    </p>
+  );
+}
+
 function firstLine(text) {
   const t = String(text || "").trim().split("\n")[0];
   return t.length > 140 ? `${t.slice(0, 140)}…` : t;
@@ -231,27 +260,58 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
   const scopeId = `scope-${b.id}`;
   const advNote = realAdvice(b, adv)?.respuestaSugerida || "";
   const num = total > 1 ? `${index + 1} · ` : "";
+  // Keyboard users keep their place when the card folds or unfolds.
+  const focusIntent = useRef(null);
+  const changeRef = useRef(null);
+  const optionRef = useRef(null);
+  useEffect(() => {
+    if (focusIntent.current === "collapse") changeRef.current?.focus();
+    if (focusIntent.current === "expand") optionRef.current?.focus();
+    focusIntent.current = null;
+  }, [expanded, decided]);
 
   const choose = (op, oi) => {
-    const isAdv = consensus.advIdx === oi;
-    // The advisor's ready-made note travels with its option unless you wrote your own.
-    const keepOwn = cur.note && cur.note !== advNote;
-    setDec(b.id, { choice: op, custom: false, preselected: false, note: keepOwn ? cur.note : isAdv ? advNote : "" });
+    focusIntent.current = "collapse";
     setExpanded(false);
+    // Re-picking the chosen option only confirms it: the note stays exactly as it is.
+    if (!cur.custom && cur.choice === op) {
+      setDec(b.id, { preselected: false });
+      return;
+    }
+    const isAdv = consensus.advIdx === oi;
+    // The advisor's ready-made note travels with its option unless you wrote your own or removed it.
+    const keepOwn = cur.note && cur.note !== advNote;
+    const note = keepOwn ? cur.note : isAdv && !cur.noteDismissed ? advNote : "";
+    setDec(b.id, { choice: op, custom: false, preselected: false, note });
   };
+  const editNote = () => {
+    setExpanded(true);
+    setNoteOpen(true);
+  };
+  const removeNote = () => setDec(b.id, { note: "", noteDismissed: true });
 
   if (decided && !expanded) {
     return (
       <section className="flex items-start gap-2 border border-emerald-500/40 px-3 py-2.5 text-xs">
         <Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
-        <p className="min-w-0 flex-1 leading-relaxed">
-          <span className="text-muted-foreground">{num}</span>
-          {b.pregunta} <span className="text-muted-foreground">→</span> <span className="font-medium">{cur.choice}</span>
-          {cur.custom && <span className="text-muted-foreground"> (respuesta propia)</span>}
-          {cur.preselected && <span className="text-muted-foreground"> · preseleccionada: Tech Lead y asesor coinciden</span>}
-          {cur.note && <span className="text-muted-foreground"> · con nota</span>}
-        </p>
-        <Button size="xs" variant="ghost" className="-my-1 text-muted-foreground" onClick={() => setExpanded(true)}>
+        <div className="flex min-w-0 flex-1 flex-col gap-1">
+          <p className="leading-relaxed">
+            <span className="text-muted-foreground">{num}</span>
+            {b.pregunta} <span className="text-muted-foreground">→</span> <span className="font-medium">{cur.choice}</span>
+            {cur.preselected && <span className="text-muted-foreground"> · preseleccionada: Tech Lead y asesor coinciden</span>}
+          </p>
+          {cur.note && <NoteLine note={cur.note} fromAdvisor={cur.note === advNote} onEdit={editNote} onRemove={removeNote} />}
+        </div>
+        <Button
+          ref={changeRef}
+          size="xs"
+          variant="ghost"
+          className="-my-1 text-muted-foreground"
+          onClick={() => {
+            focusIntent.current = "expand";
+            setExpanded(true);
+          }}
+        >
           Cambiar
         </Button>
       </section>
@@ -281,11 +341,13 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
       <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={b.pregunta}>
         {b.opciones.map((op, oi) => {
           const selected = !cur.custom && cur.choice === op;
+          const anchor = selected || (oi === 0 && (cur.custom || !b.opciones.includes(cur.choice)));
           const efecto = b.efectos?.[oi];
           const tag = optionTag(consensus, oi);
           return (
             <button
               key={op}
+              ref={anchor ? optionRef : undefined}
               type="button"
               role="radio"
               aria-checked={selected}
@@ -316,6 +378,8 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
             </button>
           );
         })}
+      </div>
+      <div className="-mt-1.5 flex flex-col gap-1.5">
         {!fixed &&
           (cur.custom ? (
             <div className="flex flex-col gap-1.5 border border-foreground bg-muted p-3 text-xs">
@@ -350,7 +414,8 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
               variant="ghost"
               className="-ml-2 self-start text-muted-foreground"
               onClick={() => {
-                setDec(b.id, { custom: true, preselected: false, choice: "" });
+                // The advisor's note belongs to its option, not to your own answer.
+                setDec(b.id, { custom: true, preselected: false, choice: "", ...(cur.note === advNote ? { note: "" } : {}) });
                 setExpanded(true);
               }}
             >
@@ -360,17 +425,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
       </div>
 
       {cur.note && !noteOpen && (
-        <p className="text-xs text-muted-foreground">
-          <span className="font-medium text-foreground/80">{cur.note === advNote ? "Nota del asesor que se enviará: " : "Tu nota: "}</span>
-          {firstLine(cur.note)}{" "}
-          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setNoteOpen(true)}>
-            editar
-          </button>
-          {" · "}
-          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDec(b.id, { note: "" })}>
-            quitar
-          </button>
-        </p>
+        <NoteLine note={cur.note} fromAdvisor={cur.note === advNote} onEdit={() => setNoteOpen(true)} onRemove={removeNote} />
       )}
       {noteOpen && (
         <Textarea
@@ -465,11 +520,9 @@ function ApprovalSummary({ politica, val }) {
     `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"} en ${areaText}`,
     politica.riskLevel != null ? `riesgo ${politica.riskLevel}` : null,
     checks.length ? `${checks.length} ${checks.length === 1 ? "check" : "checks"}` : "sin checks",
-    politica.requiresNegativeTest ? "prueba negativa" : null,
-    minor.length ? `${minor.length} ${minor.length === 1 ? "decisión menor" : "decisiones menores"} del Tech Lead` : null,
   ].filter(Boolean);
   return (
-    <Disclosure label={`Aprueba: ${parts.slice(0, 3).join(" · ")}`}>
+    <Disclosure label={`Aprueba: ${parts.join(" · ")}`}>
       <div>
         <p className="text-foreground">Archivos</p>
         <ul className="font-mono text-[11px]">
@@ -493,7 +546,7 @@ function ApprovalSummary({ politica, val }) {
       {politica.requiresNegativeTest && <p className="text-foreground">Exige prueba negativa.</p>}
       {minor.length > 0 && (
         <div>
-          <p className="text-foreground">Lo que decidió el Tech Lead por su cuenta</p>
+          <p className="text-foreground">Lo que decidió el Tech Lead por su cuenta ({minor.length})</p>
           <ul className="flex flex-col gap-1">
             {minor.map((c) => (
               <li key={c.id}>
@@ -524,28 +577,47 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
   const waitObj = (run.openWaits || []).find((w) => w.name === "revision-humana") || (run.openWaits || [])[0];
   const isYaResuelto = val?.veredicto === "yaResuelto";
   const hasAllowedPaths = Array.isArray(politica?.allowedPaths) && politica.allowedPaths.length > 0;
-  const [decisions, setDecisions] = useState({});
+  const initialFor = (b) => {
+    const adv = adviceById[b.id];
+    return shouldPreselect(b, adv)
+      ? { choice: b.recomendada, custom: false, preselected: true, note: realAdvice(b, adv)?.respuestaSugerida || "", calidad: "" }
+      : { choice: "", note: "", calidad: "" };
+  };
+  const [decisions, setDecisions] = useState(() => Object.fromEntries(bloqueantes.map((b) => [b.id, initialFor(b)])));
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const { questions, reload } = useQuestions(run.runId);
 
+  const firstRun = useRef(run.runId);
   useEffect(() => {
-    const init = {};
-    for (const b of bloqueantes) {
-      const adv = adviceById[b.id];
-      init[b.id] = shouldPreselect(b, adv)
-        ? { choice: b.recomendada, custom: false, preselected: true, note: realAdvice(b, adv)?.respuestaSugerida || "", calidad: "" }
-        : { choice: "", note: "", calidad: "" };
-    }
-    setDecisions(init);
+    if (firstRun.current === run.runId) return;
+    firstRun.current = run.runId;
+    setDecisions(Object.fromEntries(bloqueantes.map((b) => [b.id, initialFor(b)])));
     setError("");
     // Reset only when the run changes (blocker ids like B1 repeat across runs).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run.runId]);
+  // Advice can land a poll after the review opens: preselect then, only where you have not acted.
+  const adviceKey = useMemo(
+    () => bloqueantes.map((b) => `${b.id}:${adviceById[b.id]?.opcionRecomendada || ""}:${adviceById[b.id]?.ok}`).join("|"),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [JSON.stringify(asesorias || []), JSON.stringify(bloqueantes.map((b) => b.id))],
+  );
+  useEffect(() => {
+    setDecisions((prev) => {
+      const next = { ...prev };
+      for (const b of bloqueantes) {
+        if (next[b.id]?.touched || (next[b.id]?.choice || "").trim()) continue;
+        next[b.id] = initialFor(b);
+      }
+      return next;
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [adviceKey]);
 
   const answered = bloqueantes.filter((b) => (decisions[b.id]?.choice || "").trim()).length;
   const allReady = bloqueantes.length === 0 || answered === bloqueantes.length;
-  const setDec = (id, patch) => setDecisions((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+  const setDec = (id, patch) => setDecisions((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch, touched: true } }));
 
   const send = async (accion) => {
     if (!waitObj) return;
@@ -666,7 +738,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
           {bloqueantes.map((b, i) => {
             const cur = decisions[b.id] || {};
             return (
-              <div key={b.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+              <div key={b.id} role="group" aria-label={`¿Hacía falta frenar aquí? ${b.pregunta}`} className="flex flex-wrap items-center gap-x-2 gap-y-1">
                 <span className="min-w-0 flex-1 truncate text-foreground/80" title={b.pregunta}>
                   {bloqueantes.length > 1 ? `${i + 1} · ` : ""}
                   {b.pregunta}
