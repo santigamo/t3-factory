@@ -25,7 +25,7 @@ import {
 
 const PAGE = 25;
 
-function StateIcon({ state, className }) {
+export function StateIcon({ state, className }) {
   const cls = cn("size-4 shrink-0", className);
   if (state === "running") return <LoaderCircle aria-label="En curso" className={cn(cls, "animate-spin text-sky-600 dark:text-sky-400")} />;
   if (state === "needs_you") return <Clock aria-label="Te espera" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;

@@ -1,0 +1,210 @@
+/* The workflow graph keeps its original look; its tokens are scoped so they
+   never clash with the shadcn tokens on :root. */
+.graph-legacy {
+  --bg: #f5f7fa;
+  --surface: #ffffff;
+  --surface-2: #f1f4f8;
+  --border: #e1e6ed;
+  --border-strong: #c8d1dd;
+  --fg: #101828;
+  --muted: #667085;
+  --primary: #1d4ed8;
+  --primary-fg: #ffffff;
+  --primary-soft: rgba(29, 78, 216, 0.08);
+  --success: #15803d;
+  --success-bg: rgba(22, 163, 74, 0.11);
+  --warn: #b45309;
+  --warn-strong: #d97706;
+  --warn-bg: #fffbeb;
+  --warn-border: #fcd34d;
+  --danger: #b91c1c;
+  --danger-bg: rgba(220, 38, 38, 0.09);
+  --info: #1d4ed8;
+  --info-bg: rgba(37, 99, 235, 0.09);
+  --info-border: #93c5fd;
+  --code-bg: #eef2f6;
+  --grid-dot: #d0d5dd;
+  --radius: 13px;
+  --shadow: 0 2px 10px rgba(16, 24, 40, 0.05);
+  --shadow-lg: 0 8px 24px rgba(16, 24, 40, 0.08);
+  --font-sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+[data-theme="dark"] .graph-legacy {
+  --bg: #0d1015;
+  --surface: #151921;
+  --surface-2: #1c212b;
+  --border: #272d39;
+  --border-strong: #394152;
+  --fg: #eef1f6;
+  --muted: #98a2b3;
+  --primary: #3b82f6;
+  --primary-soft: rgba(59, 130, 246, 0.14);
+  --success: #4ade80;
+  --success-bg: rgba(34, 197, 94, 0.13);
+  --warn: #fbbf24;
+  --warn-strong: #f59e0b;
+  --warn-bg: rgba(245, 158, 11, 0.11);
+  --warn-border: rgba(245, 158, 11, 0.38);
+  --danger: #f87171;
+  --danger-bg: rgba(239, 68, 68, 0.13);
+  --info: #60a5fa;
+  --info-bg: rgba(96, 165, 250, 0.13);
+  --info-border: rgba(96, 165, 250, 0.38);
+  --code-bg: #1e232e;
+  --grid-dot: #2c3340;
+  --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 10px 30px rgba(0, 0, 0, 0.45);
+}
+
+@keyframes pulse-ring {
+  0% { box-shadow: 0 0 0 0 rgba(29, 78, 216, 0.42); }
+  70% { box-shadow: 0 0 0 7px rgba(29, 78, 216, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(29, 78, 216, 0); }
+}
+
+@keyframes pulse-warn {
+  0% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0.45); }
+  70% { box-shadow: 0 0 0 7px rgba(217, 119, 6, 0); }
+  100% { box-shadow: 0 0 0 0 rgba(217, 119, 6, 0); }
+}
+
+
+.graph-legacy { font-family: var(--font-sans); font-size: 13.5px; line-height: 1.45; color: var(--fg); }
+.graph-legacy code { font-family: var(--font-mono); font-size: 11.5px; }
+
+.rf-shell {
+  position: relative;
+  height: min(520px, calc(100vh - 260px));
+  min-height: 470px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  overflow: hidden;
+  box-shadow: var(--shadow);
+}
+.rf-legend {
+  position: absolute;
+  bottom: 12px;
+  right: 12px;
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--surface) 90%, transparent);
+  backdrop-filter: blur(6px);
+  border: 1px solid var(--border);
+  font-size: 11px;
+  color: var(--muted);
+  font-weight: 600;
+  pointer-events: none;
+}
+.rf-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.leg-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.leg-done { background: var(--success); }
+.leg-run { background: var(--primary); }
+.leg-wait { background: var(--warn-strong); }
+.leg-plan { border: 1.5px dashed var(--border-strong); background: transparent; }
+
+.react-flow__controls button {
+  background: var(--surface);
+  border-color: var(--border);
+  color: var(--fg);
+  fill: var(--fg);
+}
+
+/* Stage group nodes */
+.rf-stage {
+  width: 100%;
+  height: 100%;
+  border-radius: 14px;
+  border: 1.5px solid var(--border);
+  background: color-mix(in srgb, var(--surface-2) 65%, transparent);
+  padding: 10px 14px;
+}
+.rf-stage-planned { border-style: dashed; opacity: 0.72; }
+.rf-stage-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 11px;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--muted);
+}
+.rf-stage-tag {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+/* Step nodes */
+.rf-step {
+  width: 176px;
+  background: var(--surface);
+  border: 1.5px solid var(--border-strong);
+  border-radius: 11px;
+  padding: 9px 11px;
+  cursor: pointer;
+  box-shadow: var(--shadow);
+  transition: border-color 0.12s ease, transform 0.12s ease;
+}
+.rf-step:hover { border-color: var(--primary); transform: translateY(-1px); }
+.rf-selected { box-shadow: 0 0 0 2px var(--primary), var(--shadow); border-color: var(--primary); }
+.rf-completed { border-color: var(--success); }
+.rf-running { border-color: var(--primary); background: var(--primary-soft); animation: pulse-ring 1.8s infinite; }
+.rf-waiting { border-color: var(--warn-strong); background: var(--warn-bg); animation: pulse-warn 1.8s infinite; }
+.rf-failed { border-color: var(--danger); background: var(--danger-bg); }
+.rf-planned { border-style: dashed; opacity: 0.75; }
+.rf-dim { opacity: 0.55; border-style: dashed; }
+.rf-step-top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 4px; }
+.rf-kind { font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; padding: 1px 5px; border-radius: 4px; }
+.rf-kind-agent { background: var(--info-bg); color: var(--info); }
+.rf-kind-deterministic { background: var(--success-bg); color: var(--success); }
+.rf-kind-human { background: var(--warn-bg); color: var(--warn); }
+.rf-icon { width: 16px; height: 16px; border-radius: 50%; display: inline-flex; align-items: center; justify-content: center; font-size: 10px; font-weight: 800; }
+.rf-icon-completed { background: var(--success-bg); color: var(--success); }
+.rf-icon-running { background: var(--info-bg); color: var(--info); }
+.rf-icon-waiting { background: var(--warn-bg); color: var(--warn); }
+.rf-icon-failed { background: var(--danger-bg); color: var(--danger); }
+.rf-icon-empty { width: 16px; height: 16px; }
+.rf-pass-badge {
+  font-size: 9.5px;
+  font-weight: 800;
+  font-family: var(--font-mono);
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--warn-bg);
+  color: var(--warn);
+  border: 1px solid var(--warn-border);
+}
+.rf-step-title { font-weight: 700; font-size: 12.6px; color: var(--fg); line-height: 1.22; }
+.rf-step-model {
+  font-size: 10px;
+  font-family: var(--font-mono);
+  color: var(--info);
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rf-step-sub {
+  font-size: 10.5px;
+  color: var(--muted);
+  font-family: var(--font-mono);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.rf-handle { width: 7px; height: 7px; background: var(--border-strong); border: 1px solid var(--surface); }
+
+@media (max-width: 960px) {
+  .rf-shell { height: 420px; min-height: 360px; }
+}

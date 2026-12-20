@@ -1,3 +1,4 @@
+import "@xyflow/react/dist/style.css";
 import React, { useEffect, useMemo } from "react";
 import {
   ReactFlow,

@@ -1,0 +1,418 @@
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import { ArrowLeft, Ban, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CircleX, Clock, LoaderCircle } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import {
+  Trace,
+  TraceCollapsible,
+  TraceCollapsibleContent,
+  TraceCollapsibleTrigger,
+  TraceDescription,
+  TraceIcon,
+  TraceLine,
+  TraceTitle,
+} from "@/components/ui/trace";
+import { cn } from "@/lib/utils";
+import {
+  BEAD_TYPE_LABEL,
+  IMPACTO_LABEL,
+  TIPO_LABEL,
+  cleanTitle,
+  extractBeadMeta,
+  extractFicha,
+  extractPolitica,
+  extractTaskId,
+  fmtNum,
+  liveElapsedMs,
+  stopReason,
+  uncachedIn,
+} from "@/lib/format.js";
+import { fmtDuration, runState, shortReason, stepLabel, timeOfDay } from "@/lib/runList.js";
+import {
+  STAGE_STATUS_WORD,
+  STEP_STATUS_WORD,
+  artifactLabel,
+  buildRunTrace,
+  isRunActive,
+  runLevelArtifacts,
+  stageElapsedMs,
+} from "@/lib/runDetail.js";
+import { StateIcon } from "./RunList.jsx";
+import StepBody, { ArtifactSheet } from "./StepBody.jsx";
+
+// The graph (and React Flow) only loads when its tab is opened.
+const WorkflowGraph = lazy(() => import("./WorkflowGraph.jsx"));
+
+const RUN_STATE_WORD = {
+  needs_you: "Te espera",
+  running: "En curso",
+  paused: "Pausado",
+  done: "Completado",
+  queued: "Encolado",
+  failed: "Parado",
+  cancelled: "Cancelado",
+};
+
+function StatusGlyph({ status }) {
+  if (status === "completed" || status === "done") return <CircleCheck className="text-emerald-600 dark:text-emerald-400" />;
+  if (status === "running") return <LoaderCircle className="text-sky-600 motion-safe:animate-spin dark:text-sky-400" />;
+  if (status === "waiting") return <Clock className="text-amber-600 dark:text-amber-400" />;
+  if (status === "failed") return <CircleX />;
+  if (status === "cancelled") return <Ban />;
+  if (status === "skipped") return <CircleMinus />;
+  return <CircleDashed />;
+}
+
+function traceStatus(status) {
+  if (status === "failed") return "error";
+  if (status === "running") return "running";
+  if (status === "pending" || status === "skipped" || status === "cancelled") return "pending";
+  return undefined;
+}
+
+function summaryState(run) {
+  return runState({ needsYou: Boolean(run.openWaits?.length), status: run.status, reason: run.detail });
+}
+
+// Objective first; why, origin and tracker facts only on demand.
+function Ficha({ run }) {
+  const ficha = extractFicha(run);
+  const meta = extractBeadMeta(run);
+  const [open, setOpen] = useState(false);
+  const hasMore = Boolean(ficha?.porQue || ficha?.origen || meta);
+  if (!ficha && !meta) return null;
+  return (
+    <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-1.5">
+      {ficha ? (
+        <p className="text-sm leading-relaxed text-foreground/90">{ficha.objetivo}</p>
+      ) : (
+        <p className="text-sm text-muted-foreground">El Tech Lead escribe el objetivo al terminar su revisión.</p>
+      )}
+      {hasMore && (
+        <CollapsibleTrigger className="flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+          <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden="true" />
+          {open ? "Menos contexto" : "Por qué y de dónde viene"}
+        </CollapsibleTrigger>
+      )}
+      <CollapsibleContent>
+        <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5 border-l pl-3 text-xs">
+          {ficha && (
+            <>
+              <dt className="text-muted-foreground">Por qué</dt>
+              <dd>{ficha.porQue || <span className="text-muted-foreground">No lo dice la tarea</span>}</dd>
+              <dt className="text-muted-foreground">Origen</dt>
+              <dd>{ficha.origen || <span className="text-muted-foreground">No lo dice la tarea</span>}</dd>
+              <dt className="text-muted-foreground">Impacto</dt>
+              <dd>{IMPACTO_LABEL[ficha.impacto] || ficha.impacto}</dd>
+            </>
+          )}
+          {meta && (
+            <>
+              <dt className="text-muted-foreground">Bead</dt>
+              <dd>
+                {[
+                  BEAD_TYPE_LABEL[meta.issueType] || meta.issueType,
+                  meta.priority != null ? `P${meta.priority}` : null,
+                  ...(meta.labels || []),
+                  meta.hasAcceptanceCriteria ? "con criterios de aceptación" : "sin criterios de aceptación",
+                ]
+                  .filter(Boolean)
+                  .join(" · ")}
+              </dd>
+              {meta.parent && (
+                <>
+                  <dt className="text-muted-foreground">Épica</dt>
+                  <dd>
+                    <span className="font-mono">{meta.parent.id}</span> {meta.parent.title}
+                  </dd>
+                </>
+              )}
+            </>
+          )}
+        </dl>
+      </CollapsibleContent>
+    </Collapsible>
+  );
+}
+
+function StepLine({ step, nowMs }) {
+  const word = STEP_STATUS_WORD[step.status];
+  const elapsed = liveElapsedMs(step.startedAt, step.endedAt, step.durationMs, nowMs);
+  return (
+    <TraceLine
+      status={traceStatus(step.status)}
+      className={cn("text-[13px]", step.status === "waiting" && "text-amber-700 dark:text-amber-400")}
+    >
+      <TraceIcon>
+        <StatusGlyph status={step.status} />
+      </TraceIcon>
+      <TraceTitle>
+        <span className="text-foreground">{step.label}</span>
+        {step.status === "completed" ? (
+          <>
+            <span className="sr-only"> hecho</span>
+            {step.summary ? ` · ${step.summary}` : ""}
+          </>
+        ) : (
+          ` · ${word}${step.summary ? `: ${step.summary}` : ""}`
+        )}
+      </TraceTitle>
+      {elapsed != null && step.status !== "pending" && <TraceDescription>{fmtDuration(elapsed)}</TraceDescription>}
+    </TraceLine>
+  );
+}
+
+function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, onSubmitted, failedReason }) {
+  const stageOf = (stepId) => trace.stages.find((s) => s.steps.some((x) => x.id === stepId))?.id;
+  const [openSteps, setOpenSteps] = useState(() => new Set([initialStep || trace.focusStepId].filter(Boolean)));
+  const [openStages, setOpenStages] = useState(
+    () =>
+      new Set(
+        trace.stages.filter((s) => ["running", "waiting", "failed"].includes(s.status) || s.id === stageOf(initialStep)).map((s) => s.id),
+      ),
+  );
+
+  // A live run moves on: open where it is now, without closing what the reader opened.
+  useEffect(() => {
+    const focus = trace.focusStepId;
+    if (!focus) return;
+    setOpenSteps((prev) => (prev.has(focus) ? prev : new Set([...prev, focus])));
+    const sid = stageOf(focus);
+    if (sid) setOpenStages((prev) => (prev.has(sid) ? prev : new Set([...prev, sid])));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [trace.focusStepId]);
+
+  useEffect(() => {
+    if (!initialStep) return;
+    setOpenSteps((prev) => (prev.has(initialStep) ? prev : new Set([...prev, initialStep])));
+    const sid = stageOf(initialStep);
+    if (sid) setOpenStages((prev) => (prev.has(sid) ? prev : new Set([...prev, sid])));
+    const t = setTimeout(() => document.getElementById(`step-${initialStep}`)?.scrollIntoView({ block: "center" }), 60);
+    return () => clearTimeout(t);
+  }, [initialStep]);
+
+  const toggle = (setter, id, open) =>
+    setter((prev) => {
+      const next = new Set(prev);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  if (!trace.stages.length) return <p className="text-sm text-muted-foreground">Aún no hay pasos que mostrar.</p>;
+
+  return (
+    <Trace className="gap-3">
+      {trace.stages.map((stage) => {
+        const elapsed = stageElapsedMs(stage, nowMs);
+        const done = stage.steps.filter((s) => s.status === "completed").length;
+        return (
+          <TraceCollapsible key={stage.id} open={openStages.has(stage.id)} onOpenChange={(o) => toggle(setOpenStages, stage.id, o)}>
+            <TraceCollapsibleTrigger>
+              <TraceLine status={traceStatus(stage.status === "done" ? "completed" : stage.status)} className="text-sm">
+                <TraceIcon>
+                  <StatusGlyph status={stage.status} />
+                </TraceIcon>
+                <TraceTitle>
+                  <span className="font-medium text-foreground">{stage.label}</span> · {STAGE_STATUS_WORD[stage.status]}
+                  {stage.status !== "done" && stage.status !== "pending" ? ` (${done} de ${stage.steps.length} pasos)` : ""}
+                </TraceTitle>
+                {elapsed != null && <TraceDescription>{fmtDuration(elapsed)}</TraceDescription>}
+              </TraceLine>
+            </TraceCollapsibleTrigger>
+            <TraceCollapsibleContent>
+              <Trace className="gap-2.5">
+                {stage.steps.map((step) => {
+                  const expandable = Boolean(step.live) || step.status === "waiting";
+                  if (!expandable) {
+                    return (
+                      <div key={step.id} id={`step-${step.id}`} className="scroll-mt-20">
+                        <StepLine step={step} nowMs={nowMs} />
+                      </div>
+                    );
+                  }
+                  return (
+                    <TraceCollapsible
+                      key={step.id}
+                      id={`step-${step.id}`}
+                      className="scroll-mt-20"
+                      open={openSteps.has(step.id)}
+                      onOpenChange={(o) => toggle(setOpenSteps, step.id, o)}
+                    >
+                      <TraceCollapsibleTrigger>
+                        <StepLine step={step} nowMs={nowMs} />
+                      </TraceCollapsibleTrigger>
+                      <TraceCollapsibleContent>
+                        <StepBody
+                          step={step}
+                          run={run}
+                          artifacts={artifacts}
+                          onOpenArtifact={onOpenArtifact}
+                          onSubmitted={onSubmitted}
+                          reason={step.status === "failed" && step.id === trace.focusStepId ? failedReason : ""}
+                        />
+                      </TraceCollapsibleContent>
+                    </TraceCollapsible>
+                  );
+                })}
+              </Trace>
+            </TraceCollapsibleContent>
+          </TraceCollapsible>
+        );
+      })}
+    </Trace>
+  );
+}
+
+export default function RunDetail({ run, topology, nowMs, initialStep, onBack, onCancel, onRefresh, onToast, onPickStep }) {
+  const [tab, setTab] = useState("pasos");
+  const [artifacts, setArtifacts] = useState([]);
+  const [artifactPath, setArtifactPath] = useState(null);
+  const trace = useMemo(() => buildRunTrace(run, topology), [run, topology]);
+  const state = summaryState(run);
+  const active = isRunActive(run);
+  const taskId = extractTaskId(run);
+  const pol = extractPolitica(run);
+  const ficha = extractFicha(run);
+  const reason = ["failed", "paused"].includes(state) ? shortReason(stopReason(run)) : "";
+  const failedStep = trace.stages.flatMap((s) => s.steps).find((s) => s.status === "failed");
+  const elapsed = liveElapsedMs(run.startedAt, run.endedAt, run.durationMs, nowMs);
+
+  useEffect(() => {
+    setTab("pasos");
+  }, [run.runId]);
+
+  useEffect(() => {
+    fetch(`/api/artifacts?runId=${encodeURIComponent(run.runId)}`)
+      .then((r) => (r.ok ? r.json() : { artifacts: [] }))
+      .then((d) => setArtifacts(Array.isArray(d.artifacts) ? d.artifacts : []))
+      .catch(() => setArtifacts([]));
+  }, [run.runId, run.updatedAt]);
+
+  const chips = [];
+  if (ficha?.tipo) chips.push(TIPO_LABEL[ficha.tipo] || ficha.tipo);
+  const warnChip = ficha?.impacto === "cliente" ? "Cliente" : pol?.riskLevel >= 2 ? `Riesgo ${pol.riskLevel}` : null;
+
+  return (
+    <div className="flex flex-col gap-5">
+      <div>
+        <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={onBack}>
+          <ArrowLeft data-icon="inline-start" />
+          Tareas
+        </Button>
+      </div>
+
+      <header className="flex flex-col gap-3">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="flex min-w-0 flex-1 items-start gap-2.5">
+            <StateIcon state={state} className="mt-1 size-5" />
+            <div className="min-w-0">
+              <h1 className="text-lg leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
+              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+                <span
+                  className={cn(
+                    "font-medium",
+                    state === "failed"
+                      ? "text-destructive"
+                      : state === "needs_you"
+                        ? "text-amber-700 dark:text-amber-400"
+                        : "text-foreground",
+                  )}
+                >
+                  {RUN_STATE_WORD[state]}
+                </span>
+                {taskId && <span className="font-mono">{taskId}</span>}
+                {chips.map((c) => (
+                  <Badge key={c} variant="outline">
+                    {c}
+                  </Badge>
+                ))}
+                {warnChip && (
+                  <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
+                    {warnChip}
+                  </Badge>
+                )}
+                <span>
+                  {timeOfDay(run.startedAt)}
+                  {elapsed != null ? ` · ${fmtDuration(elapsed)}` : ""}
+                </span>
+              </div>
+            </div>
+          </div>
+          {active && (
+            <Button variant="outline" size="sm" className="text-destructive" onClick={() => onCancel(run.runId)}>
+              Parar
+            </Button>
+          )}
+        </div>
+        <Ficha run={run} />
+        {reason && (
+          <p className="border-l-2 border-destructive pl-3 text-sm text-destructive">
+            {failedStep ? `Se paró en ${stepLabel(failedStep.id)}: ` : "Motivo: "}
+            {reason.replace(new RegExp(`^${failedStep?.id}\\s*(falló)?:?\\s*`), "")}
+          </p>
+        )}
+      </header>
+
+      <Tabs value={tab} onValueChange={setTab}>
+        <TabsList variant="line">
+          <TabsTrigger value="pasos">Pasos</TabsTrigger>
+          <TabsTrigger value="grafo">Grafo</TabsTrigger>
+        </TabsList>
+        <TabsContent value="pasos" className="pt-4">
+          <RunTrace
+            key={run.runId}
+            run={run}
+            trace={trace}
+            nowMs={nowMs}
+            initialStep={initialStep}
+            artifacts={artifacts}
+            onOpenArtifact={setArtifactPath}
+            failedReason=""
+            onSubmitted={(accion) => {
+              onToast(accion === "cerrar" ? "Cerrado como ya resuelto" : accion === "parar" ? "Run detenido" : "Respuestas enviadas");
+              onRefresh();
+            }}
+          />
+          {(runLevelArtifacts(artifacts).length > 0 || run.totals?.inputTokens > 0) && (
+            <div className="mt-6 flex flex-wrap items-center gap-2 border-t pt-3 text-xs text-muted-foreground">
+              {run.totals?.inputTokens > 0 && (
+                <span className="mr-2">
+                  {fmtNum(uncachedIn(run.totals))} tokens nuevos de entrada · {fmtNum(run.totals.outputTokens)} de salida
+                </span>
+              )}
+              {runLevelArtifacts(artifacts).map((p) => (
+                <Button key={p} size="xs" variant="ghost" onClick={() => setArtifactPath(p)}>
+                  {artifactLabel(p)}
+                </Button>
+              ))}
+            </div>
+          )}
+        </TabsContent>
+        <TabsContent value="grafo" className="pt-4">
+          <div className="graph-legacy">
+            {tab === "grafo" && (
+              <Suspense fallback={<p className="text-sm text-muted-foreground">Cargando el grafo…</p>}>
+                <WorkflowGraph
+                  topology={topology}
+                  run={run}
+                  selectedStepId={null}
+                  nowMs={nowMs}
+                  onSelectStep={(stepId) => {
+                    setTab("pasos");
+                    onPickStep(stepId);
+                  }}
+                />
+              </Suspense>
+            )}
+          </div>
+          <p className="mt-2 text-xs text-muted-foreground">Pulsa un paso para ver su detalle.</p>
+        </TabsContent>
+      </Tabs>
+
+      <ArtifactSheet runId={run.runId} path={artifactPath} onClose={() => setArtifactPath(null)} />
+    </div>
+  );
+}

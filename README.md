@@ -40,7 +40,7 @@ t3-factory/
 │           ├── implementation/
 │           └── validation/
 ├── apps/
-│   └── factory-ui/                 # Local SQLite-backed live dashboard (React Flow + Vite)
+│   └── factory-ui/                 # Local SQLite-backed dashboard: task list, run trace, human review
 ├── tests/                          # Unit tests (bun test)
 └── scripts/
     └── install.sh                  # Safe symlink installer (--backup) + dep check
@@ -102,9 +102,14 @@ bun install && bun run build
 python3 server.py                 # listens on http://127.0.0.1:4319
 ```
 
+Three levels: the task list (what waits for you, what runs, what finished), one run as stages and steps that open on demand (diffs and check logs in a side panel), and the human review inside its step. The workflow graph is a secondary tab.
+
+**Side questions.** In the review, *Preguntar sobre esto* starts a separate T3 thread in the run's project (`t3 thread start`) with the task, plan, blocker and advisor note as context, and shows the reply under the blocker. The run and the Tech Lead's thread are untouched. The thread uses the project's default model and T3's normal permissions; the prompt tells it to only read and answer. Questions are kept in `$T3_HOME/factory/questions/<rootRunId>.json`.
+
 ## Trust Model
 
 - `.t3/factory.policy.json` and global policy files execute commands (`checks` and `structuredChecks`). Treat policy files as **trusted code**; review changes to policy files carefully (note that while shell binaries like `sh`/`bash` are blocked in `structuredChecks`, trusted binaries like `node`/`python` can still execute code).
+- The UI server only accepts local requests (Host and Origin checks) and JSON bodies on POST, so a web page cannot start runs or side-question threads through it.
 - Artifact files under `$T3_HOME/factory-runs/<rootRunId>/` are created with mode `0o700`/`0o600` and recursively redacted. **Do not apply or commit `changes.patch`** directly — it is a redacted review artifact.
 
 ## Development & Tests

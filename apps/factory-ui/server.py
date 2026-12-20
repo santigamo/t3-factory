@@ -16,6 +16,8 @@ import shutil
 import sqlite3
 import subprocess
 import sys
+import threading
+import uuid
 from datetime import datetime, timezone
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -861,6 +863,194 @@ def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 10
     }
 
 
+QUESTIONS_DIR = T3_HOME / "factory" / "questions"
+_QUESTIONS_LOCK = threading.Lock()
+QUESTION_MAX_CHARS = 2000
+
+
+def _questions_file(root_run_id: str) -> Path:
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
+        raise ValueError("runId inválido")
+    return QUESTIONS_DIR / f"{root_run_id}.json"
+
+
+def load_questions(root_run_id: str) -> list[dict[str, Any]]:
+    path = _questions_file(root_run_id)
+    try:
+        data = json.loads(path.read_text("utf-8"))
+    except (OSError, ValueError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _save_questions(root_run_id: str, items: list[dict[str, Any]]) -> None:
+    path = _questions_file(root_run_id)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, ensure_ascii=False, indent=1), "utf-8")
+    tmp.replace(path)
+
+
+def _last_result(run: dict[str, Any], names: tuple[str, ...]) -> Any:
+    steps = run.get("childSteps") or run.get("steps") or []
+    for step in reversed(steps):
+        if step.get("name") in names and step.get("result") not in (None, ""):
+            res = step["result"]
+            return parse_json(res) if isinstance(res, str) else res
+    return None
+
+
+def build_question_prompt(run: dict[str, Any], blocker_id: str | None, question: str) -> str:
+    """Context for a side question: enough to answer without touching the run or its threads."""
+    inp = run.get("input") or {}
+    val = _last_result(run, ("tech-lead-fix", "tech-lead")) or {}
+    advice = _last_result(run, ("advise-blockers",)) or []
+    conflicts = _last_result(run, ("detectar-conflictos",)) or {}
+    ficha = val.get("ficha") if isinstance(val, dict) else None
+    parts = [
+        "Pregunta lateral sobre una tarea que la factory tiene en revisión humana.",
+        "Solo investiga y responde. No edites archivos, no hagas commits ni lances comandos que cambien nada:"
+        " la decisión la toma el revisor en la Factory UI.",
+        "",
+        "## Tarea",
+        str(inp.get("task") or "")[:6000],
+    ]
+    if isinstance(ficha, dict):
+        parts += ["", "## Ficha", f"Objetivo: {ficha.get('objetivo') or ''}", f"Por qué: {ficha.get('porQue') or 'no indicado'}"]
+    if isinstance(val, dict) and val.get("allowedPaths"):
+        parts += ["", "## Rutas del plan", ", ".join(map(str, val.get("allowedPaths") or []))]
+    blocker = None
+    if blocker_id and isinstance(val, dict):
+        blocker = next((b for b in val.get("bloqueantes") or [] if isinstance(b, dict) and b.get("id") == blocker_id), None)
+    if blocker:
+        parts += ["", f"## Bloqueante {blocker_id} (del Tech Lead)", f"Pregunta: {blocker.get('pregunta') or ''}"]
+        if blocker.get("contexto"):
+            parts.append(f"Contexto: {blocker['contexto']}")
+        if blocker.get("consecuenciaSiFalla"):
+            parts.append(f"Riesgo si se elige mal: {blocker['consecuenciaSiFalla']}")
+        for i, op in enumerate(blocker.get("opciones") or [], 1):
+            parts.append(f"Opción {i}: {op}")
+        if blocker.get("recomendada"):
+            parts.append(f"Recomendada por el Tech Lead: {blocker['recomendada']}")
+        adv = next((a for a in advice if isinstance(a, dict) and a.get("blockerId") == blocker_id), None) if isinstance(advice, list) else None
+        if adv:
+            parts += ["", "## Segunda opinión (asesor)", f"Veredicto: {adv.get('veredicto')} · confianza {adv.get('confianza')}",
+                      f"Recomienda: {adv.get('opcionRecomendada') or ''}", str(adv.get("explicacion") or "")]
+    elif blocker_id and blocker_id.startswith("pr-conflict") and isinstance(conflicts, dict):
+        parts += ["", "## Conflicto con PRs abiertos", json.dumps(conflicts, ensure_ascii=False)[:3000]]
+    parts += [
+        "",
+        "## Pregunta del revisor",
+        question,
+        "",
+        "Responde en español, en pocas líneas. Cita archivo:línea cuando afirmes algo del código."
+        + (" Termina diciendo qué opción elegirías y por qué." if blocker else ""),
+    ]
+    return "\n".join(parts)
+
+
+def _find_thread_id(payload: Any) -> str | None:
+    if isinstance(payload, dict):
+        for key in ("threadId", "id"):
+            if isinstance(payload.get(key), str) and payload[key]:
+                return payload[key]
+        for val in payload.values():
+            found = _find_thread_id(val)
+            if found:
+                return found
+    return None
+
+
+def ask_question(root_run_id: str, blocker_id: str | None, question: str) -> dict[str, Any]:
+    question = question.strip()
+    if not question:
+        raise ValueError("Escribe la pregunta")
+    if len(question) > QUESTION_MAX_CHARS:
+        raise ValueError(f"Pregunta demasiado larga (máx. {QUESTION_MAX_CHARS} caracteres)")
+    if blocker_id and not SAFE_ID_RE.match(blocker_id):
+        raise ValueError("blockerId inválido")
+    _questions_file(root_run_id)
+    data = load_runs(None, root_id=root_run_id)
+    run = next((r for r in data.get("runs", []) if r.get("runId") == root_run_id), None)
+    if not run:
+        raise FileNotFoundError("Run no encontrado")
+    project = str((run.get("input") or {}).get("project") or "")
+    if not project or project not in known_project_paths():
+        raise ValueError("El proyecto del run no está registrado en T3")
+    task_id = _task_id(run) or root_run_id[:8]
+    title = f"Pregunta · {task_id}" + (f" · {blocker_id}" if blocker_id else "")
+    prompt = build_question_prompt(run, blocker_id, question)
+    proc = subprocess.run(
+        [str(T3_BIN), "thread", "start", project, "-", "--title", title, "--json"],
+        input=prompt, capture_output=True, text=True, timeout=60,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError((proc.stderr or proc.stdout or "t3 thread start falló").strip()[:500])
+    thread_id = _find_thread_id(parse_json(proc.stdout.strip())) or proc.stdout.strip().splitlines()[-1].strip()
+    if not thread_id:
+        raise RuntimeError("t3 thread start no devolvió el id del hilo")
+    item = {
+        "id": uuid.uuid4().hex[:12],
+        "blockerId": blocker_id,
+        "question": question,
+        "threadId": thread_id,
+        "askedAt": datetime.now(timezone.utc).isoformat(),
+        "status": "thinking",
+        "answer": None,
+        "link": None,
+    }
+    with _QUESTIONS_LOCK:
+        items = load_questions(root_run_id)
+        items.append(item)
+        _save_questions(root_run_id, items)
+    return item
+
+
+def _thread_answer(thread_id: str) -> dict[str, Any]:
+    """thinking | answered | needs_input | failed, with the agent's reply once it has one."""
+    code, out, err = run_t3_cli(["thread", "show", thread_id, "--json", "--messages", "8"], timeout=15)
+    if code != 0:
+        return {"status": "thinking", "error": (err or out)[:300]}
+    data = parse_json(out) or {}
+    thread = data.get("thread") or {}
+    messages = data.get("messages") or []
+    reply: list[str] = []
+    for msg in reversed(messages):
+        if msg.get("role") == "assistant":
+            reply.append(str(msg.get("text") or ""))
+        elif reply or msg.get("role") == "user":
+            break
+    answer = redact_secrets("\n\n".join(reversed([r for r in reply if r.strip()]))) or None
+    if thread.get("pendingRequestCount"):
+        status = "needs_input"
+    elif thread.get("activeRunId"):
+        status = "thinking"
+    elif answer:
+        status = "answered"
+    else:
+        status = "failed" if str(thread.get("status") or "") in {"failed", "stopped", "error", "interrupted"} else "thinking"
+    return {"status": status, "answer": answer, "link": thread.get("link")}
+
+
+def refresh_questions(root_run_id: str) -> list[dict[str, Any]]:
+    """Questions of a run; asks T3 only about the ones still waiting for a reply."""
+    items = load_questions(root_run_id)
+    pending = [q for q in items if q.get("status") in {"thinking", "needs_input"}]
+    if not pending:
+        return items
+    updates = {q["id"]: _thread_answer(q["threadId"]) for q in pending}
+    with _QUESTIONS_LOCK:
+        items = load_questions(root_run_id)
+        for q in items:
+            upd = updates.get(q.get("id"))
+            if upd:
+                q["status"] = upd["status"]
+                q["answer"] = upd.get("answer") or q.get("answer")
+                q["link"] = upd.get("link") or q.get("link")
+        _save_questions(root_run_id, items)
+    return items
+
+
 def known_project_paths() -> set[str]:
     if not DB_PATH.exists():
         return set()
@@ -1107,6 +1297,7 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             run = next((r for r in data.get("runs", []) if r.get("runId") == run_id), None)
             if not run:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Run no encontrado"})
+            run = {**run, "displayTitle": summarize_run(run).get("title")}
             return self.send_json(HTTPStatus.OK, {"run": redact_value(run), "environmentId": ENVIRONMENT_ID})
 
         if parsed.path == "/api/artifact":
@@ -1120,6 +1311,14 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             except OSError:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Artefacto no legible"})
             return self.send_json(HTTPStatus.OK, art)
+
+        if parsed.path == "/api/questions":
+            qs = parse_qs(parsed.query)
+            try:
+                items = refresh_questions((qs.get("runId") or [""])[0].strip())
+            except ValueError as exc:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            return self.send_json(HTTPStatus.OK, {"questions": items})
 
         if parsed.path == "/api/beads":
             qs = parse_qs(parsed.query)
@@ -1165,6 +1364,8 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.FORBIDDEN, {"error": "Solo acceso local"})
 
         parsed = urlparse(self.path)
+        if not (self.headers.get("Content-Type") or "").lower().startswith("application/json"):
+            return self.send_json(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, {"error": "Se esperaba application/json"})
         try:
             body = self.read_json_body()
         except Exception as exc:
@@ -1260,6 +1461,21 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 },
             )
             return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+
+        if parsed.path == "/api/ask":
+            try:
+                item = ask_question(
+                    str(body.get("runId") or "").strip(),
+                    str(body.get("blockerId") or "").strip() or None,
+                    str(body.get("question") or ""),
+                )
+            except ValueError as exc:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except FileNotFoundError as exc:
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
+            except (RuntimeError, subprocess.TimeoutExpired) as exc:
+                return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc) or "t3 no respondió"})
+            return self.send_json(HTTPStatus.OK, {"question": item})
 
         if parsed.path == "/api/start":
             wf = str(body.get("workflow") or "factory").strip()

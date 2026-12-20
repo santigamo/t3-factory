@@ -1,0 +1,380 @@
+import React, { useCallback, useEffect, useState } from "react";
+import { ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
+import { Badge } from "@/components/ui/badge";
+import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { cn } from "@/lib/utils";
+import { normalizeBloqueantes } from "@/lib/format.js";
+import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
+
+const CALIDAD = [
+  { key: "necesario", label: "Necesario" },
+  { key: "resoluble_agente", label: "Lo podía resolver la IA" },
+  { key: "incorrecto", label: "Incorrecto" },
+];
+
+// Side questions for one run: asked in their own T3 thread, answered here.
+export function useQuestions(runId) {
+  const [questions, setQuestions] = useState([]);
+  const load = useCallback(() => {
+    if (!runId) return;
+    fetch(`/api/questions?runId=${encodeURIComponent(runId)}`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d && setQuestions(Array.isArray(d.questions) ? d.questions : []))
+      .catch(() => {});
+  }, [runId]);
+  useEffect(() => {
+    setQuestions([]);
+    load();
+  }, [load]);
+  const pending = questions.some((q) => q.status === "thinking" || q.status === "needs_input");
+  useEffect(() => {
+    if (!pending) return;
+    const id = setInterval(() => {
+      if (!document.hidden) load();
+    }, 4000);
+    return () => clearInterval(id);
+  }, [pending, load]);
+  return { questions, reload: load };
+}
+
+function Answer({ q }) {
+  return (
+    <div className="border-l-2 border-border pl-3">
+      <p className="text-xs font-medium text-foreground">{q.question}</p>
+      {q.status === "thinking" && (
+        <p className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+          <LoaderCircle className="size-3.5 motion-safe:animate-spin" aria-hidden="true" />
+          Investigando el repo para responder…
+        </p>
+      )}
+      {q.status === "needs_input" && (
+        <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">El agente te ha hecho una pregunta. Contéstale en su hilo de T3.</p>
+      )}
+      {q.status === "failed" && <p className="mt-1 text-xs text-destructive">No hubo respuesta. Prueba a preguntar de nuevo.</p>}
+      {q.answer && (
+        <div className="mt-1 text-xs leading-relaxed text-foreground/90">
+          <MiniMarkdown text={q.answer} />
+        </div>
+      )}
+      {q.link && (
+        <a
+          href={q.link}
+          target="_blank"
+          rel="noreferrer"
+          className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+        >
+          Seguir en T3 <ExternalLink className="size-3" aria-hidden="true" />
+        </a>
+      )}
+    </div>
+  );
+}
+
+export function AskBox({ runId, blockerId, questions, onAsked }) {
+  const [open, setOpen] = useState(false);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const mine = questions.filter((q) => (q.blockerId || null) === (blockerId || null));
+
+  const ask = async () => {
+    if (!text.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const r = await fetch("/api/ask", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ runId, blockerId, question: text }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.error || "No se pudo preguntar");
+      setText("");
+      setOpen(false);
+      onAsked();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      {mine.map((q) => (
+        <Answer key={q.id} q={q} />
+      ))}
+      {open ? (
+        <div className="flex flex-col gap-2">
+          <Textarea
+            autoFocus
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) ask();
+            }}
+            placeholder="¿Qué necesitas saber para decidir? Se responde en un hilo aparte que no toca el run."
+            className="min-h-16 text-xs"
+          />
+          {error && <p className="text-xs text-destructive">{error}</p>}
+          <div className="flex justify-end gap-2">
+            <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
+              Cancelar
+            </Button>
+            <Button size="sm" variant="outline" disabled={busy || !text.trim()} onClick={ask}>
+              {busy ? "Enviando…" : "Preguntar"}
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <Button size="xs" variant="ghost" className="self-start text-muted-foreground" onClick={() => setOpen(true)}>
+          <MessageCircleQuestion data-icon="inline-start" />
+          {mine.length ? "Preguntar otra cosa" : "Preguntar sobre esto"}
+        </Button>
+      )}
+    </div>
+  );
+}
+
+// The human review, inside its step. Sends the same payloads the old inspector did.
+export default function ReviewForm({ run, val, politica, conflictos, asesorias, onSubmitted }) {
+  const bloqueantes = normalizeBloqueantes(val, conflictos);
+  const adviceById = Object.fromEntries((asesorias || []).map((a) => [a.blockerId, a]));
+  const waitObj = (run.openWaits || []).find((w) => w.name === "revision-humana") || (run.openWaits || [])[0];
+  const isYaResuelto = val?.veredicto === "yaResuelto";
+  const hasAllowedPaths = Array.isArray(politica?.allowedPaths) && politica.allowedPaths.length > 0;
+  const [decisions, setDecisions] = useState({});
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState("");
+  const { questions, reload } = useQuestions(run.runId);
+
+  useEffect(() => {
+    const init = {};
+    for (const b of bloqueantes) init[b.id] = { choice: "", note: "", calidad: "" };
+    setDecisions(init);
+    setError("");
+    // Reset only when the run changes (blocker ids like B1 repeat across runs).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run.runId]);
+
+  const answered = bloqueantes.filter((b) => decisions[b.id]?.choice).length;
+  const allReady = bloqueantes.length === 0 || answered === bloqueantes.length;
+  const hasAdvice = bloqueantes.some((b) => adviceById[b.id]?.opcionRecomendada);
+
+  const setDec = (id, patch) => setDecisions((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
+
+  const markRecs = () => {
+    const next = { ...decisions };
+    for (const b of bloqueantes) {
+      const adv = adviceById[b.id];
+      const pick = adv?.opcionRecomendada || b.recomendada;
+      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, note: next[b.id]?.note || adv?.respuestaSugerida || "" };
+    }
+    setDecisions(next);
+  };
+
+  const send = async (accion) => {
+    if (!waitObj) return;
+    setSubmitting(true);
+    setError("");
+    try {
+      const targetRunId = waitObj.waitRunId || run.runId;
+      if (waitObj.name === "revision-humana") {
+        const res = await fetch("/api/signal-raw", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            runId: targetRunId,
+            rootRunId: run.runId,
+            wait: "revision-humana",
+            value: {
+              accion,
+              decisiones: bloqueantes.map((b) => {
+                const dec = decisions[b.id] || {};
+                const matchedOpt = Array.isArray(b.optionIds)
+                  ? b.optionIds.find((o) => o.label === dec.choice || o.id === dec.optionId)
+                  : null;
+                return {
+                  id: b.id,
+                  ...(matchedOpt ? { optionId: matchedOpt.id } : {}),
+                  pregunta: b.pregunta,
+                  respuesta: matchedOpt ? matchedOpt.label : dec.choice || "",
+                  nota: dec.note || "",
+                  ...(dec.calidad ? { calidad: dec.calidad } : {}),
+                };
+              }),
+            },
+            feedback: bloqueantes.map((b) => {
+              const dec = decisions[b.id] || {};
+              const adv = adviceById[b.id];
+              return {
+                id: b.id,
+                tlRecomendada: b.recomendada || null,
+                neonRecomendada: adv?.opcionRecomendada || null,
+                neonVeredicto: adv?.veredicto || null,
+                respuestaFinal: dec.choice || "",
+                calidad: dec.calidad || null,
+              };
+            }),
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || "Error enviando la revisión");
+      } else {
+        const res = await fetch("/api/signal", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            runId: targetRunId,
+            wait: waitObj.name,
+            choice: accion === "parar" ? "parar" : waitObj.choices?.[0] || "seguir-asi",
+          }),
+        });
+        const d = await res.json();
+        if (!res.ok) throw new Error(d.error || "Error enviando la señal");
+      }
+      onSubmitted(accion);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  if (!waitObj) return null;
+
+  return (
+    <div className="flex flex-col gap-4 text-foreground">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-sm font-medium">
+          {bloqueantes.length === 0
+            ? "Sin bloqueantes: decide si seguir."
+            : `${answered} de ${bloqueantes.length} ${bloqueantes.length === 1 ? "decisión lista" : "decisiones listas"}`}
+        </p>
+        {(hasAdvice || bloqueantes.some((b) => b.recomendada)) && (
+          <Button size="sm" variant="outline" onClick={markRecs}>
+            {hasAdvice ? "Usar las recomendadas por el asesor" : "Marcar las recomendadas"}
+          </Button>
+        )}
+      </div>
+
+      {bloqueantes.map((b, i) => {
+        const cur = decisions[b.id] || { choice: "", note: "", calidad: "" };
+        const adv = adviceById[b.id] || null;
+        return (
+          <section key={b.id} className={cn("flex flex-col gap-3 border p-3", cur.choice ? "border-emerald-500/40" : "border-border")}>
+            <div className="flex items-start justify-between gap-3">
+              <h4 className="text-sm leading-snug font-medium">
+                {i + 1}. {b.pregunta}
+              </h4>
+              <Badge variant="outline" className="font-mono">{b.id}</Badge>
+            </div>
+            {b.consecuencia && (
+              <p className="text-xs text-muted-foreground">
+                <span className="font-medium text-foreground">Si se elige mal: </span>
+                {b.consecuencia}
+              </p>
+            )}
+            {adv && (
+              <div className="flex flex-col gap-1 bg-muted/60 p-2.5 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-medium">Asesor · confianza {adv.confianza}</span>
+                  <Badge variant="outline" className={cn(adv.veredicto === "sobrebloqueo" ? "border-emerald-500/50 text-emerald-700 dark:text-emerald-400" : "border-amber-500/50 text-amber-700 dark:text-amber-400")}>
+                    {adv.veredicto === "sobrebloqueo" ? "Posible sobrebloqueo" : "Bloqueante real"}
+                  </Badge>
+                </div>
+                <p className="leading-relaxed text-foreground/90">{adv.explicacion}</p>
+                {adv.evidencias?.length > 0 && (
+                  <details>
+                    <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Evidencias ({adv.evidencias.length})</summary>
+                    <ul className="mt-1 flex flex-col gap-0.5 font-mono text-[11px] text-muted-foreground">
+                      {adv.evidencias.map((ev, j) => (
+                        <li key={j}>{ev}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+            {!adv && b.contexto && <p className="text-xs leading-relaxed text-muted-foreground">{b.contexto}</p>}
+            <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={`Opciones para ${b.id}`}>
+              {b.opciones.map((op) => {
+                const isAdv = adv?.opcionRecomendada === op;
+                const isTl = b.recomendada === op;
+                const selected = cur.choice === op;
+                return (
+                  <button
+                    key={op}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => setDec(b.id, { choice: op, note: cur.note || (isAdv ? adv?.respuestaSugerida || "" : "") })}
+                    className={cn(
+                      "flex items-start justify-between gap-3 border px-3 py-2 text-left text-xs leading-relaxed transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
+                      selected ? "border-foreground bg-muted" : "border-border hover:bg-muted/50",
+                    )}
+                  >
+                    <span>{op}</span>
+                    {(isAdv || isTl) && (
+                      <span className="shrink-0 text-[11px] text-muted-foreground">
+                        {isAdv && isTl ? "recomendada" : isAdv ? "asesor" : "Tech Lead"}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <Input
+              value={cur.note}
+              onChange={(e) => setDec(b.id, { note: e.target.value })}
+              placeholder="Nota opcional para esta decisión…"
+              className="text-xs"
+            />
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="text-muted-foreground">¿Era un bloqueo útil?</span>
+              {CALIDAD.map((opt) => (
+                <Button
+                  key={opt.key}
+                  size="xs"
+                  variant={cur.calidad === opt.key ? "secondary" : "ghost"}
+                  aria-pressed={cur.calidad === opt.key}
+                  onClick={() => setDec(b.id, { calidad: cur.calidad === opt.key ? "" : opt.key })}
+                >
+                  {opt.label}
+                </Button>
+              ))}
+            </div>
+            <AskBox runId={run.runId} blockerId={b.id} questions={questions} onAsked={reload} />
+          </section>
+        );
+      })}
+
+      {!hasAllowedPaths && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          El plan no fija rutas permitidas, así que no se puede implementar: ciérralo como resuelto o páralo.
+        </p>
+      )}
+      {error && <p className="text-xs text-destructive">{error}</p>}
+
+      <div className="flex flex-wrap justify-end gap-2">
+        <Button variant="destructive" disabled={submitting} onClick={() => send("parar")}>
+          Parar
+        </Button>
+        {isYaResuelto && (
+          <Button disabled={submitting} onClick={() => send("cerrar")}>
+            Cerrar como resuelto
+          </Button>
+        )}
+        <Button
+          variant={isYaResuelto ? "outline" : "default"}
+          disabled={!allReady || !hasAllowedPaths || submitting}
+          onClick={() => send("implementar")}
+        >
+          {submitting ? "Enviando…" : "Implementar"}
+        </Button>
+      </div>
+    </div>
+  );
+}

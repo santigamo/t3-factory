@@ -1,0 +1,371 @@
+import React, { useEffect, useState } from "react";
+import { FileText } from "lucide-react";
+import { Button } from "@/components/ui/button";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { cn } from "@/lib/utils";
+import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum } from "@/lib/format.js";
+import { artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
+import ReviewForm from "./ReviewForm.jsx";
+
+function Label({ children }) {
+  return <div className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{children}</div>;
+}
+
+function Paths({ paths, tone }) {
+  if (!paths?.length) return null;
+  return (
+    <ul className="flex flex-col gap-0.5 font-mono text-[11px]">
+      {paths.map((p) => (
+        <li key={p} className={cn("break-all", tone === "bad" ? "text-destructive" : "text-foreground/80")}>
+          {p}
+        </li>
+      ))}
+    </ul>
+  );
+}
+
+function Lines({ items, tone }) {
+  if (!items?.length) return null;
+  return (
+    <ul className={cn("flex list-disc flex-col gap-1 pl-4", tone === "bad" ? "text-destructive" : tone === "warn" ? "text-amber-700 dark:text-amber-400" : "text-foreground/90")}>
+      {items.map((t, i) => (
+        <li key={i}>{t}</li>
+      ))}
+    </ul>
+  );
+}
+
+function ArtifactButton({ path, onOpen }) {
+  return (
+    <Button size="xs" variant="outline" onClick={() => onOpen(path)}>
+      <FileText data-icon="inline-start" />
+      {artifactLabel(path)}
+    </Button>
+  );
+}
+
+// What each step produced, in plain language first; raw data stays one click away.
+function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
+  const r = step.result && typeof step.result === "object" ? step.result : null;
+  switch (step.id) {
+    case "tech-lead":
+    case "tech-lead-fix": {
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          {r.confirmables?.length > 0 && (
+            <div>
+              <Label>Decidió por su cuenta ({r.confirmables.length})</Label>
+              <ul className="flex flex-col gap-1.5">
+                {r.confirmables.map((c) => (
+                  <li key={c.id}>
+                    <span className="text-foreground">{c.tema}:</span> {c.defaultElegido}
+                    {c.motivo && <div className="text-muted-foreground">{c.motivo}</div>}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {r.notas?.length > 0 && (
+            <div>
+              <Label>Notas</Label>
+              <Lines items={r.notas} />
+            </div>
+          )}
+          {r.allowedPaths?.length > 0 && (
+            <div>
+              <Label>Rutas del plan</Label>
+              <Paths paths={r.allowedPaths} />
+            </div>
+          )}
+          {r.fuentesConsultadas?.length > 0 && (
+            <details>
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Fuentes consultadas ({r.fuentesConsultadas.length})</summary>
+              <div className="mt-1">
+                <Paths paths={r.fuentesConsultadas} />
+              </div>
+            </details>
+          )}
+        </div>
+      );
+    }
+    case "verificar-handoff":
+    case "verificar-handoff-2":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-2">
+          <p>
+            Revisadas {r.stats?.pathsChecked ?? 0} rutas, {r.stats?.scriptsChecked ?? 0} scripts y {r.stats?.commitsChecked ?? 0} commits del plan.
+          </p>
+          <Lines items={r.errores} tone="bad" />
+          <Lines items={r.avisos} tone="warn" />
+        </div>
+      );
+    case "aplicar-politica":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          <p>
+            Rama base <span className="font-mono">{r.baseBranch}</span>
+            {r.worker?.model ? (
+              <>
+                , implementa <span className="font-mono">{r.worker.model}</span>
+              </>
+            ) : null}
+            .
+          </p>
+          {r.riskReasons?.length > 0 && (
+            <div>
+              <Label>Por qué este riesgo</Label>
+              <Lines items={r.riskReasons} />
+            </div>
+          )}
+          {r.requiredChecks?.length > 0 && (
+            <div>
+              <Label>Checks que tendrá que pasar</Label>
+              <Paths paths={r.requiredChecks} />
+            </div>
+          )}
+          {r.stayClearPaths?.length > 0 && (
+            <div>
+              <Label>No puede tocar</Label>
+              <Paths paths={r.stayClearPaths} tone="bad" />
+            </div>
+          )}
+        </div>
+      );
+    case "detectar-conflictos":
+      if (!r) return null;
+      if (!r.conflicts?.length) return r.error ? <p className="text-muted-foreground">{r.error}</p> : null;
+      return (
+        <ul className="flex flex-col gap-1.5">
+          {r.conflicts.map((c) => (
+            <li key={c.number}>
+              <span className="text-foreground">PR #{c.number} · {c.title}</span>
+              <div className="font-mono text-[11px] break-all">{c.overlappingPaths?.join(", ")}</div>
+            </li>
+          ))}
+        </ul>
+      );
+    case "advise-blockers": {
+      const list = extractAsesorias(run);
+      if (!list.length) return null;
+      return (
+        <ul className="flex flex-col gap-2">
+          {list.map((a) => (
+            <li key={a.blockerId}>
+              <span className="font-mono text-foreground">{a.blockerId}</span>{" "}
+              {a.veredicto === "sobrebloqueo" ? "posible sobrebloqueo" : "bloqueante real"} · confianza {a.confianza}
+              <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>
+            </li>
+          ))}
+        </ul>
+      );
+    }
+    case "revision-humana":
+      if (step.status === "waiting") {
+        return (
+          <ReviewForm
+            run={run}
+            val={extractValidacion(run)}
+            politica={extractPolitica(run)}
+            conflictos={extractConflictos(run)}
+            asesorias={extractAsesorias(run)}
+            onSubmitted={onSubmitted}
+          />
+        );
+      }
+      return null;
+    case "prepare-worktree":
+      if (!r) return null;
+      return (
+        <p>
+          {r.reused ? "Reutilizó" : "Creó"} la rama <span className="font-mono">{r.branch}</span> desde{" "}
+          <span className="font-mono">{r.baseBranch}</span> ({String(r.baseSha || "").slice(0, 7)}).
+          <span className="mt-1 block font-mono text-[11px] break-all">{r.path}</span>
+        </p>
+      );
+    case "implement":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          {r.resumen && <p className="leading-relaxed text-foreground/90">{r.resumen}</p>}
+          {r.pruebasEjecutadas?.length > 0 && (
+            <div>
+              <Label>Pruebas que ejecutó</Label>
+              <Paths paths={r.pruebasEjecutadas} />
+            </div>
+          )}
+          {r.pruebaNegativa && typeof r.pruebaNegativa === "string" && (
+            <div>
+              <Label>Prueba negativa</Label>
+              <p>{r.pruebaNegativa}</p>
+            </div>
+          )}
+          {r.bloqueos?.length > 0 && (
+            <div>
+              <Label>Bloqueos</Label>
+              <Lines items={r.bloqueos} tone="bad" />
+            </div>
+          )}
+        </div>
+      );
+    case "verify-diff":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          <Lines items={r.violations} tone="bad" />
+          {r.changedPaths?.length > 0 && (
+            <div>
+              <Label>Archivos tocados ({r.changedPaths.length})</Label>
+              <Paths paths={r.changedPaths} />
+            </div>
+          )}
+          <Lines items={r.warnings} tone="warn" />
+          {r.negativeTestStatus && r.negativeTestStatus !== "not-required" && (
+            <p className="text-muted-foreground">Prueba negativa: {r.negativeTestStatus}</p>
+          )}
+        </div>
+      );
+    case "checks": {
+      const list = Array.isArray(r?.results) ? r.results : [];
+      if (!list.length) return null;
+      return (
+        <ul className="flex flex-col gap-2">
+          {list.map((c, i) => {
+            const log = checkLogPath(i, artifacts);
+            return (
+              <li key={i} className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className={cn("font-mono", c.ok ? "text-foreground" : "text-destructive")}>{c.command}</span>
+                  <span className="text-muted-foreground">
+                    {c.ok ? "pasó" : c.timedOut ? "se pasó de tiempo" : `falló (exit ${c.exitCode})`} · {fmtMs(c.durationMs)}
+                  </span>
+                  {log && (
+                    <Button size="xs" variant="ghost" onClick={() => onOpenArtifact(log)}>
+                      Ver log
+                    </Button>
+                  )}
+                </div>
+                {!c.ok && (c.stderrTail || c.stdoutTail) && (
+                  <pre className="max-h-48 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-foreground/90">
+                    {(c.stderrTail || c.stdoutTail).slice(-2500)}
+                  </pre>
+                )}
+              </li>
+            );
+          })}
+        </ul>
+      );
+    }
+    case "fingerprint-after":
+      if (!r || r.ok) return null;
+      return <p className="text-destructive">Los checks cambiaron archivos del worktree: el diff validado ya no es el mismo.</p>;
+    case "cargar-politica":
+      if (!r) return null;
+      return (
+        <p>
+          {r.source === "inferred" ? "Sin política propia: se dedujo del repo." : <span className="font-mono break-all">{r.source}</span>}
+        </p>
+      );
+    default:
+      return null;
+  }
+}
+
+export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmitted, reason }) {
+  const files = artifactsForStep(step.id, artifacts).filter((p) => step.id !== "checks");
+  const facts = [];
+  if (step.durationMs != null) facts.push(fmtMs(step.durationMs));
+  if (step.model) facts.push(step.model);
+  if (step.tokensIn || step.tokensOut) facts.push(`${fmtNum(step.tokensIn)} tokens nuevos de entrada, ${fmtNum(step.tokensOut)} de salida`);
+  if (step.attempts > 1) facts.push(`intento ${step.attempts}`);
+  return (
+    <div className="flex flex-col gap-3 text-xs text-muted-foreground">
+      {reason && <p className="text-destructive">{reason}</p>}
+      <StepContent step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
+      {(files.length > 0 || step.live) && (
+        <div className="flex flex-wrap items-center gap-2">
+          {files.map((p) => (
+            <ArtifactButton key={p} path={p} onOpen={onOpenArtifact} />
+          ))}
+          {step.live && (
+            <details className="w-full">
+              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Datos en bruto del paso</summary>
+              <pre className="mt-1 max-h-72 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug">{JSON.stringify(step.live, null, 2)}</pre>
+            </details>
+          )}
+        </div>
+      )}
+      {facts.length > 0 && <p className="text-[11px] text-muted-foreground/80">{facts.join(" · ")}</p>}
+    </div>
+  );
+}
+
+function DiffText({ text }) {
+  return (
+    <code className="block font-mono text-[11px] leading-snug whitespace-pre-wrap break-words">
+      {text.split("\n").map((line, i) => (
+        <span
+          key={i}
+          className={cn(
+            "block",
+            line.startsWith("+") && !line.startsWith("+++") && "bg-emerald-500/10 text-emerald-800 dark:text-emerald-300",
+            line.startsWith("-") && !line.startsWith("---") && "bg-red-500/10 text-red-800 dark:text-red-300",
+            line.startsWith("@@") && "text-sky-700 dark:text-sky-400",
+            (line.startsWith("diff ") || line.startsWith("+++") || line.startsWith("---")) && "font-medium text-foreground",
+          )}
+        >
+          {line || " "}
+        </span>
+      ))}
+    </code>
+  );
+}
+
+// Side panel that shows one run artifact (diff, check log, JSON).
+export function ArtifactSheet({ runId, path, onClose }) {
+  const [state, setState] = useState({ status: "idle" });
+  useEffect(() => {
+    if (!path) return;
+    setState({ status: "loading" });
+    fetch(`/api/artifact?runId=${encodeURIComponent(runId)}&path=${encodeURIComponent(path)}`)
+      .then(async (r) => {
+        const d = await r.json();
+        setState(r.ok ? { status: "ok", ...d } : { status: "error", error: d.error || "No se pudo leer" });
+      })
+      .catch(() => setState({ status: "error", error: "Sin conexión con el servidor" }));
+  }, [runId, path]);
+  const isPatch = path?.endsWith(".patch");
+  let text = state.text || "";
+  if (path?.endsWith(".json")) {
+    try {
+      text = JSON.stringify(JSON.parse(text), null, 2);
+    } catch {
+      // keep as is
+    }
+  }
+  return (
+    <Sheet open={Boolean(path)} onOpenChange={(open) => !open && onClose()}>
+      <SheetContent side="right" className="w-full gap-0 sm:max-w-3xl data-[side=right]:sm:max-w-3xl">
+        <SheetHeader className="border-b">
+          <SheetTitle>{path ? artifactLabel(path) : ""}</SheetTitle>
+          <SheetDescription className="font-mono break-all">
+            {path}
+            {state.status === "ok" && state.truncated ? " · se muestran los primeros 512 KB" : ""}
+          </SheetDescription>
+        </SheetHeader>
+        <div className="min-h-0 flex-1 overflow-auto p-4">
+          {state.status === "loading" && <p className="text-muted-foreground">Cargando…</p>}
+          {state.status === "error" && <p className="text-destructive">{state.error}</p>}
+          {state.status === "ok" &&
+            (isPatch ? (
+              <DiffText text={text} />
+            ) : (
+              <pre className="font-mono text-[11px] leading-snug whitespace-pre-wrap">{text}</pre>
+            ))}
+        </div>
+      </SheetContent>
+    </Sheet>
+  );
+}
