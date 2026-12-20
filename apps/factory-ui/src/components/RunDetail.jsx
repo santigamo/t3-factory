@@ -1,5 +1,16 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
-import { ArrowLeft, Ban, ChevronRight, CircleCheck, CircleDashed, CircleMinus, CirclePause, CircleX, Clock, LoaderCircle } from "lucide-react";
+import {
+  ArrowLeft,
+  Ban,
+  ChevronRight,
+  CircleCheck,
+  CircleDashed,
+  CircleMinus,
+  CirclePause,
+  CircleX,
+  Clock,
+  LoaderCircle,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
@@ -88,7 +99,7 @@ function Ficha({ run }) {
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-1.5">
       {ficha ? (
-        <p className="text-sm leading-relaxed text-foreground/90">{ficha.objetivo}</p>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">{ficha.objetivo}</p>
       ) : (
         <p className="text-sm text-muted-foreground">El Tech Lead escribe el objetivo al terminar su revisión.</p>
       )}
@@ -215,6 +226,34 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
       return next;
     });
 
+  const renderStep = (step) => {
+    const expandable = Boolean(step.live) || step.status === "waiting";
+    if (!expandable) {
+      return (
+        <div key={step.id} id={`step-${step.id}`} className="scroll-mt-20">
+          <StepLine step={step} nowMs={nowMs} />
+        </div>
+      );
+    }
+    return (
+      <TraceCollapsible
+        key={step.id}
+        id={`step-${step.id}`}
+        className="scroll-mt-20"
+        open={openSteps.has(step.id)}
+        onOpenChange={(o) => toggle(setOpenSteps, step.id, o)}
+      >
+        <TraceCollapsibleTrigger>
+          <StepLine step={step} nowMs={nowMs} />
+        </TraceCollapsibleTrigger>
+        {/* The review keeps its draft (choices, notes, questions) while folded. */}
+        <TraceCollapsibleContent keepMounted={step.id === "revision-humana" && step.status === "waiting"}>
+          <StepBody step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
+        </TraceCollapsibleContent>
+      </TraceCollapsible>
+    );
+  };
+
   if (!trace.stages.length) return <p className="text-sm text-muted-foreground">Aún no hay pasos que mostrar.</p>;
 
   return (
@@ -241,33 +280,32 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
             <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
             <TraceCollapsibleContent keepMounted={stage.status === "waiting"}>
               <Trace className="gap-2.5">
-                {stage.steps.map((step) => {
-                  const expandable = Boolean(step.live) || step.status === "waiting";
-                  if (!expandable) {
-                    return (
-                      <div key={step.id} id={`step-${step.id}`} className="scroll-mt-20">
-                        <StepLine step={step} nowMs={nowMs} />
-                      </div>
-                    );
-                  }
-                  return (
-                    <TraceCollapsible
-                      key={step.id}
-                      id={`step-${step.id}`}
-                      className="scroll-mt-20"
-                      open={openSteps.has(step.id)}
-                      onOpenChange={(o) => toggle(setOpenSteps, step.id, o)}
-                    >
+                {(() => {
+                  // In a stage that is still going (or stopped), the finished steps fold into one line.
+                  const busy = stage.steps.some((x) => ["waiting", "failed", "running", "paused"].includes(x.status));
+                  const folded = busy ? stage.steps.filter((x) => x.status === "completed" && x.id !== initialStep) : [];
+                  if (folded.length < 2) return stage.steps.map(renderStep);
+                  const groupId = `done-${stage.id}`;
+                  return [
+                    <TraceCollapsible key={groupId} open={openSteps.has(groupId)} onOpenChange={(o) => toggle(setOpenSteps, groupId, o)}>
                       <TraceCollapsibleTrigger>
-                        <StepLine step={step} nowMs={nowMs} />
+                        <TraceLine className="text-[13px]">
+                          <TraceIcon>
+                            <StatusGlyph status="completed" />
+                          </TraceIcon>
+                          <TraceTitle>
+                            {folded.length} pasos terminados
+                            <span className="sr-only">: {folded.map((x) => x.label).join(", ")}</span>
+                          </TraceTitle>
+                        </TraceLine>
                       </TraceCollapsibleTrigger>
-                      {/* The review keeps its draft (choices, notes, questions) while folded. */}
-                      <TraceCollapsibleContent keepMounted={step.id === "revision-humana" && step.status === "waiting"}>
-                        <StepBody step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
+                      <TraceCollapsibleContent>
+                        <Trace className="gap-2.5">{folded.map(renderStep)}</Trace>
                       </TraceCollapsibleContent>
-                    </TraceCollapsible>
-                  );
-                })}
+                    </TraceCollapsible>,
+                    ...stage.steps.filter((x) => !folded.includes(x)).map(renderStep),
+                  ];
+                })()}
               </Trace>
             </TraceCollapsibleContent>
           </TraceCollapsible>
@@ -315,62 +353,60 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   const warnChip = ficha?.impacto === "cliente" ? "Cliente" : pol?.riskLevel >= 2 ? `Riesgo ${pol.riskLevel}` : null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div className="flex flex-col gap-4">
       <div>
-        <Button variant="ghost" size="sm" className="-ml-2 text-muted-foreground" onClick={onBack}>
+        <Button variant="ghost" size="xs" className="-ml-2 text-muted-foreground" onClick={onBack}>
           <ArrowLeft data-icon="inline-start" />
           Tareas
         </Button>
       </div>
 
-      <header className="flex flex-col gap-3">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 flex-1 items-start gap-2.5">
-            <StateIcon state={state} className="mt-1 size-5" />
-            <div className="min-w-0">
-              <h1 className="text-lg leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
-              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
-                <span
-                  className={cn(
-                    "font-medium",
-                    state === "failed"
-                      ? "text-destructive"
-                      : state === "needs_you"
-                        ? "text-amber-700 dark:text-amber-400"
-                        : "text-foreground",
-                  )}
-                >
-                  {RUN_STATE_WORD[state]}
-                </span>
-                {taskId && <span className="font-mono">{taskId}</span>}
-                {chips.map((c) => (
-                  <Badge key={c} variant="outline">
-                    {c}
-                  </Badge>
-                ))}
-                {warnChip && (
-                  <Badge variant="outline" className="border-amber-500/50 text-amber-700 dark:text-amber-400">
-                    {warnChip}
-                  </Badge>
-                )}
-                <span>
-                  {timeOfDay(run.startedAt)}
-                  {elapsed != null ? ` · ${fmtDuration(elapsed)}` : ""}
-                </span>
-              </div>
-            </div>
+      <header className="flex flex-col gap-2">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+            <StateIcon state={state} className="size-4" />
+            <span
+              className={cn(
+                "font-medium",
+                state === "failed" ? "text-destructive" : state === "needs_you" ? "text-amber-700 dark:text-amber-400" : "text-foreground",
+              )}
+            >
+              {RUN_STATE_WORD[state]}
+            </span>
+            {taskId && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="font-mono">{taskId}</span>
+              </>
+            )}
+            {chips.map((c) => (
+              <Badge key={c} variant="outline" className="h-4.5 px-1.5 text-[11px]">
+                {c}
+              </Badge>
+            ))}
+            {warnChip && (
+              <Badge variant="outline" className="h-4.5 border-amber-500/50 px-1.5 text-[11px] text-amber-700 dark:text-amber-400">
+                {warnChip}
+              </Badge>
+            )}
+            <span aria-hidden="true">·</span>
+            <span>
+              {timeOfDay(run.startedAt)}
+              {elapsed != null ? ` · ${active ? "lleva" : "duró"} ${fmtDuration(elapsed)}` : ""}
+            </span>
           </div>
           {active && (
-            <Button variant="outline" size="sm" className="text-destructive" onClick={() => onCancel(run.runId)}>
+            <Button variant="outline" size="xs" className="shrink-0 text-destructive" onClick={() => onCancel(run.runId)}>
               Parar
             </Button>
           )}
         </div>
+        <h1 className="text-[15px] leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
         <Ficha run={run} />
         {reason && (
           <p
             className={cn(
-              "border-l-2 pl-3 text-sm",
+              "mt-1 border-l-2 pl-3 text-[13px]",
               reasonIsFailure ? "border-destructive text-destructive" : "border-border text-muted-foreground",
             )}
           >
