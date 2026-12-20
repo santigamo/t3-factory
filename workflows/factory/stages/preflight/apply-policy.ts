@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
 
 const DEFAULT_WORKERS = {
@@ -208,9 +209,11 @@ export function loadRepoPolicy(projectDir, overrides = {}) {
   }
   if (overrides.policy) {
     validatePolicy(overrides.policy, "override");
-    return { source: "override", policy: overrides.policy };
+    return { source: "override", policy: overrides.policy, inferredReasons: [] };
   }
-  return { source: "defaults", policy: DEFAULT_POLICY };
+  const inferred = inferRepoPolicy(projectDir);
+  validatePolicy(inferred.policy, "inferred");
+  return { source: "inferred", policy: inferred.policy, inferredReasons: inferred.reasons };
 }
 
 function deriveTaskId(payload) {

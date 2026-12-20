@@ -31,7 +31,45 @@ T3_BIN = Path(os.environ.get("T3_BIN", T3_HOME / "bin" / "t3"))
 _BD_FOUND = shutil.which("bd")
 BD_BIN: Path | None = Path(os.environ["BD_BIN"]) if os.environ.get("BD_BIN") else (Path(_BD_FOUND) if _BD_FOUND else None)
 STATIC_DIR = Path(__file__).resolve().parent
+REPO_ROOT = STATIC_DIR.parent.parent
 DIST_DIR = STATIC_DIR / "dist"
+POLICY_CHECK_SCRIPT = REPO_ROOT / "scripts" / "policy-check.ts"
+
+
+def preview_policy(project: str) -> dict[str, Any]:
+    if not DB_PATH.exists():
+        return {"ok": False, "error": "Base de datos T3 no encontrada"}
+    if not POLICY_CHECK_SCRIPT.exists():
+        return {"ok": False, "error": "policy-check.ts no disponible"}
+    node_bin = shutil.which("node")
+    if not node_bin:
+        return {"ok": False, "error": "node no encontrado en PATH"}
+    conn = connect_ro()
+    try:
+        allowed = {
+            row["workspace_root"]
+            for row in conn.execute("SELECT workspace_root FROM projection_projects")
+        }
+    except sqlite3.Error as exc:
+        return {"ok": False, "error": str(exc)}
+    finally:
+        conn.close()
+    if project not in allowed:
+        return {"ok": False, "error": "Proyecto no registrado en T3"}
+    try:
+        proc = subprocess.run(
+            [node_bin, "--experimental-strip-types", str(POLICY_CHECK_SCRIPT), "--json", project],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        out = (proc.stdout or "").strip()
+        if not out:
+            return {"ok": False, "error": (proc.stderr or "Sin salida de policy-check").strip()}
+        return json.loads(out)
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
 TOPOLOGY_PATH = T3_HOME / "workflows" / "factory" / "topology.json"
 FACTORY_RUNS_DIR = T3_HOME / "factory-runs"
 SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
@@ -791,6 +829,13 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.OK, load_runs(wf))
             except Exception as exc:
                 return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        if parsed.path == "/api/policy-preview":
+            qs = parse_qs(parsed.query)
+            project = (qs.get("project") or [""])[0].strip()
+            if not project:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta project"})
+            return self.send_json(HTTPStatus.OK, preview_policy(project))
 
         if parsed.path == "/api/beads":
             qs = parse_qs(parsed.query)

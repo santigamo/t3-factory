@@ -27,6 +27,7 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
   const [beads, setBeads] = useState([]);
   const [hasBeads, setHasBeads] = useState(false);
   const [selectedBead, setSelectedBead] = useState("");
+  const [policyPreview, setPolicyPreview] = useState(null);
   const [key, setKey] = useState(() => `factory-${Date.now().toString(36)}`);
   const [task, setTask] = useState("");
   const [loadingBead, setLoadingBead] = useState(false);
@@ -36,7 +37,12 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
     if (!project) return;
     setTask("");
     setSelectedBead("");
+    setPolicyPreview(null);
     setKey(`factory-${Date.now().toString(36)}`);
+    fetch(`/api/policy-preview?project=${encodeURIComponent(project)}`)
+      .then((r) => r.json())
+      .then((d) => setPolicyPreview(d))
+      .catch(() => setPolicyPreview(null));
     fetch(`/api/beads?project=${encodeURIComponent(project)}`)
       .then((r) => r.json())
       .then((d) => {
@@ -103,6 +109,32 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
               <option key={p.id} value={p.path}>{p.title}</option>
             ))}
           </select>
+          {policyPreview && (
+            <div className="row" style={{ marginTop: 6, gap: 6, fontSize: 12 }}>
+              {policyPreview.error ? (
+                <span className="badge badge-danger">{policyPreview.error}</span>
+              ) : (
+                <>
+                  <span className={`badge ${policyPreview.ok ? "badge-ok" : "badge-warn"}`}>
+                    {policyPreview.source === "inferred"
+                      ? "Auto-detectado"
+                      : String(policyPreview.source || "").split("/").slice(-2).join("/")}
+                  </span>
+                  <span className="badge badge-mono">{policyPreview.baseBranch}</span>
+                  <span className="badge badge-mono">forge: {policyPreview.forge}</span>
+                  {(policyPreview.defaultChecks || []).map((c) => (
+                    <code key={c}>{c}</code>
+                  ))}
+                  {policyPreview.r2RulesCount > 0 && (
+                    <span className="badge badge-warn">{policyPreview.r2RulesCount} R2</span>
+                  )}
+                  {!policyPreview.hasChecks && !policyPreview.allowNoChecks && (
+                    <span className="badge badge-danger">Sin checks — ejecuta bun run policy:init</span>
+                  )}
+                </>
+              )}
+            </div>
+          )}
         </div>
         {hasBeads && (
           <div>

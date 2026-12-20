@@ -68,9 +68,16 @@ Policy lookup order:
 1. `<repo>/.t3/factory.policy.json`
 2. `$T3_HOME/factory/policies/<repo-name>.json`
 3. `$T3_HOME/workflows/factory/policies/<repo-name>.json`
-4. Safe defaults (`allowNoChecks: false`, so runs without configured checks fail closed)
+4. **Zero-config inference** (`inferRepoPolicy` — detects `baseBranch`, `forge`, lockfile, `package.json` scripts or Python `pyproject.toml` tools, and conventional R2 directories; still fails closed with `allowNoChecks: false` when zero checks are found)
 
-## Repository Policies
+## Repository Policies (Zero Config + Override)
+
+Zero config means no file is required to get started when your repo already has standard scripts (`check:fast`, `check`, `typecheck`, `lint`, `test`, or Python `ruff`/`pytest`). It **never** disables safety checks — if no checks are detected, the run stops before spending tokens.
+
+```bash
+bun run policy:check /path/to/repo     # inspect inferred or explicit policy & fail if unconfigured
+bun run policy:init /path/to/repo      # write .t3/factory.policy.json pre-filled from detection
+```
 
 See [`workflows/factory/policies/example.json`](workflows/factory/policies/example.json) for a complete, test-validated template covering every supported field.
 
