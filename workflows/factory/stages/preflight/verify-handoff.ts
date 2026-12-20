@@ -1,0 +1,336 @@
+// Deterministic lint of the Tech Lead handoff (0 tokens).
+import { execFileSync } from "node:child_process";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
+import { isGlobPattern, matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+
+const SKIP_EXPORTS = new Set([
+  "JSON", "SQL", "PII", "RPC", "API", "CLI", "DTO", "NULL", "JOIN", "LEFT", "SELECT", "GROUP", "WHERE",
+  "NULLS", "HTTP", "URL", "WABA", "WABAs", "OAuth", "CSRF", "UTC", "CSV", "HTML",
+]);
+
+function collectExportsFromFile(filePath, seen = new Set()) {
+  const exports = new Set();
+  if (!existsSync(filePath) || seen.has(filePath)) return exports;
+  seen.add(filePath);
+  let text = "";
+  try {
+    text = readFileSync(filePath, "utf8");
+  } catch {
+    return exports;
+  }
+  const declRe =
+    /\bexport\s+(?:declare\s+)?(?:type|interface|function|const|let|class|enum|async\s+function)\s+([A-Za-z_][A-Za-z0-9_]*)/g;
+  let m;
+  while ((m = declRe.exec(text)) !== null) exports.add(m[1]);
+  const braceRe = /\bexport\s+(?:type\s+)?\{([^}]+)\}(?:\s+from\s+["']([^"']+)["'])?/g;
+  while ((m = braceRe.exec(text)) !== null) {
+    for (const part of m[1].split(",")) {
+      const cleaned = part.trim().replace(/^type\s+/, "");
+      if (!cleaned) continue;
+      const asParts = cleaned.split(/\s+as\s+/);
+      exports.add((asParts[1] || asParts[0]).trim());
+    }
+  }
+  const starRe = /\bexport\s+(?:type\s+)?\*\s+from\s+["']([^"']+)["']/g;
+  while ((m = starRe.exec(text)) !== null) {
+    const rel = m[1];
+    if (!rel.startsWith(".")) continue;
+    const base = join(filePath, "..", rel);
+    const candidate = existsSync(base)
+      ? base
+      : existsSync(`${base}.ts`)
+        ? `${base}.ts`
+        : join(base, "index.ts");
+    for (const sym of collectExportsFromFile(candidate, seen)) exports.add(sym);
+  }
+  return exports;
+}
+
+function loadWorkspacePackages(projectDir) {
+  const pkgs = {};
+  const packagesDir = join(projectDir, "packages");
+  if (!existsSync(packagesDir)) return pkgs;
+  let entries = [];
+  try {
+    entries = readdirSync(packagesDir, { withFileTypes: true });
+  } catch {
+    return pkgs;
+  }
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const pkgJsonPath = join(packagesDir, entry.name, "package.json");
+    if (!existsSync(pkgJsonPath)) continue;
+    try {
+      const pkg = JSON.parse(readFileSync(pkgJsonPath, "utf8"));
+      if (!pkg.name) continue;
+      const entrypoints = {};
+      if (pkg.exports && typeof pkg.exports === "object") {
+        for (const [sub, target] of Object.entries(pkg.exports)) {
+          if (typeof target !== "string") continue;
+          const spec = sub === "." ? pkg.name : `${pkg.name}/${sub.replace(/^\.\//, "")}`;
+          entrypoints[spec] = collectExportsFromFile(join(packagesDir, entry.name, target));
+        }
+      }
+      pkgs[pkg.name] = entrypoints;
+    } catch {
+      // ignore malformed package.json
+    }
+  }
+  return pkgs;
+}
+
+const SKIP_TOP_DIRS = new Set([".git", "node_modules", "dist", "build", ".next", ".turbo", ".astro", "coverage"]);
+
+function listTopLevelPrefixes(projectDir) {
+  const dirs = [];
+  try {
+    for (const entry of readdirSync(projectDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      if (SKIP_TOP_DIRS.has(entry.name)) continue;
+      if (/^[A-Za-z0-9._-]+$/.test(entry.name)) dirs.push(entry.name);
+    }
+  } catch {
+    // Fallback to common prefixes if projectDir isn't readable
+  }
+  if (dirs.length === 0) return ["apps", "packages", "scripts", "docs", "infra", "services", "dbt"];
+  return dirs.sort((a, b) => b.length - a.length);
+}
+
+function escapeRe(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+export function verifyScope(validacion) {
+  const errores = [];
+  const allowedRaw = Array.isArray(validacion.allowedPaths) ? validacion.allowedPaths : [];
+  const stayClearRaw = Array.isArray(validacion.stayClearPaths) ? validacion.stayClearPaths : [];
+
+  const allowed = [];
+  for (const raw of allowedRaw) {
+    const n = normalizeRelPath(raw);
+    if (!n.ok) {
+      errores.push(`Ruta inválida en allowedPaths: "${raw}" (${n.error}).`);
+      continue;
+    }
+    if (isGlobPattern(n.path) || n.path.endsWith("/")) {
+      errores.push(`allowedPaths debe contener rutas de archivo exactas (sin globs ni "/" final): "${raw}".`);
+      continue;
+    }
+    if (n.path !== raw) {
+      errores.push(`Ruta sin normalizar en allowedPaths: "${raw}" (usa "${n.path}").`);
+    }
+    allowed.push(n.path);
+  }
+
+  const stayClear = [];
+  for (const raw of stayClearRaw) {
+    const n = normalizeRelPath(raw);
+    if (!n.ok) {
+      errores.push(`Ruta inválida en stayClearPaths: "${raw}" (${n.error}).`);
+      continue;
+    }
+    if (n.path !== raw) {
+      errores.push(`Ruta sin normalizar en stayClearPaths: "${raw}" (usa "${n.path}").`);
+    }
+    stayClear.push(n.path);
+  }
+
+  for (const a of allowed) {
+    for (const s of stayClear) {
+      if (matchGlob(s, a) || a === s) {
+        errores.push(
+          `Conflicto de alcance: "${a}" está en allowedPaths y coincide con stayClearPaths ("${s}").`,
+        );
+      }
+    }
+  }
+  if (validacion.veredicto === "implementar" && allowed.length === 0) {
+    errores.push(`veredicto "implementar" requiere al menos una ruta en allowedPaths.`);
+  }
+  return errores;
+}
+
+export function verifyHandoff(projectDir, validacion) {
+  const errores = [];
+  const avisos = [];
+  const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
+  if (bytes > 6800) {
+    errores.push(
+      `Salida JSON demasiado grande (${bytes} bytes > 6800): recorta notas para evitar truncado en T3.`,
+    );
+  }
+
+  const seenB = new Set();
+  for (const b of validacion.bloqueantes) {
+    if (seenB.has(b.id)) errores.push(`ID duplicado en bloqueantes: ${b.id}`);
+    seenB.add(b.id);
+    if (!b.opciones.includes(b.recomendada)) {
+      errores.push(`Bloqueante "${b.id}": recomendada "${b.recomendada}" no está dentro de opciones.`);
+    }
+    if (!b.consecuenciaSiFalla.trim()) {
+      errores.push(`Bloqueante "${b.id}": falta consecuenciaSiFalla.`);
+    }
+  }
+
+  // Verdict <-> blockers coherence
+  if (validacion.veredicto === "implementar" && validacion.bloqueantes.length > 0) {
+    errores.push(
+      `Incoherencia: veredicto "implementar" no puede tener bloqueantes (${validacion.bloqueantes.length}).`,
+    );
+  }
+  if (validacion.veredicto === "revisar" && validacion.bloqueantes.length === 0) {
+    errores.push(`Incoherencia: veredicto "revisar" requiere al menos 1 bloqueante.`);
+  }
+
+  const seenC = new Set();
+  for (const c of validacion.confirmables) {
+    if (seenC.has(c.id)) errores.push(`ID duplicado en confirmables: ${c.id}`);
+    seenC.add(c.id);
+  }
+
+  const allTexts = [
+    ...validacion.bloqueantes.map((b) => `${b.pregunta} ${b.contexto} ${b.consecuenciaSiFalla}`),
+    ...validacion.confirmables.map((c) => `${c.tema} ${c.defaultElegido} ${c.motivo}`),
+    ...validacion.notas,
+  ];
+
+  // 1) File paths & line numbers (dynamic top-level dirs for multi-repo support; longest ext first)
+  const topPrefixAlt = listTopLevelPrefixes(projectDir).map(escapeRe).join("|");
+  const pathRe = new RegExp(
+    `(?:^|[\\s(\`"'\\[])((?:${topPrefixAlt})\\/[A-Za-z0-9._$\\-\\/]+\\.(?:tsx|ts|jsx|js|mjs|cjs|json|yaml|yml|html|astro|md|sql|sh|py|toml))(?![A-Za-z0-9_])(?::(\\d+)(?:-(\\d+))?)?`,
+    "g",
+  );
+  const lineCountCache = new Map();
+  let pathsChecked = 0;
+  const newFileHintRe = /no existe|aún no|aun no|cr[eé]al[oa]|crear|nuev[oa]/i;
+
+  for (const text of allTexts) {
+    let m;
+    pathRe.lastIndex = 0;
+    while ((m = pathRe.exec(text)) !== null) {
+      const relPath = m[1];
+      const lineStart = m[2] ? Number(m[2]) : null;
+      const lineEnd = m[3] ? Number(m[3]) : null;
+      const absPath = join(projectDir, relPath);
+      pathsChecked++;
+      if (!existsSync(absPath)) {
+        if (!newFileHintRe.test(text)) {
+          avisos.push(`Ruta mencionada no existe en disco: ${relPath}`);
+        }
+        continue;
+      }
+      if (lineStart !== null) {
+        let totalLines = lineCountCache.get(absPath);
+        if (totalLines === undefined) {
+          try {
+            totalLines = readFileSync(absPath, "utf8").split("\n").length;
+          } catch {
+            totalLines = null;
+          }
+          lineCountCache.set(absPath, totalLines);
+        }
+        const checkLine = lineEnd ?? lineStart;
+        if (totalLines !== null && (lineStart < 1 || checkLine > totalLines)) {
+          errores.push(
+            `Línea fuera de rango en ${relPath}:${m[2]}${m[3] ? `-${m[3]}` : ""} (archivo tiene ${totalLines} líneas).`,
+          );
+        }
+      }
+    }
+  }
+
+  // 2) Git commit hashes (matches after commit/en/tras/por; requires >=1 digit to skip normal words)
+  let commitsChecked = 0;
+  const commitRe = /\b(?:commit|en|tras|por)\s+`?([0-9a-f]{7,40})`?(?![0-9a-zA-Z_])/gi;
+  const checkedCommits = new Set();
+  if (existsSync(join(projectDir, ".git"))) {
+    for (const text of allTexts) {
+      let m;
+      commitRe.lastIndex = 0;
+      while ((m = commitRe.exec(text)) !== null) {
+        const hash = m[1];
+        if (!/\d/.test(hash)) continue;
+        if (checkedCommits.has(hash)) continue;
+        checkedCommits.add(hash);
+        commitsChecked++;
+        try {
+          execFileSync("git", ["cat-file", "-e", `${hash}^{commit}`], {
+            cwd: projectDir,
+            stdio: "ignore",
+            timeout: 3000,
+          });
+        } catch {
+          errores.push(`Commit citado no existe en git: ${hash}`);
+        }
+      }
+    }
+  }
+
+  // 3) Root package.json scripts (strips trailing punctuation)
+  let scriptsChecked = 0;
+  const rootPkgPath = join(projectDir, "package.json");
+  if (existsSync(rootPkgPath)) {
+    try {
+      const rootPkg = JSON.parse(readFileSync(rootPkgPath, "utf8"));
+      const scripts = rootPkg.scripts && typeof rootPkg.scripts === "object" ? rootPkg.scripts : {};
+      const scriptRe = /\b(?:bun|npm|pnpm)\s+run\s+([A-Za-z0-9:._-]+)/g;
+      const checkedScripts = new Set();
+      for (const text of allTexts) {
+        let m;
+        scriptRe.lastIndex = 0;
+        while ((m = scriptRe.exec(text)) !== null) {
+          const name = m[1].replace(/[.,;:]+$/, "");
+          if (!name || checkedScripts.has(name)) continue;
+          checkedScripts.add(name);
+          scriptsChecked++;
+          if (!(name in scripts)) {
+            errores.push(`Script citado no existe en package.json raíz: "${name}".`);
+          }
+        }
+      }
+    } catch {
+      // ignore malformed root package.json
+    }
+  }
+
+  // 4) Workspace package exports
+  const pkgs = loadWorkspacePackages(projectDir);
+  const allEntrypoints = {};
+  for (const entryMap of Object.values(pkgs)) Object.assign(allEntrypoints, entryMap);
+  let exportsChecked = 0;
+  const importClaimRe =
+    /((?:[A-Z][A-Za-z0-9_]+(?:[\s,`]+(?:y\s+|and\s+)?[A-Z][A-Za-z0-9_]+)*))\s+(?:de|from|en)\s+`?(@[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9._-]+)?)`?/g;
+  for (const text of allTexts) {
+    let m;
+    importClaimRe.lastIndex = 0;
+    while ((m = importClaimRe.exec(text)) !== null) {
+      const entryExports = allEntrypoints[m[2]];
+      if (!entryExports) continue;
+      const syms = m[1].match(/\b[A-Z][A-Za-z0-9_]{2,}\b/g) || [];
+      for (const sym of syms) {
+        if (SKIP_EXPORTS.has(sym)) continue;
+        exportsChecked++;
+        if (!entryExports.has(sym)) {
+          const pkgName = m[2].split("/").slice(0, 2).join("/");
+          const alt = Object.entries(pkgs[pkgName] || {}).find(([, set]) => set.has(sym));
+          if (alt) {
+            errores.push(`Export incorrecto: "${sym}" NO está en ${m[2]} (sí existe en ${alt[0]}).`);
+          } else {
+            avisos.push(`No se encontró export "${sym}" en ${m[2]}.`);
+          }
+        }
+      }
+    }
+  }
+
+  // 5) Scope checks
+  errores.push(...verifyScope(validacion));
+
+  return {
+    ok: errores.length === 0,
+    errores,
+    avisos,
+    stats: { pathsChecked, exportsChecked, commitsChecked, scriptsChecked, bytes },
+  };
+}

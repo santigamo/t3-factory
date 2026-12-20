@@ -1,0 +1,547 @@
+export function fmtMs(ms) {
+  if (ms == null || Number.isNaN(ms)) return "—";
+  const safe = Math.max(0, ms);
+  if (safe < 1000) return `${Math.round(safe)} ms`;
+  const s = safe / 1000;
+  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
+  const m = Math.floor(s / 60);
+  const remS = Math.round(s % 60);
+  if (m < 60) return `${m}m ${String(remS).padStart(2, "0")}s`;
+  const h = Math.floor(m / 60);
+  return `${h}h ${m % 60}m`;
+}
+
+export function fmtNum(n) {
+  if (!n) return "0";
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  return String(n);
+}
+
+export function fmtDate(iso) {
+  if (!iso) return "—";
+  try {
+    return new Date(iso).toLocaleString("es-ES", {
+      day: "2-digit",
+      month: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+export function extractTaskId(run) {
+  const raw = run?.title || "";
+  const m = raw.match(/\b([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b/i);
+  if (m) return m[1];
+  const key = run?.key || "";
+  const mk = key.match(/^([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:-[a-z0-9]+)?)/i);
+  return mk ? mk[1] : null;
+}
+
+export function extractRepoName(run) {
+  const proj = run?.input?.project;
+  if (!proj || typeof proj !== "string") return null;
+  const parts = proj.replace(/\/+$/, "").split("/");
+  return parts[parts.length - 1] || null;
+}
+
+export function cleanTitle(run) {
+  const taskId = extractTaskId(run);
+  let t = (run?.title || run?.key || "")
+    .replace(/^factory(\s*\[[^\]]+\])?:\s*/i, "")
+    .replace(/[○●]\s*/g, "")
+    .replace(/\[[^\]]*\]/g, "")
+    .replace(/\[[^\]]*$/, "")
+    .trim();
+  if (taskId) {
+    t = t.replace(new RegExp(`^${taskId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\s*[·:\\-]?\\s*`, "i"), "");
+  }
+  return t.replace(/^[·:\-\s]+/, "").trim() || run?.key || "Sin título";
+}
+
+export function allStepsOf(run) {
+  if (!run) return [];
+  return Array.isArray(run.childSteps) ? run.childSteps : run.steps || [];
+}
+
+export function findStep(run, stepId) {
+  const steps = allStepsOf(run);
+  if (stepId === "advise-blockers") {
+    const subs = steps.filter((s) => s.name.startsWith("advise-blocker-"));
+    const consolidated = [...steps].reverse().find((s) => s.name === "advise-blockers") || null;
+    if (subs.length === 0) return consolidated;
+    const anyRunning = subs.some((s) => s.status === "running");
+    const allFailed = subs.every((s) => s.status === "failed");
+    const status = anyRunning ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
+    const startMs = Math.min(...subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n)));
+    const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
+    const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
+    const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
+    const models = [];
+    let inputTokens = 0;
+    let cachedInputTokens = 0;
+    let outputTokens = 0;
+    for (const s of subs) {
+      if (!s.metrics) continue;
+      inputTokens += s.metrics.inputTokens || 0;
+      cachedInputTokens += s.metrics.cachedInputTokens || 0;
+      outputTokens += s.metrics.outputTokens || 0;
+      for (const m of s.metrics.models || []) {
+        if (!models.includes(m)) models.push(m);
+      }
+    }
+    return {
+      ...(consolidated || { name: "advise-blockers", kind: "agent", attempts: 1 }),
+      status,
+      startedAt: !Number.isNaN(startMs) ? new Date(startMs).toISOString() : consolidated?.startedAt,
+      endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
+      durationMs,
+      result: consolidated?.result || [],
+      metrics: inputTokens || outputTokens || models.length ? { inputTokens, cachedInputTokens, outputTokens, models } : null,
+    };
+  }
+  for (let i = steps.length - 1; i >= 0; i--) {
+    if (steps[i].name === stepId) return steps[i];
+  }
+  return null;
+}
+
+export function countStepPasses(run, stepId) {
+  return allStepsOf(run).filter((s) => s.name === stepId).length;
+}
+
+export function extractValidacion(run) {
+  const steps = allStepsOf(run);
+  const fix = steps.find((s) => s.name === "tech-lead-fix");
+  if (fix?.result && typeof fix.result === "object") return fix.result;
+  const tl = steps.find((s) => s.name === "tech-lead" || s.name === "validar-tarea");
+  if (tl?.result && typeof tl.result === "object") return tl.result;
+  if (run?.result?.validacion) return run.result.validacion;
+  return null;
+}
+
+export function extractPolitica(run) {
+  const s = findStep(run, "aplicar-politica");
+  if (s?.result && typeof s.result === "object") return s.result;
+  return run?.result?.politica || null;
+}
+
+export function extractConflictos(run) {
+  const s = findStep(run, "detectar-conflictos");
+  if (s?.result && typeof s.result === "object") return s.result;
+  return run?.result?.conflictosPr || null;
+}
+
+export function extractAsesorias(run) {
+  const s = findStep(run, "advise-blockers");
+  if (Array.isArray(s?.result)) return s.result;
+  if (Array.isArray(run?.result?.asesorias)) return run.result.asesorias;
+  return [];
+}
+
+export function extractVerificacion(run) {
+  const s2 = findStep(run, "verificar-handoff-2");
+  if (s2?.result && typeof s2.result === "object") return s2.result;
+  const s1 = findStep(run, "verificar-handoff");
+  if (s1?.result && typeof s1.result === "object") return s1.result;
+  return run?.result?.verificacion || null;
+}
+
+export function normalizeBloqueantes(val, conflictos) {
+  const list = [];
+  if (val && Array.isArray(val.bloqueantes)) {
+    for (const b of val.bloqueantes) {
+      list.push({
+        id: b.id,
+        pregunta: b.pregunta,
+        consecuencia: b.consecuenciaSiFalla || "",
+        contexto: b.contexto || "",
+        opciones: Array.isArray(b.opciones) ? b.opciones : [],
+        recomendada: b.recomendada || null,
+      });
+    }
+  } else if (val && Array.isArray(val.dudas)) {
+    val.dudas.forEach((d, idx) => {
+      if (typeof d === "string") {
+        list.push({ id: `duda-${idx + 1}`, pregunta: d, consecuencia: "", contexto: "", opciones: [], recomendada: null });
+      } else {
+        list.push({
+          id: d.id || `duda-${idx + 1}`,
+          pregunta: d.pregunta || d.id,
+          consecuencia: d.consecuenciaSiFalla || "",
+          contexto: d.contexto || "",
+          opciones: Array.isArray(d.opciones) ? d.opciones : [],
+          recomendada: d.recomendada || null,
+        });
+      }
+    });
+  }
+  if (conflictos?.status === "conflict" && !list.some((b) => b.id === "pr-conflict")) {
+    list.push({
+      id: "pr-conflict",
+      pregunta: `Hay ${conflictos.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
+      consecuencia: "Riesgo de conflictos de merge o pisar cambios en vuelo.",
+      contexto: conflictos.conflicts.map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`).join("; "),
+      opciones: ["Esperar / encolar tras merge", "Apilar sobre la rama del PR", "Seguir en paralelo asumiendo rebase"],
+      recomendada: "Esperar / encolar tras merge",
+    });
+  }
+  if (conflictos?.status === "unknown" && !list.some((b) => b.id === "pr-conflict-unknown")) {
+    list.push({
+      id: "pr-conflict-unknown",
+      pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
+      consecuencia: "Podríamos editar archivos ya modificados en otro PR abierto.",
+      contexto: conflictos.error || "gh pr list falló",
+      opciones: ["Continuar sin verificar PRs", "Reintentar más tarde"],
+      recomendada: "Reintentar más tarde",
+    });
+  }
+  return list;
+}
+
+export function columnForRun(run) {
+  if (run.openWaits && run.openWaits.length > 0) return "needs_you";
+  if (run.status === "completed") return "done";
+  if (["paused", "stopped", "cancelled", "failed"].includes(run.status)) return "stopped";
+  return "running";
+}
+
+export function isActiveRun(run) {
+  const col = columnForRun(run);
+  return col === "needs_you" || col === "running";
+}
+
+export function statusLabel(run) {
+  if (run.openWaits?.length) return "Necesita tu acción";
+  const map = {
+    completed: "Completado",
+    waiting: "En curso",
+    running: "En curso",
+    paused: "Pausado",
+    stopped: "Parado",
+    cancelled: "Cancelado",
+    failed: "Fallido",
+  };
+  return map[run.status] || run.status;
+}
+
+export function statusTone(status, hasWaits = false) {
+  if (hasWaits) return "warn";
+  if (status === "completed") return "ok";
+  if (status === "running" || status === "waiting") return "info";
+  if (status === "paused" || status === "failed" || status === "stopped" || status === "cancelled") return "danger";
+  return "muted";
+}
+
+export function uncachedIn(metrics) {
+  if (!metrics) return 0;
+  return Math.max(0, (metrics.inputTokens || 0) - (metrics.cachedInputTokens || 0));
+}
+
+export function resolveStepStatus(stepDef, liveStep, run, stageStatus) {
+  if (stageStatus === "planned" || stageStatus === "manual" || stepDef.status === "planned") {
+    return "planned";
+  }
+  if (liveStep) {
+    if (
+      (stepDef.id === "verificar-handoff" || stepDef.id === "verificar-handoff-2") &&
+      liveStep.result &&
+      typeof liveStep.result === "object" &&
+      liveStep.result.ok === false
+    ) {
+      return "failed";
+    }
+    if (liveStep.status === "completed") return "completed";
+    if (liveStep.status === "running") {
+      return stepDef.kind === "human" ? "waiting" : "running";
+    }
+    if (liveStep.status === "failed" || liveStep.status === "stopped" || liveStep.status === "cancelled") {
+      return "failed";
+    }
+    return liveStep.status;
+  }
+  const hasWait = (run?.openWaits || []).some((w) => w.name === stepDef.id);
+  if (hasWait) return "waiting";
+  if (stepDef.conditional && run?.status === "completed") return "skipped";
+  if (stepDef.conditional && ["cancelled", "stopped", "failed"].includes(run?.status)) return "skipped";
+  return "pending";
+}
+
+export function shortModelName(model) {
+  if (!model) return null;
+  return String(model)
+    .replace(/^opencode-go\//, "")
+    .replace(/^antigravity\//, "")
+    .trim();
+}
+
+export function liveElapsedMs(isoStart, endedAt, fallbackMs, nowMs) {
+  if (fallbackMs != null && endedAt) return fallbackMs;
+  if (!isoStart) return fallbackMs ?? null;
+  const start = Date.parse(isoStart);
+  if (Number.isNaN(start)) return fallbackMs ?? null;
+  const end = endedAt ? Date.parse(endedAt) : nowMs;
+  if (Number.isNaN(end)) return fallbackMs ?? null;
+  return Math.max(0, end - start);
+}
+
+export function estimateStepDurations(runs) {
+  const buckets = {};
+  for (const r of runs || []) {
+    for (const s of allStepsOf(r)) {
+      if (s.status !== "completed" || s.durationMs == null || s.durationMs <= 0) continue;
+      if (!buckets[s.name]) buckets[s.name] = [];
+      buckets[s.name].push(s.durationMs);
+    }
+  }
+  const medians = {};
+  for (const [name, list] of Object.entries(buckets)) {
+    const sorted = [...list].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    medians[name] = sorted.length % 2 === 0 ? Math.round((sorted[mid - 1] + sorted[mid]) / 2) : sorted[mid];
+  }
+  return medians;
+}
+
+export function describeRunProgress(run, topology, stepEstimates = {}, nowMs = Date.now()) {
+  const stages = topology?.stages || [];
+  const val = extractValidacion(run);
+  const conf = extractConflictos(run);
+  const bloqueantes = normalizeBloqueantes(val, conf);
+  const bucket = columnForRun(run);
+
+  const stageSummaries = [];
+  const stepperSteps = [];
+  let activeStepsTotal = 0;
+  let activeStepsDone = 0;
+  let plannedStageCount = 0;
+  let currentStep = null;
+  let currentStage = null;
+
+  for (const stage of stages) {
+    const defs = stage.steps || [];
+    if (stage.status === "planned" || stage.status === "manual") {
+      plannedStageCount += 1;
+      stageSummaries.push({
+        id: stage.id,
+        label: stage.label,
+        status: stage.status,
+        done: 0,
+        total: defs.length,
+      });
+      for (const def of defs) {
+        stepperSteps.push({
+          id: def.id,
+          label: def.label,
+          kind: def.kind,
+          stageId: stage.id,
+          stageLabel: stage.label,
+          stageStatus: stage.status,
+          status: "planned",
+          model: null,
+          durationMs: null,
+        });
+      }
+      continue;
+    }
+
+    let stageTotal = 0;
+    let stageDone = 0;
+    let stageHasLive = false;
+
+    for (const def of defs) {
+      const live = findStep(run, def.id);
+      const status = resolveStepStatus(def, live, run, stage.status);
+      const model = shortModelName(live?.metrics?.models?.[0]);
+      const stepElapsed = live
+        ? liveElapsedMs(live.startedAt, live.endedAt, live.durationMs, nowMs)
+        : null;
+
+      // Exclude planned future steps and untriggered conditionals from live progress denominator
+      const isPlannedStep = def.status === "planned";
+      const includeInProgress = !isPlannedStep && (!def.conditional || Boolean(live) || status === "waiting");
+      if (includeInProgress) {
+        stageTotal += 1;
+        activeStepsTotal += 1;
+        if (status === "completed") {
+          stageDone += 1;
+          activeStepsDone += 1;
+        }
+        stepperSteps.push({
+          id: def.id,
+          label: def.label,
+          kind: def.kind,
+          stageId: stage.id,
+          stageLabel: stage.label,
+          stageStatus: stage.status,
+          status,
+          model,
+          durationMs: stepElapsed,
+          tokensIn: live?.metrics ? uncachedIn(live.metrics) : 0,
+          tokensOut: live?.metrics?.outputTokens || 0,
+        });
+      } else if (isPlannedStep) {
+        stepperSteps.push({
+          id: def.id,
+          label: def.label,
+          kind: def.kind,
+          stageId: stage.id,
+          stageLabel: stage.label,
+          stageStatus: "planned",
+          status: "planned",
+          model: null,
+          durationMs: null,
+        });
+      }
+
+      if (status === "waiting" || status === "running") {
+        stageHasLive = true;
+        // Waiting on human always wins priority over any other step
+        if (!currentStep || status === "waiting") {
+          currentStep = {
+            id: def.id,
+            label: def.label,
+            kind: def.kind,
+            status,
+            model,
+            elapsedMs: stepElapsed,
+            estimateMs: stepEstimates[def.id] ?? null,
+          };
+          currentStage = stage;
+        }
+      }
+    }
+
+    stageSummaries.push({
+      id: stage.id,
+      label: stage.label,
+      status: stageHasLive
+        ? "live"
+        : stageDone === stageTotal && stageTotal > 0
+          ? "completed"
+          : "pending",
+      done: stageDone,
+      total: stageTotal,
+    });
+  }
+
+  // Fallback current step for non-live runs
+  if (!currentStep && stepperSteps.length > 0) {
+    const failed = stepperSteps.find((s) => s.status === "failed");
+    const lastDone = [...stepperSteps].reverse().find((s) => s.status === "completed");
+    const firstPending = stepperSteps.find((s) => s.status === "pending");
+    const pick = failed || (bucket === "done" ? lastDone : firstPending || lastDone);
+    if (pick) {
+      currentStep = {
+        id: pick.id,
+        label: pick.label,
+        kind: pick.kind,
+        status: pick.status,
+        model: pick.model,
+        elapsedMs: pick.durationMs,
+        estimateMs: stepEstimates[pick.id] ?? null,
+      };
+    }
+  }
+
+  // Collect active/last agent model across the run
+  const usedModels = [];
+  for (const s of allStepsOf(run)) {
+    for (const m of s?.metrics?.models || []) {
+      const sm = shortModelName(m);
+      if (sm && !usedModels.includes(sm)) usedModels.push(sm);
+    }
+  }
+
+  const assignedAgent =
+    currentStep?.status === "waiting"
+      ? "Tú (revisión)"
+      : currentStep?.status === "running" && currentStep?.kind === "deterministic"
+        ? "Código · 0 tok"
+        : currentStep?.model || usedModels[usedModels.length - 1] || (run.workflow === "factory" ? "gemini-helium-high" : "Agente");
+
+  const remainingActiveSteps = Math.max(0, activeStepsTotal - activeStepsDone);
+  const pct = activeStepsTotal > 0 ? Math.round((activeStepsDone / activeStepsTotal) * 100) : 0;
+
+  // Estimate remaining time for active stage only (honest — ignores unbuilt planned stages)
+  let etaMs = null;
+  let etaLabel = "—";
+  if (bucket === "needs_you") {
+    etaLabel = "Depende de ti";
+  } else if (bucket === "running") {
+    let sum = 0;
+    let knownAny = false;
+    for (const s of stepperSteps) {
+      if (s.stageStatus === "planned") continue;
+      if (s.status === "running") {
+        const est = stepEstimates[s.id];
+        if (est != null) {
+          knownAny = true;
+          sum += Math.max(0, est - (s.durationMs || 0));
+        }
+      } else if (s.status === "pending") {
+        const est = stepEstimates[s.id];
+        if (est != null) {
+          knownAny = true;
+          sum += est;
+        }
+      }
+    }
+    if (knownAny) {
+      etaMs = sum;
+      etaLabel = sum <= 2000 ? "ya casi…" : `~${fmtMs(sum)}`;
+    } else {
+      etaLabel = "calculando…";
+    }
+  } else if (bucket === "done") {
+    etaLabel = "Completado";
+  } else {
+    etaLabel = "Detenido";
+  }
+
+  const elapsedMs = liveElapsedMs(run.startedAt, run.endedAt, run.durationMs, nowMs);
+
+  let remainingText = "";
+  if (bucket === "needs_you") {
+    remainingText =
+      bloqueantes.length > 0
+        ? `${bloqueantes.length} decisión${bloqueantes.length === 1 ? "" : "es"} pendiente${bloqueantes.length === 1 ? "" : "s"}`
+        : "Tu confirmación";
+  } else if (bucket === "running") {
+    remainingText =
+      remainingActiveSteps === 0
+        ? "Cerrando etapa…"
+        : `${remainingActiveSteps} paso${remainingActiveSteps === 1 ? "" : "s"} activo${remainingActiveSteps === 1 ? "" : "s"} restante${remainingActiveSteps === 1 ? "" : "s"}`;
+  } else if (bucket === "done") {
+    remainingText =
+      plannedStageCount > 0
+        ? `Completado (${plannedStageCount} estaciones futuras)`
+        : "Todo completado";
+  } else {
+    remainingText = "Run detenido";
+  }
+
+  return {
+    bucket,
+    stageSummaries,
+    stepperSteps,
+    currentStage,
+    currentStep,
+    activeStepsDone,
+    activeStepsTotal,
+    remainingActiveSteps,
+    plannedStageCount,
+    pct,
+    assignedAgent,
+    usedModels,
+    elapsedMs,
+    etaMs,
+    etaLabel,
+    remainingText,
+    bloqueantes,
+    firstBlocker: bloqueantes[0] || null,
+  };
+}

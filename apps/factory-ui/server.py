@@ -1,0 +1,920 @@
+#!/usr/bin/env python3
+"""Local web UI (v0) for T3 Code workflows — focused on the factory workflow.
+
+Listens only on 127.0.0.1:4319. Reads ~/.t3/userdata/statev2.sqlite in read-only mode
+and delegates mutations (signal / start / cancel) to the official `t3 workflow` CLI.
+Zero external dependencies (Python 3 stdlib only).
+"""
+
+from __future__ import annotations
+
+import json
+import mimetypes
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+from datetime import datetime
+from http import HTTPStatus
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+from urllib.parse import parse_qs, urlparse
+
+HOST = os.environ.get("FACTORY_UI_HOST", "127.0.0.1")
+PORT = int(os.environ.get("FACTORY_UI_PORT", "4319"))
+T3_HOME = Path(os.environ.get("T3CODE_HOME", Path.home() / ".t3"))
+DB_PATH = T3_HOME / "userdata" / "statev2.sqlite"
+T3_BIN = Path(os.environ.get("T3_BIN", T3_HOME / "bin" / "t3"))
+BD_BIN = Path(os.environ.get("BD_BIN", "/opt/homebrew/bin/bd"))
+STATIC_DIR = Path(__file__).resolve().parent
+DIST_DIR = STATIC_DIR / "dist"
+TOPOLOGY_PATH = T3_HOME / "workflows" / "factory" / "topology.json"
+FACTORY_RUNS_DIR = T3_HOME / "factory-runs"
+SAFE_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
+BEAD_ID_RE = re.compile(r"^[a-zA-Z0-9._-]{1,80}$")
+
+
+SECRET_PATTERNS = [
+    (re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----"), "[REDACTED_PRIVATE_KEY]"),
+    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
+    (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_KEY]"),
+    (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
+    (re.compile(r"\bAKIA[0-9A-Z]{16}\b"), "[REDACTED_AWS_KEY]"),
+    (re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"), "[REDACTED_SLACK_TOKEN]"),
+    (re.compile(r"(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}", re.I), r"\1[REDACTED_BEARER]"),
+    (re.compile(r"""((?:api[_-]?key|token|secret|password|passwd)["']?\s*[:=]\s*["']?)[^\s"',;}{]{8,}""", re.I), r"\1[REDACTED]"),
+]
+
+
+def redact_secrets(text: str) -> str:
+    out = str(text)
+    for pat, repl in SECRET_PATTERNS:
+        out = pat.sub(repl, out)
+    return out
+
+
+def redact_value(val: Any, depth: int = 0) -> Any:
+    if depth > 10 or val is None:
+        return val
+    if isinstance(val, str):
+        return redact_secrets(val)
+    if isinstance(val, list):
+        return [redact_value(v, depth + 1) for v in val]
+    if isinstance(val, dict):
+        return {k: redact_value(v, depth + 1) for k, v in val.items()}
+    return val
+
+
+def append_feedback(root_run_id: str, entry: dict[str, Any]) -> None:
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id) or ".." in root_run_id:
+        return
+    try:
+        run_dir = (FACTORY_RUNS_DIR / root_run_id).resolve()
+        base = FACTORY_RUNS_DIR.resolve()
+        if not str(run_dir).startswith(str(base) + os.sep):
+            return
+        run_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        fb_path = run_dir / "feedback.jsonl"
+        record = redact_value({"ts": datetime.utcnow().isoformat() + "Z", "rootRunId": root_run_id, **entry})
+        with fb_path.open("a", encoding="utf-8") as fh:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+        try:
+            os.chmod(fb_path, 0o600)
+        except OSError:
+            pass
+    except Exception:
+        pass
+
+
+def list_run_artifacts(root_run_id: str) -> list[dict[str, Any]]:
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id):
+        return []
+    base = FACTORY_RUNS_DIR.resolve()
+    run_dir = (base / root_run_id).resolve()
+    if not str(run_dir).startswith(str(base) + os.sep) or not run_dir.exists():
+        return []
+    items: list[dict[str, Any]] = []
+    for p in sorted(run_dir.rglob("*")):
+        if p.is_file():
+            try:
+                items.append(
+                    {
+                        "path": str(p.relative_to(run_dir)),
+                        "bytes": p.stat().st_size,
+                    }
+                )
+            except OSError:
+                pass
+    return items
+
+
+def reconstruct_truncated_json(head_str: str, tail_str: str | None) -> Any:
+    if not tail_str:
+        return head_str
+    clean_head = head_str.rstrip("…")
+    clean_tail = tail_str.strip()
+    if clean_tail.startswith("[Earlier output truncated]"):
+        clean_tail = clean_tail[len("[Earlier output truncated]") :].lstrip("\n")
+    # Try finding a substantial overlap between the end of clean_head and clean_tail
+    probe_len = min(200, len(clean_head))
+    if probe_len >= 40:
+        anchor = clean_head[-probe_len:]
+        idx = clean_tail.find(anchor)
+        if idx != -1:
+            merged = clean_head + clean_tail[idx + len(anchor) :]
+            try:
+                return json.loads(merged)
+            except Exception:
+                pass
+    # Fallback: try finding shorter anchor inside clean_head near the tail
+    for size in (120, 80, 48):
+        if len(clean_head) < size:
+            continue
+        anchor = clean_head[-size:]
+        idx = clean_tail.find(anchor)
+        if idx != -1:
+            merged = clean_head + clean_tail[idx + len(anchor) :]
+            try:
+                return json.loads(merged)
+            except Exception:
+                pass
+    return head_str
+
+
+def load_submit_tails(conn: sqlite3.Connection, thread_ids: list[str]) -> dict[str, str]:
+    if not thread_ids:
+        return {}
+    tails: dict[str, str] = {}
+    t_ph = ",".join("?" for _ in thread_ids)
+    try:
+        rows = conn.execute(
+            f"""
+            SELECT thread_id, json_extract(payload_json, '$.input.json') AS raw_json
+            FROM orchestration_v2_projection_turn_items
+            WHERE thread_id IN ({t_ph})
+              AND type = 'dynamic_tool'
+              AND json_extract(payload_json, '$.toolName') LIKE '%t3_submit_output%'
+            ORDER BY ordinal ASC
+            """,
+            thread_ids,
+        ).fetchall()
+        for row in rows:
+            if isinstance(row["raw_json"], str) and row["raw_json"]:
+                tails[row["thread_id"]] = row["raw_json"]
+    except sqlite3.Error:
+        pass
+    return tails
+
+
+def parse_json(raw: str | None) -> Any:
+    if not raw:
+        return None
+    try:
+        val = json.loads(raw)
+        # Some T3 engine columns (e.g. workflow_steps.result_json) store double-encoded JSON strings
+        if isinstance(val, str):
+            stripped = val.strip()
+            if (stripped.startswith("{") and stripped.endswith("}")) or (
+                stripped.startswith("[") and stripped.endswith("]")
+            ):
+                try:
+                    return json.loads(stripped)
+                except Exception:
+                    return val
+        return val
+    except Exception:
+        return raw
+
+
+def iso_diff_ms(start: str | None, end: str | None) -> int | None:
+    if not start or not end:
+        return None
+    try:
+        s = datetime.fromisoformat(start.replace("Z", "+00:00"))
+        e = datetime.fromisoformat(end.replace("Z", "+00:00"))
+        return max(0, int((e - s).total_seconds() * 1000))
+    except Exception:
+        return None
+
+
+def connect_ro() -> sqlite3.Connection:
+    uri = f"file:{DB_PATH}?mode=ro"
+    conn = sqlite3.connect(uri, uri=True, timeout=3.0)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def run_t3_cli(args: list[str], timeout: int = 20) -> tuple[int, str, str]:
+    cmd = [str(T3_BIN), *args]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return proc.returncode, proc.stdout.strip(), proc.stderr.strip()
+
+
+def load_open_questions_cli() -> tuple[bool, list[dict[str, Any]]]:
+    try:
+        code, out, _ = run_t3_cli(["workflow", "questions", "--json"], timeout=6)
+        if code == 0:
+            if not out:
+                return True, []
+            parsed = json.loads(out)
+            if isinstance(parsed, list):
+                return True, parsed
+            if isinstance(parsed, dict) and isinstance(parsed.get("questions"), list):
+                return True, parsed["questions"]
+    except Exception:
+        pass
+    return False, []
+
+
+def load_runs(workflow_filter: str | None = None) -> dict[str, Any]:
+    if not DB_PATH.exists():
+        return {"runs": [], "projects": [], "error": f"No existe {DB_PATH}"}
+
+    cli_ok, cli_questions = load_open_questions_cli()
+    questions_by_run: dict[str, list[dict[str, Any]]] = {}
+    for q in cli_questions:
+        rid = q.get("runId") or q.get("run_id")
+        if rid:
+            questions_by_run.setdefault(rid, []).append(q)
+
+    with connect_ro() as conn:
+        # Projects list for the "Nueva tarea" form
+        projects: list[dict[str, str]] = []
+        try:
+            for row in conn.execute(
+                "SELECT project_id, title, workspace_root FROM projection_projects ORDER BY title"
+            ):
+                projects.append(
+                    {
+                        "id": row["project_id"],
+                        "title": row["title"],
+                        "path": row["workspace_root"],
+                    }
+                )
+        except sqlite3.Error:
+            pass
+
+        # Workflow runs
+        sql = """
+            SELECT run_id, workflow, version, idempotency_key, title, status, detail,
+                   result_json, input_json, pauses, started_at, updated_at, ended_at,
+                   tags_json, subject_key, subject_url, parent_run_id, parent_wait
+            FROM workflow_runs
+        """
+        params: list[Any] = []
+        if workflow_filter:
+            sql += " WHERE workflow = ? OR parent_run_id IN (SELECT run_id FROM workflow_runs WHERE workflow = ?)"
+            params.extend([workflow_filter, workflow_filter])
+        sql += " ORDER BY started_at DESC LIMIT 120"
+
+        run_rows = conn.execute(sql, params).fetchall()
+        run_ids = [r["run_id"] for r in run_rows]
+
+        steps_by_run: dict[str, list[dict[str, Any]]] = {}
+        waits_by_run: dict[str, list[dict[str, Any]]] = {}
+
+        if run_ids:
+            placeholders = ",".join("?" for _ in run_ids)
+
+            step_rows = conn.execute(
+                f"""
+                SELECT run_id, name, kind, status, attempts, detail, thread_id, turn_id,
+                       started_at, ended_at, result_json, said
+                FROM workflow_steps
+                WHERE run_id IN ({placeholders})
+                ORDER BY started_at ASC
+                """,
+                run_ids,
+            ).fetchall()
+
+            # Enrich agent steps with exact token metrics AND full untruncated output keyed by turn_id
+            # (fixes +7.2% token double-counting when tech-lead and tech-lead-fix share a thread_id).
+            turn_ids = sorted({r["turn_id"] for r in step_rows if r["turn_id"]})
+            thread_ids = sorted({r["thread_id"] for r in step_rows if r["thread_id"]})
+            metrics_by_turn: dict[str, dict[str, Any]] = {}
+            outputs_by_turn: dict[str, Any] = {}
+            metrics_by_thread: dict[str, dict[str, Any]] = {}
+            submit_tails = load_submit_tails(conn, thread_ids)
+
+            def _accumulate(bucket: dict[str, Any], tr: sqlite3.Row) -> None:
+                payload = parse_json(tr["payload_json"])
+                if not isinstance(payload, dict):
+                    return
+                turn_usage = payload.get("turnTokenUsage") or {}
+                tok_usage = payload.get("tokenUsage") or {}
+                bucket["turns"] += 1
+                bucket["inputTokens"] += int(turn_usage.get("inputTokens") or tok_usage.get("inputTokens") or 0)
+                bucket["cachedInputTokens"] += int(
+                    turn_usage.get("cachedInputTokens") or tok_usage.get("cachedInputTokens") or 0
+                )
+                bucket["outputTokens"] += int(turn_usage.get("outputTokens") or tok_usage.get("outputTokens") or 0)
+                bucket["reasoningTokens"] += int(
+                    turn_usage.get("reasoningTokens") or tok_usage.get("reasoningOutputTokens") or 0
+                )
+                if tok_usage.get("usedTokens") is not None:
+                    bucket["usedTokens"] = tok_usage.get("usedTokens")
+                if tok_usage.get("maxTokens") is not None:
+                    bucket["maxTokens"] = tok_usage.get("maxTokens")
+                for model in turn_usage.get("models") or []:
+                    if model not in bucket["models"]:
+                        bucket["models"].append(model)
+                dur = iso_diff_ms(tr["started_at"], tr["completed_at"])
+                if dur is not None:
+                    bucket["turnDurationMs"] += dur
+
+            def _empty_metrics() -> dict[str, Any]:
+                return {
+                    "inputTokens": 0,
+                    "cachedInputTokens": 0,
+                    "outputTokens": 0,
+                    "reasoningTokens": 0,
+                    "usedTokens": None,
+                    "maxTokens": None,
+                    "models": [],
+                    "turnDurationMs": 0,
+                    "turns": 0,
+                }
+
+            if turn_ids:
+                r_ph = ",".join("?" for _ in turn_ids)
+                for orow in conn.execute(
+                    f"""
+                    SELECT run_id, json_extract(payload_json, '$.output.value') AS output_value
+                    FROM orchestration_v2_projection_runs
+                    WHERE run_id IN ({r_ph})
+                    """,
+                    turn_ids,
+                ).fetchall():
+                    if orow["output_value"] is not None:
+                        outputs_by_turn[orow["run_id"]] = parse_json(orow["output_value"])
+
+                for tr in conn.execute(
+                    f"""
+                    SELECT ra.run_id AS turn_id, pt.started_at, pt.completed_at, pt.payload_json
+                    FROM orchestration_v2_projection_run_attempts ra
+                    JOIN orchestration_v2_projection_provider_turns pt
+                      ON pt.run_attempt_id = ra.attempt_id
+                    WHERE ra.run_id IN ({r_ph})
+                    ORDER BY ra.attempt_ordinal ASC, pt.ordinal ASC
+                    """,
+                    turn_ids,
+                ).fetchall():
+                    _accumulate(metrics_by_turn.setdefault(tr["turn_id"], _empty_metrics()), tr)
+
+            # Fallback only for legacy steps without turn_id (skip shared-thread follow-ups like tech-lead-fix)
+            legacy_thread_ids = sorted(
+                {
+                    r["thread_id"]
+                    for r in step_rows
+                    if r["thread_id"] and not r["turn_id"] and r["name"] != "tech-lead-fix"
+                }
+            )
+            if legacy_thread_ids:
+                t_ph = ",".join("?" for _ in legacy_thread_ids)
+                for tr in conn.execute(
+                    f"""
+                    SELECT thread_id, started_at, completed_at, payload_json
+                    FROM orchestration_v2_projection_provider_turns
+                    WHERE thread_id IN ({t_ph})
+                    ORDER BY ordinal ASC
+                    """,
+                    legacy_thread_ids,
+                ).fetchall():
+                    _accumulate(metrics_by_thread.setdefault(tr["thread_id"], _empty_metrics()), tr)
+
+            for sr in step_rows:
+                tid = sr["thread_id"]
+                turn_id = sr["turn_id"]
+                metrics = metrics_by_turn.get(turn_id) if turn_id else (metrics_by_thread.get(tid) if tid else None)
+                if turn_id and turn_id in outputs_by_turn:
+                    parsed_result = outputs_by_turn[turn_id]
+                else:
+                    parsed_result = parse_json(sr["result_json"])
+                    if isinstance(parsed_result, str) and parsed_result.lstrip().startswith("{"):
+                        parsed_result = reconstruct_truncated_json(
+                            parsed_result, submit_tails.get(tid) if tid else None
+                        )
+                steps_by_run.setdefault(sr["run_id"], []).append(
+                    {
+                        "name": sr["name"],
+                        "kind": sr["kind"],
+                        "status": sr["status"],
+                        "attempts": sr["attempts"],
+                        "detail": sr["detail"],
+                        "hasThread": bool(tid),
+                        "turnId": turn_id,
+                        "startedAt": sr["started_at"],
+                        "endedAt": sr["ended_at"],
+                        "durationMs": iso_diff_ms(sr["started_at"], sr["ended_at"]),
+                        "result": parsed_result,
+                        "said": sr["said"],
+                        "metrics": metrics,
+                    }
+                )
+
+            wait_rows = conn.execute(
+                f"""
+                SELECT run_id, name, workflow, request_json, deadline, opened_at
+                FROM workflow_waits
+                WHERE run_id IN ({placeholders})
+                  AND signalled_at IS NULL
+                  AND watch_json IS NULL
+                  AND name NOT LIKE 'agent/%'
+                  AND name NOT LIKE 'sleep/%'
+                  AND name NOT LIKE 'invoke/%'
+                ORDER BY opened_at ASC
+                """,
+                run_ids,
+            ).fetchall()
+            for wr in wait_rows:
+                waits_by_run.setdefault(wr["run_id"], []).append(
+                    {
+                        "name": wr["name"],
+                        "request": parse_json(wr["request_json"]),
+                        "deadline": wr["deadline"],
+                        "openedAt": wr["opened_at"],
+                    }
+                )
+
+        runs: list[dict[str, Any]] = []
+        for r in run_rows:
+            rid = r["run_id"]
+            steps = steps_by_run.get(rid, [])
+            total_in = sum((s["metrics"] or {}).get("inputTokens", 0) for s in steps)
+            total_cached = sum((s["metrics"] or {}).get("cachedInputTokens", 0) for s in steps)
+            total_out = sum((s["metrics"] or {}).get("outputTokens", 0) for s in steps)
+
+            # Prefer CLI questions (public contract) for ask(), and also expose custom wait() gates (e.g. revision-humana)
+            open_waits: list[dict[str, Any]] = []
+            seen_wait_names: set[str] = set()
+            if cli_ok:
+                for q in questions_by_run.get(rid, []):
+                    req = q.get("request") if isinstance(q.get("request"), dict) else q
+                    w_name = q.get("name") or q.get("wait") or q.get("step")
+                    if w_name:
+                        seen_wait_names.add(w_name)
+                    open_waits.append(
+                        {
+                            "name": w_name,
+                            "kind": "ask",
+                            "title": req.get("title") or req.get("question") or "Pregunta pendiente",
+                            "choices": req.get("choices") or [],
+                            "data": req.get("data"),
+                            "deadline": req.get("deadline") or q.get("deadline") or q.get("timeoutAt"),
+                            "openedAt": q.get("askedAt") or q.get("openedAt"),
+                            "raw": q,
+                        }
+                    )
+            for w in waits_by_run.get(rid, []):
+                if w["name"] in seen_wait_names:
+                    continue
+                req = w["request"] if isinstance(w["request"], dict) else {}
+                # If CLI worked, only expose non-ask durable wait() gates (e.g. revision-humana)
+                if cli_ok and req.get("choices"):
+                    continue
+                if not cli_ok and not req.get("choices") and w["name"] not in ("revision-humana", "approval"):
+                    continue
+                if cli_ok and not req.get("choices") and w["name"] not in ("revision-humana", "approval"):
+                    continue
+                open_waits.append(
+                    {
+                        "name": w["name"],
+                        "kind": "ask" if req.get("choices") else "wait",
+                        "title": req.get("title") or w["name"],
+                        "choices": req.get("choices") or [],
+                        "data": req.get("data"),
+                        "deadline": w["deadline"],
+                        "openedAt": w["openedAt"],
+                        "raw": w,
+                    }
+                )
+
+            runs.append(
+                {
+                    "runId": rid,
+                    "workflow": r["workflow"],
+                    "version": r["version"],
+                    "key": r["idempotency_key"],
+                    "title": r["title"],
+                    "status": r["status"],
+                    "detail": r["detail"],
+                    "tags": parse_json(r["tags_json"]) or [],
+                    "pauses": r["pauses"],
+                    "parentRunId": r["parent_run_id"],
+                    "parentWait": r["parent_wait"],
+                    "startedAt": r["started_at"],
+                    "updatedAt": r["updated_at"],
+                    "endedAt": r["ended_at"],
+                    "durationMs": iso_diff_ms(r["started_at"], r["ended_at"]),
+                    "input": parse_json(r["input_json"]),
+                    "result": parse_json(r["result_json"]),
+                    "steps": steps,
+                    "openWaits": [
+                        {**w, "waitRunId": rid} for w in open_waits
+                    ],
+                    "totals": {
+                        "inputTokens": total_in,
+                        "cachedInputTokens": total_cached,
+                        "outputTokens": total_out,
+                    },
+                }
+            )
+
+        # Roll up child runs (e.g. `pre-check`) into their parent `factory` run
+        by_id = {r["runId"]: r for r in runs}
+        children_by_parent: dict[str, list[dict[str, Any]]] = {}
+        for r in runs:
+            pid = r.get("parentRunId")
+            if pid and pid in by_id:
+                children_by_parent.setdefault(pid, []).append(r)
+
+        top_runs: list[dict[str, Any]] = []
+        for r in runs:
+            pid = r.get("parentRunId")
+            if pid and pid in by_id:
+                continue
+            children = sorted(
+                children_by_parent.get(r["runId"], []),
+                key=lambda c: c.get("startedAt") or "",
+            )
+            if children:
+                # Attach child runs for drill-down + bubble up steps, openWaits & token totals
+                r["children"] = children
+                merged_steps = list(r["steps"])
+                merged_waits = list(r["openWaits"])
+                in_sum = r["totals"]["inputTokens"]
+                cache_sum = r["totals"]["cachedInputTokens"]
+                out_sum = r["totals"]["outputTokens"]
+                for ch in children:
+                    for s in ch["steps"]:
+                        merged_steps.append({**s, "group": ch["workflow"], "childRunId": ch["runId"]})
+                    for w in ch["openWaits"]:
+                        merged_waits.append({**w, "group": ch["workflow"]})
+                    in_sum += ch["totals"]["inputTokens"]
+                    cache_sum += ch["totals"]["cachedInputTokens"]
+                    out_sum += ch["totals"]["outputTokens"]
+                r["childSteps"] = merged_steps
+                r["openWaits"] = merged_waits
+                r["totals"] = {
+                    "inputTokens": in_sum,
+                    "cachedInputTokens": cache_sum,
+                    "outputTokens": out_sum,
+                }
+            else:
+                r["children"] = []
+            top_runs.append(r)
+
+    return {"runs": top_runs, "projects": projects}
+
+
+def known_project_paths() -> set[str]:
+    if not DB_PATH.exists():
+        return set()
+    try:
+        with connect_ro() as conn:
+            return {
+                r["workspace_root"]
+                for r in conn.execute("SELECT workspace_root FROM projection_projects")
+                if r["workspace_root"]
+            }
+    except sqlite3.Error:
+        return set()
+
+
+def load_beads(project_path: str) -> dict[str, Any]:
+    if project_path not in known_project_paths():
+        return {"beads": [], "error": "Proyecto no registrado en T3"}
+    proj = Path(project_path)
+    if not (proj / ".beads").exists():
+        return {"beads": [], "hasBeads": False}
+    if not BD_BIN.exists():
+        return {"beads": [], "hasBeads": True, "error": f"No se encontró bd en {BD_BIN}"}
+    try:
+        proc = subprocess.run(
+            [str(BD_BIN), "list", "--status", "open", "--json"],
+            cwd=str(proj),
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return {"beads": [], "hasBeads": True, "error": proc.stderr.strip() or proc.stdout.strip()}
+        raw = json.loads(proc.stdout)
+        items = raw if isinstance(raw, list) else []
+        beads = [
+            {
+                "id": b.get("id", ""),
+                "title": b.get("title", ""),
+                "priority": b.get("priority"),
+                "type": b.get("issue_type") or b.get("type") or "",
+            }
+            for b in items
+            if isinstance(b, dict) and b.get("id")
+        ]
+        beads.sort(key=lambda b: (b["priority"] if b["priority"] is not None else 99, b["id"]))
+        return {"beads": beads, "hasBeads": True}
+    except Exception as exc:
+        return {"beads": [], "hasBeads": True, "error": str(exc)}
+
+
+def load_bead_detail(project_path: str, bead_id: str) -> dict[str, Any]:
+    if project_path not in known_project_paths():
+        raise ValueError("Proyecto no registrado en T3")
+    if not BEAD_ID_RE.match(bead_id):
+        raise ValueError("ID de bead inválido")
+    if not BD_BIN.exists():
+        raise FileNotFoundError(f"No se encontró bd en {BD_BIN}")
+    proc = subprocess.run(
+        [str(BD_BIN), "show", bead_id],
+        cwd=project_path,
+        capture_output=True,
+        text=True,
+        timeout=10,
+    )
+    if proc.returncode != 0:
+        raise RuntimeError(proc.stderr.strip() or proc.stdout.strip() or "No se pudo leer el bead")
+    text = proc.stdout.strip()
+    parent_id = None
+    # Automatically attach parent epic context when present
+    m = re.search(r"PARENT\s+↑\s+[○◐●]\s+([a-zA-Z0-9._-]+):", text)
+    if m:
+        candidate = m.group(1)
+        if candidate != bead_id and BEAD_ID_RE.match(candidate):
+            try:
+                p_proc = subprocess.run(
+                    [str(BD_BIN), "show", candidate],
+                    cwd=project_path,
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                )
+                if p_proc.returncode == 0 and p_proc.stdout.strip():
+                    parent_id = candidate
+                    text = f"{text}\n\n--- CONTEXTO DE LA ÉPICA PADRE ({candidate}) ---\n{p_proc.stdout.strip()}"
+            except Exception:
+                pass
+    return {"id": bead_id, "parentId": parent_id, "text": text}
+
+
+def is_local_request(handler: BaseHTTPRequestHandler) -> bool:
+    host = (handler.headers.get("Host") or "").split(":")[0]
+    if host not in {"127.0.0.1", "localhost", ""}:
+        return False
+    origin = handler.headers.get("Origin")
+    if origin:
+        parsed = urlparse(origin)
+        if parsed.hostname not in {"127.0.0.1", "localhost"}:
+            return False
+    return True
+
+
+class FactoryUIHandler(BaseHTTPRequestHandler):
+    def log_message(self, fmt: str, *args: Any) -> None:
+        sys.stderr.write(f"[factory-ui] {self.address_string()} - {fmt % args}\n")
+
+    def send_json(self, code: int, payload: Any) -> None:
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(code)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def read_json_body(self) -> dict[str, Any]:
+        length = int(self.headers.get("Content-Length") or "0")
+        if length <= 0 or length > 2_000_000:
+            raise ValueError("Cuerpo JSON vacío o demasiado grande")
+        data = json.loads(self.rfile.read(length).decode("utf-8"))
+        if not isinstance(data, dict):
+            raise ValueError("Se esperaba un objeto JSON")
+        return data
+
+    def do_GET(self) -> None:
+        if not is_local_request(self):
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "Solo acceso local"})
+
+        parsed = urlparse(self.path)
+        if parsed.path == "/api/topology":
+            if not TOPOLOGY_PATH.exists():
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Falta topology.json"})
+            try:
+                return self.send_json(HTTPStatus.OK, json.loads(TOPOLOGY_PATH.read_text("utf-8")))
+            except Exception as exc:
+                return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        if parsed.path in {"/", "/index.html"}:
+            index_file = DIST_DIR / "index.html" if (DIST_DIR / "index.html").exists() else STATIC_DIR / "index.html"
+            if not index_file.exists():
+                return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Falta index.html"})
+            data = index_file.read_bytes()
+            self.send_response(HTTPStatus.OK)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Cache-Control", "no-store")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
+        if parsed.path.startswith("/assets/") and DIST_DIR.exists():
+            rel = parsed.path.lstrip("/")
+            candidate = (DIST_DIR / rel).resolve()
+            if str(candidate).startswith(str(DIST_DIR.resolve())) and candidate.is_file():
+                ctype, _ = mimetypes.guess_type(str(candidate))
+                data = candidate.read_bytes()
+                self.send_response(HTTPStatus.OK)
+                self.send_header("Content-Type", ctype or "application/octet-stream")
+                self.send_header("Content-Length", str(len(data)))
+                self.send_header("Cache-Control", "no-store")
+                self.end_headers()
+                self.wfile.write(data)
+                return
+            return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Asset no encontrado"})
+
+        if parsed.path == "/api/runs":
+            qs = parse_qs(parsed.query)
+            wf = (qs.get("workflow") or [""])[0].strip() or None
+            try:
+                return self.send_json(HTTPStatus.OK, load_runs(wf))
+            except Exception as exc:
+                return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
+
+        if parsed.path == "/api/beads":
+            qs = parse_qs(parsed.query)
+            project = (qs.get("project") or [""])[0].strip()
+            if not project:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta project"})
+            return self.send_json(HTTPStatus.OK, load_beads(project))
+
+        if parsed.path == "/api/bead":
+            qs = parse_qs(parsed.query)
+            project = (qs.get("project") or [""])[0].strip()
+            bead_id = (qs.get("id") or [""])[0].strip()
+            if not project or not bead_id:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Faltan project o id"})
+            try:
+                return self.send_json(HTTPStatus.OK, load_bead_detail(project, bead_id))
+            except ValueError as exc:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+            except Exception as exc:
+                return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": str(exc)})
+
+        if parsed.path == "/api/artifacts":
+            qs = parse_qs(parsed.query)
+            run_id = (qs.get("runId") or [""])[0].strip()
+            if not run_id:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta runId"})
+            return self.send_json(HTTPStatus.OK, {"runId": run_id, "artifacts": list_run_artifacts(run_id)})
+
+        if parsed.path == "/api/health":
+            return self.send_json(
+                HTTPStatus.OK,
+                {
+                    "ok": True,
+                    "dbExists": DB_PATH.exists(),
+                    "t3BinExists": T3_BIN.exists(),
+                },
+            )
+
+        self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada"})
+
+    def do_POST(self) -> None:
+        if not is_local_request(self):
+            return self.send_json(HTTPStatus.FORBIDDEN, {"error": "Solo acceso local"})
+
+        parsed = urlparse(self.path)
+        try:
+            body = self.read_json_body()
+        except Exception as exc:
+            return self.send_json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+
+        if parsed.path == "/api/signal":
+            run_id = str(body.get("runId") or "").strip()
+            wait_name = str(body.get("wait") or "").strip()
+            choice = str(body.get("choice") or "").strip()
+            reason = str(body.get("reason") or "").strip()
+            if not run_id or not wait_name or not choice:
+                return self.send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": "Faltan runId, wait o choice"}
+                )
+            signal_payload: dict[str, str] = {"choice": choice}
+            if reason:
+                signal_payload["reason"] = reason
+            code, out, err = run_t3_cli(
+                [
+                    "workflow",
+                    "signal",
+                    json.dumps(signal_payload, ensure_ascii=False),
+                    "--run",
+                    run_id,
+                    "--wait",
+                    wait_name,
+                ]
+            )
+            if code != 0:
+                return self.send_json(
+                    HTTPStatus.BAD_GATEWAY, {"error": err or out or "Error enviando señal"}
+                )
+            return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+
+        if parsed.path == "/api/signal-raw":
+            run_id = str(body.get("runId") or "").strip()
+            root_run_id = str(body.get("rootRunId") or run_id).strip()
+            wait_name = str(body.get("wait") or "").strip()
+            value = body.get("value")
+            feedback = body.get("feedback") if isinstance(body.get("feedback"), list) else []
+            if not run_id or not wait_name or value is None:
+                return self.send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": "Faltan runId, wait o value"}
+                )
+            code, out, err = run_t3_cli(
+                [
+                    "workflow",
+                    "signal",
+                    json.dumps(value, ensure_ascii=False),
+                    "--run",
+                    run_id,
+                    "--wait",
+                    wait_name,
+                ]
+            )
+            if code != 0:
+                return self.send_json(
+                    HTTPStatus.BAD_GATEWAY, {"error": err or out or "Error enviando señal"}
+                )
+            append_feedback(
+                root_run_id,
+                {
+                    "type": "revision",
+                    "waitRunId": run_id,
+                    "wait": wait_name,
+                    "accion": value.get("accion") if isinstance(value, dict) else None,
+                    "decisiones": value.get("decisiones") if isinstance(value, dict) else [],
+                    "meta": feedback,
+                },
+            )
+            return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+
+        if parsed.path == "/api/cancel":
+            run_id = str(body.get("runId") or "").strip()
+            category = str(body.get("category") or "otro").strip()
+            note = str(body.get("note") or "").strip()
+            raw_reason = str(body.get("reason") or "").strip()
+            reason = raw_reason or (f"{category}: {note}" if note else category or "Cancelado desde Factory UI")
+            if not run_id:
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Falta runId"})
+            code, out, err = run_t3_cli(["workflow", "cancel", run_id, "--reason", reason])
+            if code != 0:
+                return self.send_json(
+                    HTTPStatus.BAD_GATEWAY, {"error": err or out or "Error cancelando run"}
+                )
+            append_feedback(
+                run_id,
+                {
+                    "type": "cancel",
+                    "category": category,
+                    "note": note,
+                    "reason": reason,
+                },
+            )
+            return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+
+        if parsed.path == "/api/start":
+            wf = str(body.get("workflow") or "factory").strip()
+            project = str(body.get("project") or "").strip()
+            task = str(body.get("task") or "").strip()
+            key = str(body.get("key") or "").strip()
+            if not wf or not project or not task or not key:
+                return self.send_json(
+                    HTTPStatus.BAD_REQUEST, {"error": "Faltan workflow, project, task o key"}
+                )
+            input_json = json.dumps({"project": project, "task": task}, ensure_ascii=False)
+            code, out, err = run_t3_cli(
+                ["workflow", "start", wf, "--input", input_json, "--key", key, "--json"]
+            )
+            if code != 0:
+                return self.send_json(
+                    HTTPStatus.BAD_GATEWAY, {"error": err or out or "Error lanzando workflow"}
+                )
+            return self.send_json(HTTPStatus.OK, {"ok": True, "run": parse_json(out) or out})
+
+        self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada"})
+
+
+def main() -> None:
+    server = ThreadingHTTPServer((HOST, PORT), FactoryUIHandler)
+    print(f"Factory UI escuchando en http://{HOST}:{PORT}")
+    print(f"SQLite (solo lectura): {DB_PATH}")
+    print(f"T3 CLI: {T3_BIN}")
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        print("\nCerrando Factory UI.")
+        server.server_close()
+
+
+if __name__ == "__main__":
+    main()

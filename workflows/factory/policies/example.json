@@ -1,0 +1,55 @@
+{
+  "baseBranch": "main",
+  "defaultChecks": ["pnpm run check:fast"],
+  "fullCheck": "pnpm run check",
+  "workerByRisk": {
+    "1": {
+      "instanceId": "opencode",
+      "model": "opencode-go/deepseek-v4.1-flash"
+    },
+    "2": {
+      "instanceId": "antigravity",
+      "model": "gemini-helium",
+      "options": [{ "id": "thought_level", "value": "high" }]
+    }
+  },
+  "riskRules": [
+    {
+      "match": [
+        "packages/contracts/**",
+        "infra/**",
+        ".github/workflows/**",
+        "package.json"
+      ],
+      "risk": 2,
+      "requiresNegativeTest": true,
+      "requiresFullCheck": true,
+      "reason": "Public contracts, infra, CI or root dependencies",
+      "checks": ["pnpm run check"]
+    },
+    {
+      "match": [
+        "packages/core/src/**",
+        "packages/core/package.json"
+      ],
+      "risk": 1,
+      "reason": "Core package unit tests",
+      "checks": ["pnpm --filter @your-org/core test"]
+    },
+    {
+      "match": ["dbt/**"],
+      "risk": 1,
+      "reason": "Optional structured check example (no shell, argv only)",
+      "structuredChecks": [
+        {
+          "label": "dbt test (duckdb unit)",
+          "bin": "dbt",
+          "args": ["test", "--target", "duckdb", "--select", "test_type:unit", "--profiles-dir", "."],
+          "cwd": "dbt",
+          "copyIfMissing": [["dbt/profiles.example.yml", "dbt/profiles.yml"]],
+          "timeoutMs": 300000
+        }
+      ]
+    }
+  ]
+}

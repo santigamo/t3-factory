@@ -1,0 +1,231 @@
+{
+  "workflow": "factory",
+  "stages": [
+    {
+      "id": "preflight",
+      "number": "01",
+      "workflowId": "pre-check",
+      "label": "01 · Encargo",
+      "description": "Tech Lead, lint determinista, política, PRs y revisión humana",
+      "status": "active",
+      "steps": [
+        {
+          "id": "tech-lead",
+          "label": "Tech Lead",
+          "kind": "agent",
+          "description": "Lee contexto crudo, valida la tarea y propone alcance"
+        },
+        {
+          "id": "verificar-handoff",
+          "label": "Lint handoff",
+          "kind": "deterministic",
+          "description": "Rutas, líneas, commits, scripts, exports y solapes (0 tok)"
+        },
+        {
+          "id": "tech-lead-fix",
+          "label": "Autocorrección",
+          "kind": "agent",
+          "conditional": true,
+          "description": "1 reintento dirigido solo si falla verificar-handoff"
+        },
+        {
+          "id": "verificar-handoff-2",
+          "label": "Re-lint",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Freno fail-closed tras la autocorrección"
+        },
+        {
+          "id": "aplicar-politica",
+          "label": "Política",
+          "kind": "deterministic",
+          "description": "Suelo de riesgo, worker, options y checks obligatorios"
+        },
+        {
+          "id": "detectar-conflictos",
+          "label": "Conflictos PR",
+          "kind": "deterministic",
+          "description": "Cruza allowedPaths contra PRs abiertos con gh"
+        },
+        {
+          "id": "advise-blockers",
+          "label": "Asesor Neon",
+          "kind": "agent",
+          "conditional": true,
+          "description": "Revisa cada bloqueante en paralelo con Gemini Neon antes de pedir revisión humana"
+        },
+        {
+          "id": "revision-humana",
+          "label": "Revisión humana",
+          "kind": "human",
+          "conditional": true,
+          "description": "Solo ante bloqueantes reales, yaResuelto o conflicto PR"
+        }
+      ],
+      "edges": [
+        { "from": "tech-lead", "to": "verificar-handoff" },
+        { "from": "verificar-handoff", "to": "tech-lead-fix", "label": "error", "conditional": true },
+        { "from": "tech-lead-fix", "to": "verificar-handoff-2", "conditional": true },
+        { "from": "verificar-handoff-2", "to": "aplicar-politica", "label": "ok", "conditional": true },
+        { "from": "verificar-handoff", "to": "aplicar-politica", "label": "ok" },
+        { "from": "aplicar-politica", "to": "detectar-conflictos" },
+        { "from": "detectar-conflictos", "to": "advise-blockers", "label": "bloqueo", "conditional": true },
+        { "from": "advise-blockers", "to": "revision-humana", "conditional": true }
+      ]
+    },
+    {
+      "id": "implementation",
+      "number": "02",
+      "workflowId": "implementation",
+      "label": "02 · Taller",
+      "description": "Worktree aislado en rama feat/fix y worker con principle-foundational-thinking",
+      "status": "active",
+      "steps": [
+        {
+          "id": "prepare-worktree",
+          "label": "Worktree",
+          "kind": "deterministic",
+          "description": "Crea checkout aislado por run.id, verifica baseSha e instala deps si faltan"
+        },
+        {
+          "id": "implement",
+          "label": "Implementar",
+          "kind": "agent",
+          "description": "Ejecuta el plan respetando allowedPaths y stayClearPaths (sin commit/push)"
+        }
+      ],
+      "edges": [
+        { "from": "prepare-worktree", "to": "implement" }
+      ]
+    },
+    {
+      "id": "validation",
+      "number": "03",
+      "workflowId": "validation",
+      "label": "03 · Pruebas",
+      "description": "Validación de diff, limpieza, checks locales, PR Draft y CI verde",
+      "status": "active",
+      "steps": [
+        {
+          "id": "verify-diff",
+          "label": "Verificar diff",
+          "kind": "deterministic",
+          "description": "Contrasta git diff --name-only y untracked contra allowedPaths/stayClearPaths + fingerprint"
+        },
+        {
+          "id": "cleanup",
+          "label": "Limpieza",
+          "kind": "agent",
+          "status": "planned",
+          "description": "Deslop acotado al diff propio (Incremento B)"
+        },
+        {
+          "id": "checks",
+          "label": "Checks",
+          "kind": "deterministic",
+          "description": "Ejecuta requiredChecks asíncronos con timeout y tail acotado"
+        },
+        {
+          "id": "draft-pr",
+          "label": "PR Draft",
+          "kind": "deterministic",
+          "status": "planned",
+          "description": "Commit, push y PR en Draft con evidencia (Incremento B)"
+        },
+        {
+          "id": "wait-ci",
+          "label": "CI verde",
+          "kind": "deterministic",
+          "status": "planned",
+          "description": "Espera CI en verde sobre el SHA exacto (Incremento B)"
+        }
+      ],
+      "edges": [
+        { "from": "verify-diff", "to": "cleanup" },
+        { "from": "cleanup", "to": "checks" },
+        { "from": "checks", "to": "draft-pr" },
+        { "from": "draft-pr", "to": "wait-ci" }
+      ]
+    },
+    {
+      "id": "review",
+      "number": "04",
+      "workflowId": "review",
+      "label": "04 · Inspección",
+      "description": "Panel ciego independiente (N0–N2), filtro de hallazgos y parada humana de frontera",
+      "status": "planned",
+      "steps": [
+        {
+          "id": "review-panel",
+          "label": "Panel ciego",
+          "kind": "agent",
+          "status": "planned",
+          "description": "Revisores independientes en solo lectura (Opus + Neon + Codex en riesgo 2)"
+        },
+        {
+          "id": "filter-findings",
+          "label": "Filtrar",
+          "kind": "deterministic",
+          "status": "planned",
+          "description": "Consolida bloqueantes/majors y decide aprobar o retornar 04→02"
+        },
+        {
+          "id": "approval",
+          "label": "Frontera",
+          "kind": "human",
+          "status": "planned",
+          "conditional": true,
+          "description": "Aprobación humana solo si toca diseño o frontera de confianza"
+        }
+      ],
+      "edges": [
+        { "from": "review-panel", "to": "filter-findings" },
+        { "from": "filter-findings", "to": "approval", "conditional": true }
+      ]
+    },
+    {
+      "id": "staging",
+      "number": "05",
+      "workflowId": "staging",
+      "label": "05 · Staging",
+      "description": "Merge automático con 0 fallos graves y smoke real",
+      "status": "planned",
+      "steps": [
+        {
+          "id": "merge-staging",
+          "label": "Merge + smoke",
+          "kind": "deterministic",
+          "status": "planned",
+          "description": "Fusiona a staging y valida smoke real"
+        }
+      ],
+      "edges": []
+    },
+    {
+      "id": "release",
+      "number": "06",
+      "workflowId": "release",
+      "label": "06 · Producción",
+      "description": "Liberación manual a producción",
+      "status": "manual",
+      "steps": [
+        {
+          "id": "manual-release",
+          "label": "Release manual",
+          "kind": "human",
+          "status": "planned",
+          "description": "Aprobación y release-* manual"
+        }
+      ],
+      "edges": []
+    }
+  ],
+  "stageEdges": [
+    { "from": "preflight", "to": "implementation" },
+    { "from": "implementation", "to": "validation" },
+    { "from": "validation", "to": "review" },
+    { "from": "review", "to": "staging" },
+    { "from": "staging", "to": "release" },
+    { "from": "review", "to": "implementation", "conditional": true, "label": "1 arreglo" }
+  ]
+}

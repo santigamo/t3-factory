@@ -1,0 +1,9 @@
+node_modules/
+dist/
+__pycache__/
+*.pyc
+.DS_Store
+._*
+*.local.json
+workflows/factory/policies/*.json
+!workflows/factory/policies/example.json

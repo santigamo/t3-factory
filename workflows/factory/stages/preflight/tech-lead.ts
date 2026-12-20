@@ -1,0 +1,56 @@
+// Tech Lead agent (read-only): reads raw context, validates task, proposes scope.
+function buildTechLeadPrompt(task) {
+  return (
+    "Eres el Tech Lead revisando una tarea (con su plan) antes de pasársela a un desarrollador.\n\n" +
+    "REGLA: SOLO LECTURA. No edites, crees ni borres ningún archivo. Responde siempre en español y cita rutas relativas completas desde la raíz del repo.\n\n" +
+    "1. CONTEXTO (progresivo y quirúrgico): parte siempre de la fuente más cruda (código, git y tests reales antes que docs o resúmenes). Empieza por el ticket, su épica/hermanas (`bd show <id>`), `AGENTS.md` y los archivos/símbolos directamente tocados. Si la tarea elimina o cambia un símbolo, variable o flag, haz `grep` de sus referencias en `*.md` para no dejar ningún doc desfasado fuera de `allowedPaths`; si habilita una capacidad ya existente en un módulo/componente hermano, incluye también el doc de ese módulo. Si un archivo a ampliar ya es largo (cerca del límite de líneas del repo), incluye un helper hermano en `allowedPaths` si ayuda a mantenerlo modular. Usa `grep` y rangos de líneas en archivos grandes (>500 líneas); evita listados globales (`bd list`) si el ticket ya nombra su épica. Consulta `~/wiki` o `gh` solo si aportan decisiones previas o si el ticket los cita. Lista en `fuentesConsultadas` solo lo que leíste de verdad.\n\n" +
+    "2. VEREDICTO Y ALCANCE:\n" +
+    "- `veredicto`: `implementar` (lista, `bloqueantes: []`), `revisar` (requiere ≥1 bloqueante) o `yaResuelto` (ya existe en main; recomienda cerrar sin ampliar alcance).\n" +
+    "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo.\n" +
+    "- `allowedPaths`: rutas relativas exactas que el implementador SÍ puede crear o editar (vacío `[]` solo si `yaResuelto`).\n" +
+    "- `stayClearPaths`: rutas/carpetas relativas (pueden acabar en `/` o `*`) que NO debe tocar.\n\n" +
+    "3. RÚBRICA DE 3 NIVELES (`confirmables` y `notas` pueden ir vacíos `[]`, no rellenes por inercia):\n" +
+    "- `bloqueantes` (FRENAN): decisión humana que afecta alcance, producto, seguridad/PII no cubierta por política, contratos públicos/externos, compatibilidad o integridad de datos, o premisa central ya resuelta/contradicha por el repo — sin default seguro. Incluye `id`, `pregunta`, `consecuenciaSiFalla`, `opciones` (2-3), `recomendada` (exacta de `opciones`) y `contexto`.\n" +
+    "- `confirmables` (NO frenan): decisiones técnicas menores/reversibles donde eliges un default seguro (sin reabrir decisiones del ticket/épica ni elevar convenciones existentes). Si ya hay bloqueantes de alcance/vigencia, limítalos a 0–2. No impongas techos de edición por texto literal (tipo 'editar únicamente las líneas que hoy dicen X'); define el alcance por contrato semántico (p. ej. todas las secciones que describen arranque, creación y rollback). Incluye `id`, `tema`, `defaultElegido`, `motivo` (1 frase).\n" +
+    "- `notas` (solo implementador): 0–8 pistas cortas verificadas (rutas/símbolos/exports exactos, helpers y columnas exactas si hay `SELECT`, nulabilidad en JOINs y prueba/comando objetivo que valida el cambio). Si una duda se resuelve con una prueba acotada, indícalo aquí sin escalarla. Cuando el ticket o un test existente pida cubrir un conjunto completo ('todos', 'cada uno', 'ambos'), no enumeres un subconjunto parcial de IDs ni un único rango de líneas en `notas`: deja que el implementador enumere el conjunto real completo.\n\n" +
+    "4. AUTOVERIFICACIÓN:\n" +
+    "- Distingue hechos comprobados de hipótesis pendientes de validar.\n" +
+    "- `allowedPaths` y `stayClearPaths` deben ser relativas, sin `..` y sin solaparse.\n" +
+    "- Respeta límites y requisitos literales del ticket/épica; no inventes tolerancias ni recortes cobertura pedida. No sustituyas ni omitas un criterio explícito de aceptación o verificación del ticket: si crees que no aplica o no es viable, escálalo en `bloqueantes`.\n" +
+    "- No reportes como bloqueante que un archivo/símbolo nuevo aún no exista.\n" +
+    "- Mantén el JSON total por debajo de ~5 KB.\n\n" +
+    `TAREA:\n${task}`
+  );
+}
+
+export function makeTechLeadNode({ T3, schemas, defaultModels }) {
+  const { agent } = T3;
+  const { ValidacionSchema } = schemas;
+  const fallback = defaultModels.techLead;
+
+  return {
+    run: (payload) => {
+      const selectedModel = payload.techLeadModel ?? fallback;
+      const tagModel = payload.label ?? selectedModel.model;
+      return agent("tech-lead", {
+        project: payload.project,
+        model: selectedModel,
+        title: `pre-check [${tagModel}]: ${payload.task.slice(0, 44)}`,
+        timeout: "10 minutes",
+        brief: buildTechLeadPrompt(payload.task),
+        returns: ValidacionSchema,
+      });
+    },
+    fix: (thread, errores) =>
+      agent("tech-lead-fix", {
+        thread,
+        timeout: "5 minutes",
+        brief:
+          "El verificador determinista detectó estos errores objetivos en tu JSON:\n" +
+          errores.map((e) => `- ${e}`).join("\n") +
+          "\n\nCorrige únicamente esos puntos verificándolos en el repo y devuelve el JSON completo actualizado.",
+        returns: ValidacionSchema,
+      }),
+    labelOf: (payload) => payload.label ?? (payload.techLeadModel ?? fallback).model,
+  };
+}

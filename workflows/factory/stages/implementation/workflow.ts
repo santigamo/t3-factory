@@ -1,0 +1,69 @@
+// Stage 02 · Taller (`implementation`): isolated worktree + scoped worker execution.
+import { appendEventOnce, writeArtifact } from "../../shared/telemetry.ts";
+import { makeWorkerNode } from "./worker.ts";
+import { prepareWorktree } from "./worktree.ts";
+
+export function defineImplementationWorkflow(ctx) {
+  const { T3, Effect, schemas } = ctx;
+  const { workflow, step, stop, title, tags } = T3;
+  const worker = makeWorkerNode(ctx);
+
+  return workflow(
+    "implementation",
+    {
+      version: 1,
+      payload: schemas.ImplementationPayloadSchema,
+      returns: schemas.ImplementationResultSchema,
+    },
+    Effect.fn(function* (payload, run) {
+      const rootRunId = payload.rootRunId || run.id;
+      const ticket = payload.politica.taskId || payload.politica.branch;
+      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}`);
+      yield* tags(["factory", "implementation", `R${payload.politica.riskLevel}`]);
+
+      // 2a. Deterministic worktree owned by this child runId
+      const checkout = yield* step(
+        "prepare-worktree",
+        { returns: schemas.CheckoutSchema },
+        Effect.sync(() => prepareWorktree(payload.project, payload.politica, run.id)),
+      );
+      yield* Effect.sync(() => {
+        writeArtifact(rootRunId, "checkout.json", checkout);
+        appendEventOnce(rootRunId, `${run.id}:implementation.worktree`, "implementation.worktree", {
+          branch: checkout.branch,
+          baseBranch: checkout.baseBranch,
+          baseSha: checkout.baseSha,
+          reused: checkout.reused,
+          depsInstalled: checkout.depsInstalled,
+        });
+      });
+
+      // 2b. Scoped worker agent inside existing_worktree
+      const res = yield* worker.run(payload, checkout);
+      if (res.outcome === "failed") {
+        yield* Effect.sync(() =>
+          appendEventOnce(rootRunId, `${run.id}:implementation.worker_failed`, "implementation.worker_failed", { reason: res.reason }),
+        );
+        return yield* stop(`Worker falló: ${res.reason}`);
+      }
+      yield* Effect.sync(() => {
+        writeArtifact(rootRunId, "worker.json", res.value);
+        appendEventOnce(rootRunId, `${run.id}:implementation.worker_done`, "implementation.worker_done", {
+          estado: res.value.estado,
+          threadId: res.thread?.threadId || null,
+        });
+      });
+      if (res.value.estado === "bloqueado") {
+        return yield* stop(
+          `Worker bloqueado: ${(res.value.bloqueos || []).join(" | ") || res.value.resumen}`,
+        );
+      }
+
+      return {
+        checkout,
+        workerThread: res.thread,
+        worker: res.value,
+      };
+    }),
+  );
+}

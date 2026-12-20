@@ -1,0 +1,69 @@
+// Stage 02 worker agent: executes the approved task inside the isolated worktree.
+function buildWorkerPrompt(payload, checkout) {
+  const { task, politica, validacion, revision } = payload;
+  const decLines = revision?.decisiones?.length
+    ? revision.decisiones
+        .map((d) => `- [${d.id}] ${d.pregunta} -> **${d.respuesta}**${d.nota ? ` (nota: ${d.nota})` : ""}`)
+        .join("\n")
+    : "- Ninguna decisión humana adicional.";
+  const confLines = validacion.confirmables?.length
+    ? validacion.confirmables
+        .map((c) => `- [${c.id}] ${c.tema}: **${c.defaultElegido}** (${c.motivo})`)
+        .join("\n")
+    : "- Ninguno.";
+  const notaLines = validacion.notas?.length
+    ? validacion.notas.map((n) => `- ${n}`).join("\n")
+    : "- Ninguna.";
+  const negRule = politica.requiresNegativeTest
+    ? "\n- `requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test."
+    : "";
+
+  return (
+    "Eres el implementador de una tarea aprobada en el Taller (Etapa 02).\n" +
+    `Trabaja ÚNICAMENTE dentro de este worktree (${checkout.path}) en la rama \`${checkout.branch}\` (base \`${checkout.baseBranch}\` @ \`${checkout.baseSha.slice(0, 12)}\`).\n` +
+    "Lee `AGENTS.md` y los archivos directamente implicados antes de editar. Puedes leer en solo lectura callers, callees, tests hermanos y docs relacionados fuera de `allowedPaths` para verificar cada afirmación contra el código real; las ediciones siguen estrictamente cerradas a `allowedPaths`.\n\n" +
+    "REGLAS Y PRECEDENCIA:\n" +
+    "1. `allowedPaths` es una lista CERRADA para editar/crear/borrar. `stayClearPaths` tiene prioridad absoluta.\n" +
+    "   - allowedPaths: " + JSON.stringify(politica.allowedPaths) + "\n" +
+    "   - stayClearPaths: " + JSON.stringify(politica.stayClearPaths) + "\n" +
+    "2. Las decisiones humanas prevalecen sobre defaults y notas. No inventes decisiones de producto ni nombres/IDs/cifras de clientes en el repo: si falta algo, devuelve `estado: \"bloqueado\"`. Toda afirmación de comportamiento u operativa en docs o `resumen` debe estar verificada en código real; si no pudiste comprobarla, márcala explícitamente como `sin comprobar`.\n" +
+    "3. Aplica `principle-foundational-thinking`: define primero tipos, contratos e invariantes antes de escribir lógica. Si tocas estado compartido, efectos o concurrencia, aíslalos explícitamente y reutiliza las abstracciones existentes.\n" +
+    "4. Implementa el cambio completo sin tocar áreas ajenas, con pruebas reales (si el ticket pide solo docs, mantén el cambio estrictamente en docs). Evita tests acoplados a detalles internos, tautológicos o sin ejercitar el comportamiento real. Si eliminas una condición/switch o amplías cobertura a un nuevo caso o entorno, sigue las convenciones de tests hermanos y parametriza las suites existentes del recurso; actualiza todas las secciones de documentación y operación que queden desfasadas." +
+    negRule +
+    "\n5. Ejecuta las pruebas dirigidas necesarias si procede. No modifiques checks para hacerlos pasar ni debilites assertions.\n" +
+    "6. Si necesitas editar otra ruta, tomar una decisión de producto o cambiar el contrato autorizado, devuelve `estado: \"bloqueado\"` y explica por qué. Si el cambio está completo, devuelve `estado: \"implementado\"` y `bloqueos: []` (nunca metas en `bloqueos` acciones del coordinador como commit, push, abrir PR o reviews; menciónalas solo en `resumen`).\n" +
+    "7. En `resumen`, incluye siempre una nota breve de **despliegue/rollback/riesgo** (orden necesario, si un revert simple basta o existe estado persistente/acoplado que pueda fallar o deshacer cambios manuales, y qué quedó `sin comprobar`).\n" +
+    "8. **PROHIBIDO:** hacer commits, push, abrir PR, merge, deploy o cambiar de rama. Deja tus cambios en el árbol de trabajo.\n\n" +
+    `TAREA:\n${task}\n\n` +
+    `DECISIONES HUMANAS:\n${decLines}\n\n` +
+    `DEFAULTS CONFIRMABLES:\n${confLines}\n\n` +
+    `NOTAS DEL TECH LEAD:\n${notaLines}\n\n` +
+    "Devuelve únicamente el objeto JSON estructurado solicitado."
+  );
+}
+
+export function makeWorkerNode({ T3, schemas }) {
+  const { agent } = T3;
+  const { WorkerResultSchema } = schemas;
+
+  return {
+    run: (payload, checkout) => {
+      const { politica } = payload;
+      const ticket = politica.taskId || politica.branch;
+      const timeout = politica.riskLevel >= 2 ? "45 minutes" : "25 minutes";
+      return agent.try("implement", {
+        project: payload.project,
+        workspace: {
+          type: "existing_worktree",
+          worktreePath: checkout.path,
+          branch: checkout.branch,
+        },
+        model: politica.worker,
+        title: `Taller · ${ticket}`,
+        timeout,
+        brief: buildWorkerPrompt(payload, checkout),
+        returns: WorkerResultSchema,
+      });
+    },
+  };
+}
