@@ -27,7 +27,18 @@ HOST = os.environ.get("FACTORY_UI_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FACTORY_UI_PORT", "4319"))
 T3_HOME = Path(os.environ.get("T3CODE_HOME") or os.environ.get("T3_HOME") or (Path.home() / ".t3"))
 DB_PATH = T3_HOME / "userdata" / "statev2.sqlite"
-T3_BIN = Path(os.environ.get("T3_BIN", T3_HOME / "bin" / "t3"))
+def _resolve_t3_bin() -> Path:
+    """T3_BIN env > <T3_HOME>/bin/t3 > `t3` on PATH (e.g. ~/.local/bin/t3)."""
+    if os.environ.get("T3_BIN"):
+        return Path(os.environ["T3_BIN"])
+    home_bin = T3_HOME / "bin" / "t3"
+    if home_bin.exists():
+        return home_bin
+    found = shutil.which("t3")
+    return Path(found) if found else home_bin
+
+
+T3_BIN = _resolve_t3_bin()
 _BD_FOUND = shutil.which("bd")
 BD_BIN: Path | None = Path(os.environ["BD_BIN"]) if os.environ.get("BD_BIN") else (Path(_BD_FOUND) if _BD_FOUND else None)
 STATIC_DIR = Path(__file__).resolve().parent
