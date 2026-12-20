@@ -151,8 +151,28 @@ export function verifyScope(validacion) {
   return errores;
 }
 
-export function verifyHandoff(projectDir, validacion) {
+// Ficha del encargo: present, short, and `null` (not "") when origin/why are not stated.
+// Limits carry some slack over the prompt's so a few extra characters don't force a fix turn.
+export function verifyFicha(validacion) {
+  const f = validacion?.ficha;
+  if (!f) return ["Falta `ficha` (tipo, impacto, objetivo, porQue, origen)."];
   const errores = [];
+  const limits = { objetivo: 200, porQue: 220, origen: 180 };
+  if (typeof f.objetivo !== "string" || !f.objetivo.trim()) errores.push("ficha.objetivo vacío.");
+  for (const [k, max] of Object.entries(limits)) {
+    const v = f[k];
+    if (v === null || v === undefined) continue;
+    if (typeof v === "string" && !v.trim()) {
+      errores.push(`ficha.${k} vacío: usa null si no consta.`);
+    } else if (typeof v === "string" && v.length > max) {
+      errores.push(`ficha.${k} demasiado largo (${v.length} > ${max} caracteres).`);
+    }
+  }
+  return errores;
+}
+
+export function verifyHandoff(projectDir, validacion) {
+  const errores = [...verifyFicha(validacion)];
   const avisos = [];
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
   if (bytes > 6800) {

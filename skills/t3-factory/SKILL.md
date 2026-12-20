@@ -39,6 +39,8 @@ t3 workflow start factory \
 Notes:
 - Reusing the same `--key` returns the existing run instead of starting a duplicate.
 - Optional overrides in `--input`: `baseSha`, `prNumber`, `kind` (`"new"` | `"review-fixes"`), `label`, `techLeadModel`, `advisorModel`.
+- Optional `beadMeta` (`{ id, issueType, priority, labels, parent: { id, title } | null, hasAcceptanceCriteria }`, from `bd show <id> --json`) shows the task's tracker facts in the UI from second 0. The Factory UI adds it when you launch from a loaded bead.
+- Stage 01 returns a `ficha` (tipo, impacto, objetivo, porQue, origen) so a human can tell what the task is and why. `origen` and `porQue` are `null` when the task doesn't state them; they are never inferred.
 
 ## 3. Monitor & inspect
 

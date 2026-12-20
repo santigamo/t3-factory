@@ -93,6 +93,38 @@ describe("applyPolicy & validatePolicy", () => {
     expect(picked.instanceId).toBe("antigravity");
   });
 
+  test("drops checks the full check provably runs, keeps the rest (stops at cd)", () => {
+    withTmpPolicy(
+      {
+        fullCheck: "bun run check",
+        riskRules: [
+          { match: ["api/**"], risk: 2, requiresFullCheck: true, checks: ["bun run check"] },
+          { match: ["**"], risk: 1, checks: ["bun run lint", "bun run test:workers:a", "bun run test", "bun run e2e", "make smoke"] },
+        ],
+      },
+      (dir) => {
+        fs.writeFileSync(
+          path.join(dir, "package.json"),
+          JSON.stringify({
+            scripts: {
+              check: "bun run lint && bun run test:workers && bun run check:site",
+              "test:workers": "bun run test:workers:a && bun run test:workers:b",
+              "check:site": "cd apps/site && bun run test && bun run build",
+              lint: "biome lint .",
+              test: "bun test",
+              e2e: "playwright test",
+            },
+          }),
+        );
+        const res = applyPolicy(dir, { allowedPaths: ["api/x.ts"], stayClearPaths: [], riskSuggested: 1 }, { task: "x" });
+        // lint and test:workers:a run inside check; root `test` only appears after `cd apps/site`, so it stays.
+        expect(res.requiredChecks).toEqual(["bun run check", "bun run test", "bun run e2e", "make smoke"]);
+        const r1 = applyPolicy(dir, { allowedPaths: ["web/x.ts"], stayClearPaths: [], riskSuggested: 1 }, { task: "x" });
+        expect(r1.requiredChecks).toEqual(["bun run lint", "bun run test:workers:a", "bun run test", "bun run e2e", "make smoke"]);
+      },
+    );
+  });
+
   test("rejects unnormalized match pattern like './src/**' instead of silently dropping risk", () => {
     expect(() =>
       validatePolicy({ riskRules: [{ match: ["./src/**"], risk: 2 }] }),

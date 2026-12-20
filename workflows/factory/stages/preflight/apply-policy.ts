@@ -252,6 +252,35 @@ function deriveBranch(taskId, kind, fallbackSeed = "") {
   return kind === "review-fixes" ? `fix/${base}` : `feat/${base}`;
 }
 
+const RUN_SCRIPT_RE = /^(?:bun|pnpm|npm|yarn)\s+run\s+([\w:.-]+)$/;
+const RUN_REF_RE = /\b(?:bun|pnpm|npm|yarn)\s+run\s+([\w:.-]+)/g;
+
+// Scripts that `fullCheck` provably runs: follows `<pm> run <script>` references in package.json
+// bodies, but stops at the first `cd` (scripts run inside another folder belong to a different
+// package.json). Any failure returns an empty set, so nothing is dropped.
+export function scriptsCoveredBy(projectDir, fullCheck) {
+  const covered = new Set();
+  const m = String(fullCheck || "").trim().match(RUN_SCRIPT_RE);
+  if (!m) return covered;
+  let scripts;
+  try {
+    scripts = JSON.parse(readFileSync(join(projectDir, "package.json"), "utf8"))?.scripts;
+  } catch {
+    return covered;
+  }
+  if (!scripts || typeof scripts !== "object") return covered;
+  const queue = [m[1]];
+  while (queue.length > 0) {
+    const name = queue.shift();
+    if (covered.has(name)) continue;
+    covered.add(name); // referenced => runs as part of the full check (even if it only exists to fail)
+    if (!Object.hasOwn(scripts, name) || typeof scripts[name] !== "string") continue;
+    const beforeCd = scripts[name].split(/(?:^|&&|;|\|\|)\s*cd\s/)[0];
+    for (const ref of beforeCd.matchAll(RUN_REF_RE)) queue.push(ref[1]);
+  }
+  return covered;
+}
+
 export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}) {
   const { source, policy } = loadRepoPolicy(projectDir, overrides);
   const allowed = [];
@@ -307,6 +336,12 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
       throw new Error(`Política inválida en ${source}: requiresFullCheck es true pero fullCheck no está definido.`);
     }
     checks.add(fullCheck);
+    // Don't run twice what the full check already runs (e.g. `bun run lint` inside `bun run check`).
+    const covered = scriptsCoveredBy(projectDir, fullCheck);
+    for (const c of [...checks]) {
+      const m = c.trim().match(RUN_SCRIPT_RE);
+      if (c !== fullCheck && m && covered.has(m[1])) checks.delete(c);
+    }
   }
   if (checks.size === 0 && structuredChecks.length === 0 && fullCheck) {
     checks.add(fullCheck);

@@ -13,6 +13,7 @@ import {
   statusTone,
   uncachedIn,
 } from "../lib/format.js";
+import { FichaChips } from "./FichaCard.jsx";
 
 function StepIcon({ status }) {
   if (status === "completed") return <span className="pipe-dot pipe-completed">✓</span>;
@@ -64,6 +65,7 @@ export default function RunPulseCard({
             </span>
             {taskId && <span className="badge badge-mono badge-id">{taskId}</span>}
             {repo && <span className="badge badge-mono">{repo}</span>}
+            <FichaChips run={run} />
             {pol && (
               <span className={`badge ${pol.riskLevel >= 2 ? "badge-warn" : "badge-ok"}`}>
                 Riesgo {pol.riskLevel}

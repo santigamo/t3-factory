@@ -20,6 +20,16 @@ export function makePreflightSchemas(Schema, shared) {
     motivo: Schema.String,
   });
 
+  // Ficha del encargo: what the task is and why, in 5 short fields. `origen` and `porQue`
+  // are null unless the task, its epic or a cited source states them (never inferred).
+  const FichaSchema = Schema.Struct({
+    tipo: Schema.Literals(["fix", "feature", "ui", "ops", "docs", "refactor"]),
+    impacto: Schema.Literals(["cliente", "operador", "interno"]),
+    objetivo: Schema.String,
+    porQue: Schema.NullOr(Schema.String),
+    origen: Schema.NullOr(Schema.String),
+  });
+
   const ValidacionSchema = Schema.Struct({
     veredicto: VeredictoSchema,
     riskSuggested: Schema.Literals([1, 2]),
@@ -29,6 +39,8 @@ export function makePreflightSchemas(Schema, shared) {
     confirmables: Schema.Array(ConfirmableSchema),
     notas: Schema.Array(Schema.String),
     fuentesConsultadas: Schema.Array(Schema.String),
+    // Optional so runs journaled before the ficha existed still decode on replay.
+    ficha: Schema.optional(FichaSchema),
   });
 
   const HandoffContextSchema = Schema.Struct({
@@ -125,6 +137,7 @@ export function makePreflightSchemas(Schema, shared) {
     AccionRevisionSchema,
     BloqueanteSchema,
     ConfirmableSchema,
+    FichaSchema,
     ValidacionSchema,
     HandoffContextSchema,
     VerifyResultSchema,

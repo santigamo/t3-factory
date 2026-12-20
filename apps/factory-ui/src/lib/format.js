@@ -124,6 +124,20 @@ export function extractValidacion(run) {
   return null;
 }
 
+export const TIPO_LABEL = { fix: "Fix", feature: "Feature", ui: "UI", ops: "Ops", docs: "Docs", refactor: "Refactor" };
+export const IMPACTO_LABEL = { cliente: "Cliente", operador: "Operador", interno: "Interno" };
+export const BEAD_TYPE_LABEL = { bug: "Bug", feature: "Feature", task: "Tarea", epic: "Épica", chore: "Mantenimiento" };
+
+export function extractFicha(run) {
+  const ficha = extractValidacion(run)?.ficha;
+  return ficha && typeof ficha === "object" ? ficha : null;
+}
+
+export function extractBeadMeta(run) {
+  const meta = run?.input?.beadMeta;
+  return meta && typeof meta === "object" ? meta : null;
+}
+
 export function extractPolitica(run) {
   const s = findStep(run, "aplicar-politica");
   if (s?.result && typeof s.result === "object") return s.result;

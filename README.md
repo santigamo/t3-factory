@@ -85,7 +85,7 @@ See [`workflows/factory/policies/example.json`](workflows/factory/policies/examp
 - **What it provides:**
   - Deterministic risk floor (`riskRules[].risk`: `1 | 2` — can raise the Tech Lead's suggestion, never lower it).
   - Required checks (`defaultChecks`, `fullCheck`, per-rule `checks`, and shell-free `structuredChecks` with `argv` only).
-  - Guardrails (`requiresNegativeTest`, `requiresFullCheck`).
+  - Guardrails (`requiresNegativeTest`, `requiresFullCheck`). When a rule requires the full check, checks the full check provably runs (followed through `package.json` script references, stopping at any `cd`) are dropped so nothing runs twice.
   - Role & risk model routing (`models.techLead`, `models.advisor`, `workerByRisk["1" | "2"]`).
   - Repo-specific Tech Lead guidance (`contextHints`) without hardcoding trackers, wikis, or conventions into the factory.
 - **How to configure a repo:** copy `workflows/factory/policies/example.json` to `<repo>/.t3/factory.policy.json` (versioned with the repo) or `$T3_HOME/factory/policies/<repo-name>.json` (local/private), adjust `baseBranch`, `forge`, `defaultChecks`, `fullCheck`, `riskRules`, and models, then verify with `bun test` (or `validatePolicy` in `workflows/factory/stages/preflight/apply-policy.ts`).

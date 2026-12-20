@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import FichaCard from "./FichaCard.jsx";
 import {
   extractAsesorias,
   extractConflictos,
@@ -143,6 +144,7 @@ function HumanReviewForm({ run, val, politica, conflictos, asesorias, onSubmitte
 
   return (
     <div className="stack">
+      <FichaCard run={run} />
       <div className="row" style={{ justifyContent: "space-between" }}>
         <strong>
           {answered} / {bloqueantes.length} decisiones listas

@@ -715,6 +715,49 @@ def load_beads(project_path: str) -> dict[str, Any]:
         return {"beads": [], "hasBeads": True, "error": str(exc)}
 
 
+def bead_meta(project_path: str, bead_id: str) -> dict[str, Any] | None:
+    """Deterministic task metadata from `bd show <id> --json` (BeadMetaSchema). None on any error."""
+    if not BD_BIN or not BD_BIN.exists() or not BEAD_ID_RE.match(bead_id):
+        return None
+    try:
+        proc = subprocess.run(
+            [str(BD_BIN), "show", bead_id, "--json"],
+            cwd=project_path,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        if proc.returncode != 0:
+            return None
+        raw = json.loads(proc.stdout)
+        d = raw[0] if isinstance(raw, list) and raw else raw
+        if not isinstance(d, dict) or d.get("id") != bead_id:
+            return None
+        parent = None
+        parent_id = d.get("parent")
+        if isinstance(parent_id, str) and parent_id:
+            title = next(
+                (
+                    str(dep.get("title") or "")
+                    for dep in d.get("dependencies") or []
+                    if isinstance(dep, dict) and dep.get("id") == parent_id
+                ),
+                "",
+            )
+            parent = {"id": parent_id, "title": title}
+        priority = d.get("priority")
+        return {
+            "id": bead_id,
+            "issueType": str(d.get("issue_type") or ""),
+            "priority": priority if isinstance(priority, (int, float)) and not isinstance(priority, bool) else None,
+            "labels": [str(x) for x in (d.get("labels") or []) if isinstance(x, str)],
+            "parent": parent,
+            "hasAcceptanceCriteria": bool(str(d.get("acceptance_criteria") or "").strip()),
+        }
+    except Exception:
+        return None
+
+
 def load_bead_detail(project_path: str, bead_id: str) -> dict[str, Any]:
     if project_path not in known_project_paths():
         raise ValueError("Proyecto no registrado en T3")
@@ -751,7 +794,7 @@ def load_bead_detail(project_path: str, bead_id: str) -> dict[str, Any]:
                     text = f"{text}\n\n--- CONTEXTO DE LA ÉPICA PADRE ({candidate}) ---\n{p_proc.stdout.strip()}"
             except Exception:
                 pass
-    return {"id": bead_id, "parentId": parent_id, "text": text}
+    return {"id": bead_id, "parentId": parent_id, "text": text, "meta": bead_meta(project_path, bead_id)}
 
 
 def is_local_request(handler: BaseHTTPRequestHandler) -> bool:
@@ -1002,7 +1045,13 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 return self.send_json(
                     HTTPStatus.BAD_REQUEST, {"error": f"Proyecto desconocido en T3 Code: {project}"}
                 )
-            input_json = json.dumps({"project": project, "task": task}, ensure_ascii=False)
+            start_input: dict[str, Any] = {"project": project, "task": task}
+            bead_id = str(body.get("beadId") or "").strip()
+            if bead_id:
+                meta = bead_meta(project, bead_id)
+                if meta:
+                    start_input["beadMeta"] = meta
+            input_json = json.dumps(start_input, ensure_ascii=False)
             code, out, err = run_t3_cli(
                 ["workflow", "start", wf, "--input", input_json, "--key", key, "--json"]
             )

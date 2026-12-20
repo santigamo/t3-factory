@@ -18,6 +18,17 @@ export function makeSharedSchemas(Schema) {
     timeoutMs: Schema.optional(Schema.Number),
   });
 
+  // Deterministic task metadata read from the tracker (bd) at launch time. Optional: tasks
+  // that don't come from a bead simply have no beadMeta.
+  const BeadMetaSchema = Schema.Struct({
+    id: Schema.String,
+    issueType: Schema.String,
+    priority: Schema.NullOr(Schema.Number),
+    labels: Schema.Array(Schema.String),
+    parent: Schema.NullOr(Schema.Struct({ id: Schema.String, title: Schema.String })),
+    hasAcceptanceCriteria: Schema.Boolean,
+  });
+
   const FactoryPayloadSchema = Schema.Struct({
     project: Schema.String,
     task: Schema.String,
@@ -29,6 +40,7 @@ export function makeSharedSchemas(Schema) {
     prNumber: Schema.optional(Schema.Number),
     baseSha: Schema.optional(Schema.String),
     iteration: Schema.optional(Schema.Number),
+    beadMeta: Schema.optional(BeadMetaSchema),
   });
 
   const DecisionOptionSchema = Schema.Struct({
@@ -85,6 +97,7 @@ export function makeSharedSchemas(Schema) {
   return {
     ModelChoiceSchema,
     StructuredCheckSchema,
+    BeadMetaSchema,
     FactoryPayloadSchema,
     DecisionOptionSchema,
     PoliticaSchema,

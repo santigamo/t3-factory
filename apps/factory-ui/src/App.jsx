@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from "react";
 import RunPulseCard from "./components/RunPulseCard.jsx";
 import WorkflowGraph from "./components/WorkflowGraph.jsx";
 import NodeDetailPanel from "./components/NodeDetailPanel.jsx";
+import FichaCard, { BeadMetaLine } from "./components/FichaCard.jsx";
 import {
   cleanTitle,
   columnForRun,
@@ -32,10 +33,13 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
   const [task, setTask] = useState("");
   const [loadingBead, setLoadingBead] = useState(false);
   const [launching, setLaunching] = useState(false);
+  // Bead whose text is in the task box (sent as beadId so the run carries its metadata).
+  const [loadedBead, setLoadedBead] = useState(null);
 
   useEffect(() => {
     if (!project) return;
     setTask("");
+    setLoadedBead(null);
     setSelectedBead("");
     setPolicyPreview(null);
     setKey(`factory-${Date.now().toString(36)}`);
@@ -65,6 +69,7 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Error cargando bead");
       setTask(d.text || "");
+      setLoadedBead({ id: selectedBead, meta: d.meta || null });
       setKey(`${selectedBead.replace(/[^a-zA-Z0-9-]+/g, "-").toLowerCase()}-${Date.now().toString(36).slice(-4)}`);
       onToast(d.parentId ? `Bead ${selectedBead} + épica ${d.parentId} cargados` : `Bead ${selectedBead} cargado`);
     } catch (err) {
@@ -81,7 +86,13 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
       const r = await fetch("/api/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow: "factory", project, key: key.trim(), task: task.trim() }),
+        body: JSON.stringify({
+          workflow: "factory",
+          project,
+          key: key.trim(),
+          task: task.trim(),
+          ...(loadedBead ? { beadId: loadedBead.id } : {}),
+        }),
       });
       const d = await r.json();
       if (!r.ok) throw new Error(d.error || "Error lanzando");
@@ -157,7 +168,16 @@ function NewTaskModal({ projects, onClose, onLaunched, onToast }) {
         </div>
         <div>
           <label>Tarea (con su plan)</label>
-          <textarea className="textarea" value={task} onChange={(e) => setTask(e.target.value)} placeholder="Pega la tarea o carga un bead abierto…" />
+          <textarea
+            className="textarea"
+            value={task}
+            onChange={(e) => {
+              setTask(e.target.value);
+              if (!e.target.value.trim()) setLoadedBead(null);
+            }}
+            placeholder="Pega la tarea o carga un bead abierto…"
+          />
+          {loadedBead?.meta && <BeadMetaLine meta={loadedBead.meta} />}
         </div>
         <div className="row" style={{ justifyContent: "flex-end" }}>
           <button type="button" className="btn" onClick={onClose}>Cancelar</button>
@@ -681,6 +701,7 @@ export default function App() {
                 </div>
 
                 <h2 className="run-title">{cleanTitle(selectedRun)}</h2>
+                <FichaCard run={selectedRun} />
                 {["stopped", "failed", "paused", "cancelled"].includes(selectedRun.status) && stopReason(selectedRun) && (
                   <div
                     className={`badge badge-${statusTone(selectedRun.status, false, selectedRun.detail)}`}
