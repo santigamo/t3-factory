@@ -252,6 +252,24 @@ describe("buildRunTrace", () => {
     expect(stopped.stages[1].status).toBe("failed");
   });
 
+  test("a paused or queued stage reads the same as in the list", () => {
+    const pausedBetweenSteps = buildRunTrace(
+      { status: "paused", openWaits: [], childSteps: [...preflightOk, step("prepare-worktree", { branch: "feat/x" })], children: [{ workflow: "pre-check", status: "completed" }, { workflow: "implementation", parentWait: "implementation", status: "running" }] },
+      topology,
+    );
+    expect(pausedBetweenSteps.stages[1].status).toBe("paused");
+    const childPaused = buildRunTrace(
+      { status: "running", openWaits: [], childSteps: [...preflightOk, step("prepare-worktree", { branch: "feat/x" }), step("implement", null, { status: "running", endedAt: null, durationMs: null })], children: [{ workflow: "pre-check", status: "completed" }, { workflow: "implementation", parentWait: "implementation", status: "paused" }] },
+      topology,
+    );
+    expect(childPaused.stages[1].status).toBe("paused");
+    const queued = buildRunTrace(
+      { status: "stopped", detail: "Encargo stopped: encolado tras revisión de conflictos PR", openWaits: [], childSteps: [step("cargar-politica", {})], children: [{ workflow: "pre-check", parentWait: "preflight", status: "running" }] },
+      topology,
+    );
+    expect(queued.stages[0].status).toBe("queued");
+  });
+
   test("old preflight-only runs: finished stage hides steps that did not exist, later stages were not needed", () => {
     const run = { status: "completed", openWaits: [], childSteps: preflightOk.slice(1) };
     const t = buildRunTrace(run, topology);

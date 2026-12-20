@@ -840,9 +840,11 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
                 **({"blockers": review_blockers, "advice": review_advice} if w.get("name") == "revision-humana" else {}),
             }
         )
-    if waits and current is None:
+    # An open human wait is where the run is, whatever other child still looks live.
+    if waits:
         group = (run.get("openWaits") or [{}])[0].get("group")
-        current = {"stage": STAGE_BY_WORKFLOW.get(group or "", "preflight"), "step": waits[0]["name"]}
+        stage_id = STAGE_BY_WORKFLOW.get(group or "") or (current or {}).get("stage") or "preflight"
+        current = {"stage": stage_id, "step": waits[0]["name"]}
 
     result = run.get("result") if isinstance(run.get("result"), dict) else {}
     changed = (((result.get("validation") or {}).get("diff") or {}).get("changedPaths")) or []

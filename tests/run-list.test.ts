@@ -210,4 +210,17 @@ describe("stage track (list stepper)", () => {
     const { STAGE_STATUS_WORD } = await import("../apps/factory-ui/src/lib/runDetail.js");
     expect(TRACK_STATE_WORD).toEqual(STAGE_STATUS_WORD);
   });
+  test("a root run waiting on a sub-workflow is alive: its live station runs", () => {
+    expect(states({ status: "waiting", needsYou: false, stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["done", "running", "pending"]);
+    expect(states({ status: "completed", needsYou: true, current: { stage: "preflight" }, stages: [st("preflight", "waiting")] })).toEqual(["waiting", "pending", "pending"]);
+  });
+  test("a child left live under a queued stop is queued", () => {
+    expect(states({ status: "stopped", reason: "Encolado: hay un PR abierto", stages: [st("preflight", "running")] })).toEqual(["queued", "skipped", "skipped"]);
+  });
+  test("paused and queued stations expand; not-run stations stay collapsed", () => {
+    const named = (run: any) => stageTrack(run).filter((s: any) => s.expanded).map((s: any) => s.state);
+    expect(named({ status: "paused", stages: [st("preflight", "completed"), st("implementation", "running")] })).toEqual(["paused"]);
+    expect(named({ status: "stopped", reason: "Encolado: PR", stages: [st("preflight", "stopped")] })).toEqual(["queued"]);
+    expect(named({ status: "completed", stages: [st("preflight", "completed")] })).toEqual([]);
+  });
 });

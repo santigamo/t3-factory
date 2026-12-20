@@ -71,7 +71,7 @@ function stepStatus(def, live, result, run, ctx) {
   if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
-    if (run?.status === "paused") return "paused";
+    if (run?.status === "paused" || ctx.stagePaused) return "paused";
     if (isRunActive(run)) return def.kind === "human" ? "waiting" : "running";
     return cancelled ? "cancelled" : "failed";
   }
@@ -155,8 +155,12 @@ function stageStatusOf(steps, child, run, laterStarted) {
   if (cs === "stopped" || cs === "failed") return "failed";
   if (cs === "paused" || cs === "running" || cs === "waiting") {
     // A child still marked live under a run that already ended did not keep going.
-    if (!isRunActive(run)) return run.status === "cancelled" ? "cancelled" : "failed";
-    return cs === "paused" ? "paused" : "running";
+    if (!isRunActive(run)) {
+      if (run.status === "cancelled") return "cancelled";
+      if (run.status === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
+      return "failed";
+    }
+    return cs === "paused" || run.status === "paused" ? "paused" : "running";
   }
   if (started) {
     if (laterStarted || run.status === "completed") return "done";
@@ -191,7 +195,7 @@ export function buildRunTrace(run, topology) {
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
-      const status = stepStatus(def, live, result, run, ctx);
+      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused" });
       steps.push({
         id: def.id,
         label: stepLabel(def.id),

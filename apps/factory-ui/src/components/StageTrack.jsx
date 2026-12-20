@@ -1,15 +1,15 @@
 import React, { memo } from "react";
 import { CircleDashed, CirclePause, ClipboardList, Clock, FlaskConical, Hammer, LoaderCircle, X } from "lucide-react";
-import { Stepper, StepperIndicator, StepperItem, StepperNav } from "@/components/reui/stepper";
+import { Stepper, StepperIndicator, StepperItem } from "@/components/reui/stepper";
 import { cn } from "@/lib/utils";
 import { fmtDuration, stageTrack } from "@/lib/runList.js";
 
 // Read-only stage track for a list row, after ReUI's c-stepper-33 chevrons: one icon per
 // station, and only the station that needs attention expands with its name.
-// It uses the Stepper primitive without StepperTrigger, so it adds no tab stops and no
-// duplicate tab ids. The visible track is a second, hidden-from-AT link to the same run
-// (above the row's link overlay, so clicks still open the run and the chips keep their
-// tooltips); screen readers get the summary as text instead.
+// It uses the Stepper primitive without StepperTrigger or StepperNav, so it adds no tab
+// stops, no duplicate tab ids and no <nav> per row. The visible track sits above the row's
+// link overlay (so the chips keep their tooltips) and opens the run on click itself; it is
+// hidden from AT and never focusable, and screen readers get the summary as text instead.
 
 // Each station has its own icon; collapsed chips show only that, coloured by state.
 const STAGE_ICON = { preflight: ClipboardList, implementation: Hammer, validation: FlaskConical };
@@ -62,12 +62,17 @@ function StageTrack({ run, href, className }) {
   const summary = track
     .map((s) => `${s.label} ${s.word}${s.durationMs != null ? ` ${fmtDuration(s.durationMs)}` : ""}`)
     .join(", ");
+  const open = (e) => {
+    if (!href) return;
+    if (e.metaKey || e.ctrlKey || e.button === 1) window.open(href, "_blank", "noopener");
+    else window.location.hash = href.replace(/^#/, "");
+  };
   return (
-    <div className={className}>
+    <>
       <span className="sr-only">Etapas: {summary}.</span>
-      <a href={href} tabIndex={-1} aria-hidden="true" className="relative z-10 block">
+      <div aria-hidden="true" className={cn("relative z-10 cursor-pointer", className)} onClick={open} onAuxClick={open}>
         <Stepper value={current} role="presentation" aria-orientation={undefined} className="w-auto">
-          <StepperNav className="gap-0.5 data-[orientation=horizontal]:w-auto">
+          <div data-orientation="horizontal" className="group/stepper-nav inline-flex flex-row gap-0.5">
             {track.map((s, i) => {
               const Icon = s.expanded ? STATE_ICON[s.state] : STAGE_ICON[s.id];
               const last = i === track.length - 1;
@@ -91,7 +96,7 @@ function StageTrack({ run, href, className }) {
                         CHEVRON_CLIP,
                       )}
                     />
-                    <StepperIndicator className="size-3 bg-transparent text-current data-[state=active]:bg-transparent data-[state=active]:text-current data-[state=completed]:bg-transparent data-[state=completed]:text-current">
+                    <StepperIndicator className="size-3 overflow-visible rounded-none bg-transparent text-current data-[state=active]:bg-transparent data-[state=active]:text-current data-[state=completed]:bg-transparent data-[state=completed]:text-current">
                       <Icon
                         className={cn("size-3", s.expanded && s.state === "running" && "motion-safe:animate-spin")}
                         strokeWidth={s.expanded ? 2.5 : 2}
@@ -102,10 +107,10 @@ function StageTrack({ run, href, className }) {
                 </StepperItem>
               );
             })}
-          </StepperNav>
+          </div>
         </Stepper>
-      </a>
-    </div>
+      </div>
+    </>
   );
 }
 
