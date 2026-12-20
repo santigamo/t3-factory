@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { stepMetricFacts, turnRows, fmtPct, fmtContext, providerLabel } from "../apps/factory-ui/src/lib/format.js";
+import { stepMetricFacts, turnRows, fmtPct, fmtContext, providerLabel, findStep, mergeStepMetrics, stepUsageStatus } from "../apps/factory-ui/src/lib/format.js";
 
 const turn = (over: any = {}) => ({
   ordinal: 1, provider: "antigravity", model: "gemini-helium-high", modelOptions: "thought_level high", status: "completed",
@@ -40,5 +40,47 @@ describe("turn metrics in the UI", () => {
     expect(fmtContext(null, 10)).toBeNull();
     expect(fmtContext(5, 0)).toBeNull();
     expect(providerLabel("claudeAgent")).toBe("Claude");
+  });
+});
+
+describe("advisor metrics (one step per blocker, shown as one)", () => {
+  const stepOf = (name: string, turns: any[]) => ({
+    name, kind: "agent", status: "completed", startedAt: "2026-12-20T19:00:00Z", endedAt: "2026-12-20T19:01:00Z",
+    metrics: mergeStepMetrics([{ label: null, metrics: { turnsDetail: turns } }]),
+  });
+  const noUsage = { usageStatus: "unavailable", inputTokens: null, cachedInputTokens: null, outputTokens: null, cacheHitRatio: null };
+
+  test("an advisor without recorded usage is not shown as 0 tokens", () => {
+    const run = { steps: [stepOf("advise-blocker-1-B1", [turn({ ...noUsage, providerTurnId: "t1" })]), { name: "advise-blockers", kind: "agent", status: "completed" }] };
+    const m = findStep(run, "advise-blockers").metrics;
+    expect(m.inputTokens).toBeNull();
+    expect(m.usageStatus).toBe("unavailable");
+    expect(stepMetricFacts(m).join(" | ")).not.toContain("0 tokens");
+  });
+  test("two advisors keep provider, cache, context and every turn, each labelled with its blocker", () => {
+    const run = { steps: [
+      stepOf("advise-blocker-1-B1", [turn({ providerTurnId: "t1", contextUsed: 50000 })]),
+      stepOf("advise-blocker-2-B2", [turn({ ...noUsage, providerTurnId: "t2", contextUsed: 90000 })]),
+    ] };
+    const m = findStep(run, "advise-blockers").metrics;
+    expect(m.providers).toEqual(["antigravity"]);
+    expect(m.usageStatus).toBe("partial");
+    expect(m.inputTokens).toBe(1239073);
+    expect(m.cacheHitRatio).toBeCloseTo(1121121 / 1239073);
+    expect(m.usedTokens).toBe(90000);
+    const rows = turnRows(m);
+    expect(rows.map((r) => r.part)).toEqual(["bloqueante 1", "bloqueante 2"]);
+    expect(new Set(rows.map((r) => r.key)).size).toBe(2);
+  });
+  test("row keys stay unique when two turns share ordinal and start", () => {
+    const rows = turnRows({ turnsDetail: [turn(), turn()] });
+    expect(new Set(rows.map((r) => r.key)).size).toBe(2);
+  });
+  test("a running turn is pending, not unregistered", () => {
+    expect(stepUsageStatus([{ usageStatus: "pending", inputTokens: null }])).toBe("pending");
+    expect(stepUsageStatus([{ usageStatus: "complete", inputTokens: 5 }, { usageStatus: "pending", inputTokens: null }])).toBe("complete");
+    expect(stepUsageStatus([{ usageStatus: "unavailable", inputTokens: null }])).toBe("unavailable");
+    expect(stepUsageStatus([{ usageStatus: "complete", inputTokens: 5 }, { usageStatus: "unavailable", inputTokens: null }])).toBe("partial");
+    expect(stepMetricFacts({ usageStatus: "pending", inputTokens: null }).join(" | ")).not.toContain("no registrado");
   });
 });

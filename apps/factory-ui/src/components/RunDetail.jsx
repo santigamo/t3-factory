@@ -435,16 +435,18 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
               onRefresh();
             }}
           />
-          {(runLevelArtifacts(artifacts).length > 0 || run.totals?.inputTokens > 0) && (
+          {(runLevelArtifacts(artifacts).length > 0 || run.totals?.inputTokens > 0 || run.totals?.usageIncomplete) && (
             <div className="mt-6 flex flex-wrap items-center gap-2 border-t pt-3 text-xs text-muted-foreground">
-              {run.totals?.inputTokens > 0 && (
+              {run.totals?.inputTokens > 0 ? (
                 <span className="mr-2">
                   {fmtNum(uncachedIn(run.totals))} tokens nuevos de entrada · {fmtNum(run.totals.outputTokens)} de salida
-                  {run.totals.inputTokens > 0 && ` · caché ${Math.round(((run.totals.cachedInputTokens || 0) / run.totals.inputTokens) * 100)} %`}
+                  {` · caché ${Math.round(((run.totals.cachedInputTokens || 0) / run.totals.inputTokens) * 100)} %`}
                   {run.totals.usageIncomplete && (
                     <span title="Algún turno no tiene el uso de tokens registrado por su proveedor"> · incompleto</span>
                   )}
                 </span>
+              ) : (
+                run.totals?.usageIncomplete && <span className="mr-2">Uso de tokens no registrado por el proveedor</span>
               )}
               {runLevelArtifacts(artifacts).map((p) => (
                 <Button key={p} size="xs" variant="ghost" onClick={() => setArtifactPath(p)}>

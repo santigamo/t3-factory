@@ -17,6 +17,7 @@ import sqlite3
 import subprocess
 import sys
 import threading
+import traceback
 import uuid
 from datetime import datetime, timezone
 from http import HTTPStatus
@@ -354,10 +355,11 @@ def _claude_decode_speed(samples: list[tuple[float, int, int, int]]) -> float | 
 
 def _final_reply_speed(items: list[dict[str, Any]], turn_start: float | None, final_tokens: int) -> float | None:
     """Speed of the last reply: its output tokens over the span from the first model item after the
-    last tool finished to the reply's end. Cancelled items are ignored."""
+    last tool finished to the reply's end. Cancelled items are ignored. Spans too short to measure
+    (a single chunk, a few tokens) give no speed rather than an absurd one."""
     done = [i for i in items if i["status"] != "cancelled"]
     replies = [i for i in done if i["type"] == "assistant_message" and i["end"] is not None]
-    if not replies or final_tokens <= 0:
+    if not replies or final_tokens < MIN_SPEED_TOKENS:
         return None
     last = max(replies, key=lambda i: i["end"])
     cut = max([turn_start or 0.0] + [i["end"] for i in done if i["type"] in TOOL_ITEM_TYPES and i["end"] is not None and i["end"] < last["end"]])
@@ -365,57 +367,118 @@ def _final_reply_speed(items: list[dict[str, Any]], turn_start: float | None, fi
     if not starts:
         return None
     dt = last["end"] - min(starts)
-    return final_tokens / dt if dt > 0 else None
+    return final_tokens / dt if dt >= MIN_SPEED_SECONDS else None
 
 
-def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row]) -> dict[int, dict[str, Any]]:
-    """Metrics per agent step (keyed by id(step_row)), with the detail of each turn it owns."""
+MIN_SPEED_TOKENS = 20
+MIN_SPEED_SECONDS = 0.5
+
+
+def _int(v: Any) -> int | None:
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, (int, float)):
+        return int(v)
+    if isinstance(v, str):
+        try:
+            return int(float(v))
+        except ValueError:
+            return None
+    return None
+
+
+def _rows(conn: sqlite3.Connection, sql: str, params: list[Any]) -> list[sqlite3.Row]:
+    """Enrichment queries degrade to nothing (older T3 schema, a malformed row) instead of failing the page."""
+    try:
+        return conn.execute(sql, params).fetchall()
+    except sqlite3.Error:
+        return []
+
+
+def step_key(r: Any) -> tuple[str, str]:
+    return (r["run_id"], r["name"])
+
+
+def own_runs(agent_rows: list[Any], runs_by_thread: dict[str, list[Any]]) -> dict[tuple[str, str], list[Any]]:
+    """Which turns (projection runs) each step owns. A step owns its recorded turn_id; a turn no step
+    recorded goes to at most one step: the latest one in the same thread whose window contains the
+    turn's request. A step still open ends where the next step of its thread starts."""
+    owned: dict[tuple[str, str], list[Any]] = {step_key(r): [] for r in agent_rows}
+    by_thread: dict[str, list[Any]] = {}
+    for r in agent_rows:
+        by_thread.setdefault(r["thread_id"], []).append(r)
+    for thread_id, steps in by_thread.items():
+        steps = sorted(steps, key=lambda s: (_ts(s["started_at"]) is None, _ts(s["started_at"]) or 0.0))
+        by_turn = {s["turn_id"]: s for s in steps if s["turn_id"]}
+        windows = []
+        for i, s in enumerate(steps):
+            start, end = _ts(s["started_at"]), _ts(s["ended_at"])
+            if end is None:
+                end = next((_ts(n["started_at"]) for n in steps[i + 1:] if _ts(n["started_at"]) is not None), None)
+            windows.append((s, start, end))
+        for rr in runs_by_thread.get(thread_id, []):
+            owner = by_turn.get(rr["run_id"])
+            if owner is None:
+                t = _ts(rr["requested_at"])
+                if t is not None:
+                    inside = [s for s, a, b in windows if a is not None and t >= a and (b is None or t <= b)]
+                    owner = inside[-1] if inside else None
+            if owner is not None:
+                owned[step_key(owner)].append(rr)
+    return owned
+
+
+def step_usage_status(turns: list[dict[str, Any]]) -> str:
+    """complete / partial / unavailable, or pending while every turn is still running. A running turn
+    has no totals yet: it is not 'unregistered'."""
+    statuses = [t["usageStatus"] for t in turns]
+    if all(s == "pending" for s in statuses):
+        return "pending"
+    if all(s in ("complete", "pending") for s in statuses):
+        return "complete"
+    if not any(t["inputTokens"] is not None for t in turns):
+        return "unavailable"
+    return "partial"
+
+
+def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> dict[tuple[str, str], dict[str, Any]]:
+    """Metrics per agent step (keyed by (run_id, name)), with the detail of each turn it owns."""
     agent_rows = [r for r in step_rows if r["thread_id"]]
     if not agent_rows:
         return {}
     thread_ids = sorted({r["thread_id"] for r in agent_rows})
     t_ph = ",".join("?" for _ in thread_ids)
 
-    runs_by_thread: dict[str, list[sqlite3.Row]] = {}
-    for rr in conn.execute(
+    runs_by_thread: dict[str, list[Any]] = {}
+    for rr in _rows(
+        conn,
         f"""
         SELECT run_id, thread_id, ordinal, requested_at, completed_at, provider, provider_instance_id,
-               json_extract(payload_json, '$.modelSelection') AS model_selection
+               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.modelSelection') END AS model_selection
         FROM orchestration_v2_projection_runs
         WHERE thread_id IN ({t_ph})
         ORDER BY ordinal ASC
         """,
         thread_ids,
-    ).fetchall():
+    ):
         runs_by_thread.setdefault(rr["thread_id"], []).append(rr)
 
-    claimed: dict[str, set[str]] = {}
-    for r in agent_rows:
-        if r["turn_id"]:
-            claimed.setdefault(r["thread_id"], set()).add(r["turn_id"])
-
-    owned: dict[int, list[sqlite3.Row]] = {}
-    for r in agent_rows:
-        mine = []
-        for rr in runs_by_thread.get(r["thread_id"], []):
-            if rr["run_id"] == r["turn_id"]:
-                mine.append(rr)
-            elif rr["run_id"] not in claimed.get(r["thread_id"], set()) and rr["requested_at"] and r["started_at"] \
-                    and rr["requested_at"] >= r["started_at"] and (not r["ended_at"] or rr["requested_at"] <= r["ended_at"]):
-                mine.append(rr)
-        owned[id(r)] = mine
-
+    owned = own_runs(agent_rows, runs_by_thread)
     run_ids = sorted({rr["run_id"] for rs in owned.values() for rr in rs})
     if not run_ids:
         return {}
     r_ph = ",".join("?" for _ in run_ids)
 
-    turns_by_run: dict[str, list[sqlite3.Row]] = {}
-    for pt in conn.execute(
+    turns_by_run: dict[str, list[Any]] = {}
+    for pt in _rows(
+        conn,
         f"""
         SELECT ra.run_id, pt.provider_turn_id, pt.thread_id, pt.status, pt.started_at, pt.completed_at, pt.payload_json,
                COALESCE(pth.driver, pth.provider, ra.provider) AS provider,
-               COALESCE(pth.provider_instance_id, ra.provider_instance_id) AS provider_instance_id
+               COALESCE(pth.provider_instance_id, ra.provider_instance_id) AS provider_instance_id,
+               pth.last_run_ordinal AS pth_last_ord,
+               CASE WHEN json_valid(pth.payload_json) THEN json_extract(pth.payload_json, '$.contextUsage.usedTokens') END AS pth_used,
+               CASE WHEN json_valid(pth.payload_json) THEN json_extract(pth.payload_json, '$.contextUsage.maxTokens') END AS pth_max
         FROM orchestration_v2_projection_run_attempts ra
         JOIN orchestration_v2_projection_provider_turns pt ON pt.run_attempt_id = ra.attempt_id
         LEFT JOIN orchestration_v2_projection_provider_threads pth ON pth.provider_thread_id = pt.provider_thread_id
@@ -423,81 +486,120 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
         ORDER BY ra.attempt_ordinal ASC, pt.ordinal ASC
         """,
         run_ids,
-    ).fetchall():
+    ):
         turns_by_run.setdefault(pt["run_id"], []).append(pt)
 
     items_by_turn: dict[str, list[dict[str, Any]]] = {}
-    for it in conn.execute(
+    for it in _rows(
+        conn,
         f"""
         SELECT provider_turn_id, type, status,
-               json_extract(payload_json, '$.startedAt') AS started_at,
-               json_extract(payload_json, '$.completedAt') AS completed_at
+               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.startedAt') END AS started_at,
+               CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.completedAt') END AS completed_at
         FROM orchestration_v2_projection_turn_items
         WHERE run_id IN ({r_ph})
         """,
         run_ids,
-    ).fetchall():
+    ):
         if it["provider_turn_id"]:
             items_by_turn.setdefault(it["provider_turn_id"], []).append(
                 {"type": it["type"], "status": it["status"], "start": _ts(it["started_at"]), "end": _ts(it["completed_at"])}
             )
 
-    # Event-sourced detail (kept by T3 for recent threads): Antigravity context per run ordinal and
-    # Claude per-call snapshots for decode speed.
+    # Parse each turn once; it also tells which threads need the (large) events table at all.
+    parsed: dict[str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {}
+    ctx_threads: set[str] = set()
+    claude_threads: set[str] = set()
+    for rr in (rr for rs in owned.values() for rr in rs):
+        for pt in turns_by_run.get(rr["run_id"], []):
+            payload = parse_json(pt["payload_json"]) if isinstance(pt["payload_json"], str) else {}
+            payload = payload if isinstance(payload, dict) else {}
+            ttu = payload.get("turnTokenUsage") if isinstance(payload.get("turnTokenUsage"), dict) else {}
+            tu = payload.get("tokenUsage") if isinstance(payload.get("tokenUsage"), dict) else {}
+            parsed[pt["provider_turn_id"]] = (payload, ttu, tu)
+            if _int(tu.get("usedTokens")) is None or not _int(tu.get("maxTokens")):
+                ctx_threads.add(pt["thread_id"])
+            if (pt["provider"] or rr["provider"]) == "claudeAgent":
+                claude_threads.add(pt["thread_id"])
+
+    # Event-sourced detail (kept by T3 for recent threads): context per run ordinal where the turn
+    # has none, and Claude per-call snapshots for decode speed.
     ctx_by_thread_ordinal: dict[tuple[str, int], tuple[int, int]] = {}
+    if ctx_threads:
+        c_ph = ",".join("?" for _ in ctx_threads)
+        for ev in _rows(
+            conn,
+            f"""
+            SELECT stream_id,
+                   json_extract(payload_json, '$.lastRunOrdinal') AS last_ord,
+                   json_extract(payload_json, '$.contextUsage.usedTokens') AS used,
+                   json_extract(payload_json, '$.contextUsage.maxTokens') AS max_tokens
+            FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id IN ({c_ph})
+              AND event_type = 'provider-thread.updated' AND json_valid(payload_json)
+            ORDER BY sequence ASC
+            """,
+            sorted(ctx_threads),
+        ):
+            last_ord, used, max_tokens = _int(ev["last_ord"]), _int(ev["used"]), _int(ev["max_tokens"])
+            if last_ord is not None and used is not None and max_tokens:
+                ctx_by_thread_ordinal[(ev["stream_id"], last_ord)] = (used, max_tokens)
     samples_by_turn: dict[str, list[tuple[float, int, int, int]]] = {}
-    for ev in conn.execute(
-        f"""
-        SELECT stream_id, event_type,
-               json_extract(payload_json, '$.lastRunOrdinal') AS last_ord,
-               json_extract(payload_json, '$.contextUsage.usedTokens') AS used,
-               json_extract(payload_json, '$.contextUsage.maxTokens') AS max_tokens,
-               json_extract(payload_json, '$.id') AS turn_id,
-               json_extract(payload_json, '$.tokenUsage.updatedAt') AS tu_at,
-               json_extract(payload_json, '$.tokenUsage.inputTokens') AS tu_in,
-               json_extract(payload_json, '$.tokenUsage.cachedInputTokens') AS tu_cached,
-               json_extract(payload_json, '$.tokenUsage.outputTokens') AS tu_out
-        FROM orchestration_events
-        WHERE aggregate_kind = 'thread' AND stream_id IN ({t_ph})
-          AND event_type IN ('provider-thread.updated', 'provider-turn.updated')
-        ORDER BY sequence ASC
-        """,
-        thread_ids,
-    ).fetchall():
-        if ev["event_type"] == "provider-thread.updated":
-            if ev["last_ord"] is not None and ev["used"] is not None and ev["max_tokens"]:
-                ctx_by_thread_ordinal[(ev["stream_id"], int(ev["last_ord"]))] = (int(ev["used"]), int(ev["max_tokens"]))
-        elif ev["turn_id"] and str(ev["turn_id"]).startswith("provider-turn:provider:claudeAgent:") and ev["tu_at"] is not None:
-            t = _ts(ev["tu_at"])
-            if t is not None and ev["tu_in"] is not None and ev["tu_out"] is not None:
-                sample = (t, int(ev["tu_in"]), int(ev["tu_cached"] or 0), int(ev["tu_out"]))
+    if claude_threads:
+        c_ph = ",".join("?" for _ in claude_threads)
+        for ev in _rows(
+            conn,
+            f"""
+            SELECT json_extract(payload_json, '$.id') AS turn_id,
+                   json_extract(payload_json, '$.tokenUsage.updatedAt') AS tu_at,
+                   json_extract(payload_json, '$.tokenUsage.inputTokens') AS tu_in,
+                   json_extract(payload_json, '$.tokenUsage.cachedInputTokens') AS tu_cached,
+                   json_extract(payload_json, '$.tokenUsage.outputTokens') AS tu_out
+            FROM orchestration_events
+            WHERE aggregate_kind = 'thread' AND stream_id IN ({c_ph})
+              AND event_type = 'provider-turn.updated' AND json_valid(payload_json)
+            ORDER BY sequence ASC
+            """,
+            sorted(claude_threads),
+        ):
+            if not (ev["turn_id"] and str(ev["turn_id"]).startswith("provider-turn:provider:claudeAgent:")):
+                continue
+            t, tin, tout = _ts(ev["tu_at"]), _int(ev["tu_in"]), _int(ev["tu_out"])
+            if t is not None and tin is not None and tout is not None:
+                sample = (t, tin, _int(ev["tu_cached"]) or 0, tout)
                 lst = samples_by_turn.setdefault(ev["turn_id"], [])
                 if not lst or lst[-1] != sample:
                     lst.append(sample)
 
-    out: dict[int, dict[str, Any]] = {}
+    out: dict[tuple[str, str], dict[str, Any]] = {}
     for r in agent_rows:
         turns: list[dict[str, Any]] = []
-        for rr in owned.get(id(r), []):
+        for rr in owned.get(step_key(r), []):
             selection = parse_json(rr["model_selection"]) if isinstance(rr["model_selection"], str) else rr["model_selection"]
+            selection = selection if isinstance(selection, dict) else {}
+            ordinal = _int(rr["ordinal"])
             for pt in turns_by_run.get(rr["run_id"], []):
-                payload = parse_json(pt["payload_json"]) if pt["payload_json"] else {}
-                payload = payload if isinstance(payload, dict) else {}
-                ttu = payload.get("turnTokenUsage") if isinstance(payload.get("turnTokenUsage"), dict) else {}
-                tu = payload.get("tokenUsage") if isinstance(payload.get("tokenUsage"), dict) else {}
+                payload, ttu, tu = parsed.get(pt["provider_turn_id"], ({}, {}, {}))
                 provider = pt["provider"] or rr["provider"]
-                has_usage = ttu.get("inputTokens") is not None
-                status = ttu.get("usageStatus") or ("complete" if has_usage else ("unavailable" if ttu else None))
-                inp = ttu.get("inputTokens") if has_usage else None
-                cached = ttu.get("cachedInputTokens") if has_usage else None
-                outp = ttu.get("outputTokens") if has_usage else None
-                if not has_usage and tu.get("inputTokens") is not None and pt["status"] == "running":
+                running = pt["status"] == "running"
+                inp, cached, outp = _int(ttu.get("inputTokens")), _int(ttu.get("cachedInputTokens")), _int(ttu.get("outputTokens"))
+                has_usage = inp is not None
+                if not has_usage:
+                    cached = outp = None
+                status = ttu.get("usageStatus") if isinstance(ttu.get("usageStatus"), str) else (
+                    "complete" if has_usage else "pending" if running else "unavailable"
+                )
+                if not has_usage and running and _int(tu.get("inputTokens")) is not None:
                     # A live turn has no totals yet: show the running snapshot.
-                    inp, cached, outp = tu.get("inputTokens"), tu.get("cachedInputTokens"), tu.get("outputTokens")
-                used, max_tokens = tu.get("usedTokens"), tu.get("maxTokens")
+                    inp, cached, outp = _int(tu.get("inputTokens")), _int(tu.get("cachedInputTokens")), _int(tu.get("outputTokens"))
+                used, max_tokens = _int(tu.get("usedTokens")), _int(tu.get("maxTokens"))
                 if used is None or not max_tokens:
-                    ctx = ctx_by_thread_ordinal.get((pt["thread_id"], int(rr["ordinal"]))) if rr["ordinal"] is not None else None
-                    used, max_tokens = (ctx if ctx else (None, None))
+                    used, max_tokens = ctx_by_thread_ordinal.get((pt["thread_id"], ordinal), (None, None)) if ordinal is not None else (None, None)
+                if (used is None or not max_tokens) and ordinal is not None and _int(pt["pth_last_ord"]) == ordinal:
+                    # Events purged by T3: the provider thread still keeps the context of its last run.
+                    p_used, p_max = _int(pt["pth_used"]), _int(pt["pth_max"])
+                    if p_used is not None and p_max:
+                        used, max_tokens = p_used, p_max
                 items = items_by_turn.get(pt["provider_turn_id"], [])
                 t0, t1 = _ts(pt["started_at"]), _ts(pt["completed_at"])
                 tools = [i for i in items if i["type"] in TOOL_ITEM_TYPES and i["status"] != "cancelled"]
@@ -513,13 +615,18 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
                     speed = _claude_decode_speed(samples_by_turn.get(pt["provider_turn_id"], []))
                     method = "decode" if speed else None
                 elif provider in ("opencode", "codex") and pt["status"] == "completed":
-                    final_tok = int(tu.get("outputTokens") or 0) + (int(tu.get("reasoningOutputTokens") or 0) if provider == "opencode" else 0)
+                    final_tok = (_int(tu.get("outputTokens")) or 0) + ((_int(tu.get("reasoningOutputTokens")) or 0) if provider == "opencode" else 0)
                     speed = _final_reply_speed(items, t0, final_tok)
                     method = "final" if speed else None
-                model = payload.get("model") or ((ttu.get("models") or [None])[0]) or (selection or {}).get("model")
+                ttu_models = ttu.get("models") if isinstance(ttu.get("models"), list) else []
+                model = payload.get("model") if isinstance(payload.get("model"), str) else None
+                model = model or next((m for m in ttu_models if isinstance(m, str) and m), None) or (
+                    selection.get("model") if isinstance(selection.get("model"), str) else None
+                )
                 turns.append(
                     {
-                        "ordinal": rr["ordinal"],
+                        "providerTurnId": pt["provider_turn_id"],
+                        "ordinal": ordinal,
                         "provider": provider,
                         "providerInstanceId": pt["provider_instance_id"] or rr["provider_instance_id"],
                         "model": model,
@@ -531,9 +638,9 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
                         "usageStatus": status,
                         "inputTokens": inp,
                         "cachedInputTokens": cached,
-                        "cacheCreationTokens": ttu.get("cacheCreationTokens") if has_usage else None,
+                        "cacheCreationTokens": _int(ttu.get("cacheCreationTokens")) if has_usage else None,
                         "outputTokens": outp,
-                        "reasoningTokens": ttu.get("reasoningTokens") if has_usage else None,
+                        "reasoningTokens": _int(ttu.get("reasoningTokens")) if has_usage else None,
                         "cacheHitRatio": (cached / inp) if inp and cached is not None else None,
                         "contextUsed": used,
                         "contextMax": max_tokens,
@@ -547,12 +654,6 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
         if not turns:
             continue
         with_usage = [t for t in turns if t["inputTokens"] is not None]
-        statuses = {t["usageStatus"] for t in turns}
-        usage_status = (
-            "complete" if with_usage and len(with_usage) == len(turns) and statuses <= {"complete"}
-            else "unavailable" if not with_usage
-            else "partial"
-        )
         sum_in = sum(t["inputTokens"] or 0 for t in with_usage)
         sum_cached = sum(t["cachedInputTokens"] or 0 for t in with_usage)
         last_ctx = next((t for t in reversed(turns) if t["contextUsed"] is not None), None)
@@ -563,12 +664,12 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
                 models.append(t["model"])
             if t["provider"] and t["provider"] not in providers:
                 providers.append(t["provider"])
-        out[id(r)] = {
+        out[step_key(r)] = {
             "inputTokens": sum_in if with_usage else None,
             "cachedInputTokens": sum_cached if with_usage else None,
             "outputTokens": sum(t["outputTokens"] or 0 for t in with_usage) if with_usage else None,
             "reasoningTokens": sum(t["reasoningTokens"] or 0 for t in with_usage) if with_usage else None,
-            "usageStatus": usage_status,
+            "usageStatus": step_usage_status(turns),
             "cacheHitRatio": (sum_cached / sum_in) if sum_in else None,
             "usedTokens": last_ctx["contextUsed"] if last_ctx else None,
             "maxTokens": last_ctx["contextMax"] if last_ctx else None,
@@ -581,7 +682,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[sqlite3.Row
     return out
 
 
-def load_runs(workflow_filter: str | None = None, root_id: str | None = None) -> dict[str, Any]:
+def load_runs(workflow_filter: str | None = None, root_id: str | None = None, include_metrics: bool = True) -> dict[str, Any]:
     if not DB_PATH.exists():
         return {"runs": [], "projects": [], "error": f"No existe {DB_PATH}"}
 
@@ -688,7 +789,13 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None) ->
             thread_ids = sorted({r["thread_id"] for r in step_rows if r["thread_id"]})
             outputs_by_turn: dict[str, Any] = {}
             submit_tails = load_submit_tails(conn, thread_ids)
-            metrics_by_step = turn_metrics_for_steps(conn, step_rows)
+            metrics_by_step: dict[tuple[str, str], dict[str, Any]] = {}
+            if include_metrics:
+                # The list polls every 3 s and never shows metrics: only the run detail pays for them.
+                try:
+                    metrics_by_step = turn_metrics_for_steps(conn, step_rows)
+                except Exception:  # metrics are an extra: never take the page down with them
+                    traceback.print_exc()
 
             if turn_ids:
                 r_ph = ",".join("?" for _ in turn_ids)
@@ -706,7 +813,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None) ->
             for sr in step_rows:
                 tid = sr["thread_id"]
                 turn_id = sr["turn_id"]
-                metrics = metrics_by_step.get(id(sr))
+                metrics = metrics_by_step.get(step_key(sr))
                 if turn_id and turn_id in outputs_by_turn:
                     parsed_result = outputs_by_turn[turn_id]
                 else:
@@ -1095,7 +1202,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
-    data = load_runs(workflow_filter)
+    data = load_runs(workflow_filter, include_metrics=False)
     out: dict[str, Any] = {"runs": redact_value([summarize_run(r) for r in data.get("runs", [])]), "projects": data.get("projects", [])}
     if data.get("error"):
         out["error"] = data["error"]
@@ -1355,7 +1462,7 @@ def ask_question(root_run_id: str, blocker_id: str | None, question: str) -> dic
     if blocker_id and not SAFE_ID_RE.match(blocker_id):
         raise ValueError("blockerId inválido")
     _questions_file(root_run_id)
-    data = load_runs(None, root_id=root_run_id)
+    data = load_runs(None, root_id=root_run_id, include_metrics=False)
     run = next((r for r in data.get("runs", []) if r.get("runId") == root_run_id), None)
     if not run:
         raise FileNotFoundError("Run no encontrado")

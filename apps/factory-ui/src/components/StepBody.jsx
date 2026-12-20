@@ -384,15 +384,16 @@ function TurnTable({ rows }) {
                 <td className="py-1 pr-3">{r.n}</td>
                 <td className="py-1 pr-3 text-foreground/80">
                   {r.who}
+                  {r.part && <span className="block text-muted-foreground">{r.part}</span>}
                   {r.options && <span className="block text-muted-foreground">{r.options}</span>}
                   {r.status && r.status !== "completed" && <span className="block text-amber-700 dark:text-amber-400">{r.status}</span>}
                 </td>
                 <td className="py-1 pr-3 whitespace-nowrap">{r.duration}</td>
-                <td className="py-1 pr-3" title={r.noUsage ? "El proveedor no registró el uso de este turno" : undefined}>
+                <td className="py-1 pr-3 whitespace-nowrap" title={r.noUsage ? "El proveedor no registró el uso de este turno" : undefined}>
                   {r.input}
                 </td>
-                <td className="py-1 pr-3">{r.output}</td>
-                <td className="py-1 pr-3">{r.cache}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.output}</td>
+                <td className="py-1 pr-3 whitespace-nowrap">{r.cache}</td>
                 <td className="py-1 pr-3 whitespace-nowrap">{r.context}</td>
                 <td className="py-1 pr-3 whitespace-nowrap">{r.tools}</td>
                 <td className="py-1 pr-3 whitespace-nowrap">{r.speed}</td>

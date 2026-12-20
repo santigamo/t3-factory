@@ -81,19 +81,6 @@ export function findStep(run, stepId, childRunId = null) {
     const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
     const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
     const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
-    const models = [];
-    let inputTokens = 0;
-    let cachedInputTokens = 0;
-    let outputTokens = 0;
-    for (const s of subs) {
-      if (!s.metrics) continue;
-      inputTokens += s.metrics.inputTokens || 0;
-      cachedInputTokens += s.metrics.cachedInputTokens || 0;
-      outputTokens += s.metrics.outputTokens || 0;
-      for (const m of s.metrics.models || []) {
-        if (!models.includes(m)) models.push(m);
-      }
-    }
     return {
       ...(consolidated || { name: "advise-blockers", kind: "agent", attempts: 1 }),
       status,
@@ -101,7 +88,8 @@ export function findStep(run, stepId, childRunId = null) {
       endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
       durationMs,
       result: consolidated?.result || [],
-      metrics: inputTokens || outputTokens || models.length ? { inputTokens, cachedInputTokens, outputTokens, models } : null,
+      // One advisor per blocker: the step shows all their turns, each marked with its blocker.
+      metrics: mergeStepMetrics(subs.map((s) => ({ label: advisorLabel(s.name), metrics: s.metrics }))),
     };
   }
   for (let i = steps.length - 1; i >= 0; i--) {
@@ -663,10 +651,57 @@ export function stepMetricFacts(m) {
   return facts;
 }
 
+function advisorLabel(name) {
+  const n = /^advise-blocker-(\d+)/.exec(name || "")?.[1];
+  return n ? `bloqueante ${n}` : null;
+}
+
+// Same rule as server.py step_usage_status: a running turn is pending, not "unregistered".
+export function stepUsageStatus(turns) {
+  const st = turns.map((t) => t.usageStatus);
+  if (st.every((s) => s === "pending")) return "pending";
+  if (st.every((s) => s === "complete" || s === "pending")) return "complete";
+  if (!turns.some((t) => t.inputTokens != null)) return "unavailable";
+  return "partial";
+}
+
+// The metrics of several steps run as one (the advisors, one per blocker), with the same semantics
+// as server.py turn_metrics_for_steps: unknown usage stays null, never 0. Context is the largest one,
+// since each advisor has its own thread.
+export function mergeStepMetrics(parts) {
+  const turns = [];
+  for (const { label, metrics } of parts) {
+    for (const t of metrics?.turnsDetail || []) turns.push(label ? { ...t, part: label } : t);
+  }
+  if (turns.length === 0) return null;
+  const withUsage = turns.filter((t) => t.inputTokens != null);
+  const sum = (k) => (withUsage.length ? withUsage.reduce((a, t) => a + (t[k] || 0), 0) : null);
+  const sumIn = sum("inputTokens");
+  const sumCached = sum("cachedInputTokens");
+  const ctx = turns.filter((t) => t.contextUsed != null).sort((a, b) => b.contextUsed - a.contextUsed)[0];
+  const uniq = (k) => [...new Set(turns.map((t) => t[k]).filter(Boolean))];
+  return {
+    inputTokens: sumIn,
+    cachedInputTokens: sumCached,
+    outputTokens: sum("outputTokens"),
+    reasoningTokens: sum("reasoningTokens"),
+    usageStatus: stepUsageStatus(turns),
+    cacheHitRatio: sumIn ? sumCached / sumIn : null,
+    usedTokens: ctx ? ctx.contextUsed : null,
+    maxTokens: ctx ? ctx.contextMax : null,
+    models: uniq("model"),
+    providers: uniq("provider"),
+    turnDurationMs: turns.reduce((a, t) => a + (t.durationMs || 0), 0),
+    turns: turns.length,
+    turnsDetail: turns,
+  };
+}
+
 // One row per turn for the detail table.
 export function turnRows(m) {
-  return (m?.turnsDetail || []).map((t) => ({
-    key: `${t.ordinal}-${t.startedAt}`,
+  return (m?.turnsDetail || []).map((t, i) => ({
+    key: t.providerTurnId || `${t.part || ""}-${t.ordinal}-${i}`,
+    part: t.part || null,
     n: t.ordinal,
     who: [providerLabel(t.provider), shortModelName(t.model)].filter(Boolean).join(" · "),
     options: t.modelOptions || null,
