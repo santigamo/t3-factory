@@ -345,6 +345,20 @@ describe("buildRunTrace", () => {
     expect(t.focusStepId).toBe("implement");
   });
 
+  test("a plan that cannot pass Pruebas fails at the policy step, with the reason as its summary", () => {
+    const run = {
+      status: "stopped",
+      detail: "Encargo stopped: Plan inviable: ...",
+      openWaits: [],
+      childSteps: [...preflightOk, step("aplicar-politica", { riskLevel: 2, requiredChecks: [], viabilidad: { ok: false, errores: ["sin test"] } })],
+    };
+    const topo2 = structuredClone(topology);
+    topo2.stages[0].steps.splice(3, 0, { id: "aplicar-politica", kind: "deterministic" });
+    const t = buildRunTrace(run, topo2);
+    expect(t.focusStepId).toBe("aplicar-politica");
+    expect(t.stages[0].steps.find((s) => s.id === "aplicar-politica")).toMatchObject({ status: "failed", summary: "el plan no puede pasar Pruebas" });
+  });
+
   test("no topology or no run gives an empty trace instead of throwing", () => {
     expect(buildRunTrace(null, topology)).toEqual({ stages: [], focusStepId: null });
     expect(buildRunTrace({ status: "running" }, null)).toEqual({ stages: [], focusStepId: null });

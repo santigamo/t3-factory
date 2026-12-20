@@ -65,6 +65,8 @@ function stepStatus(def, live, result, run, ctx) {
     if (def.id === "verificar-handoff" && ctx.handoffFixAttempted) return "completed";
     return "failed";
   }
+  // The plan cannot pass Pruebas: the run stops right after the policy step.
+  if (def.id === "aplicar-politica" && r?.viabilidad?.ok === false) return "failed";
   // The worker reports "bloqueado" and the stage stops, while T3 still marks the step completed.
   if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
   if (live.status === "completed") return "completed";
@@ -104,6 +106,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
       if (status !== "completed") return plural(r.errores?.length || 0, "error", "errores");
       return `${plural(r.errores?.length || 0, "error", "errores")}, ${fixedLater ? "corregidos después" : "enviados a corregir"}`;
     case "aplicar-politica": {
+      if (r.viabilidad?.ok === false) return "el plan no puede pasar Pruebas";
       const parts = [];
       if (r.riskLevel != null) parts.push(`riesgo ${r.riskLevel}`);
       if (Array.isArray(r.requiredChecks)) parts.push(plural(r.requiredChecks.length, "check", "checks"));

@@ -2,7 +2,7 @@
 // before presenting `revision-humana` to the reviewer. Never crashes the flow if one advisor fails.
 import { resolveModel } from "./apply-policy.ts";
 
-function buildAdvisorPrompt(payload, bloqueante, validacion) {
+export function buildAdvisorPrompt(payload, bloqueante, validacion) {
   const notas = (validacion.notas || []).map((n) => `- ${n}`).join("\n") || "- Ninguna.";
   return (
     "Eres el revisor senior evaluando EN SOLO LECTURA una duda bloqueante detectada por el Tech Lead antes de interrumpir la revisión humana.\n\n" +
@@ -21,11 +21,36 @@ function buildAdvisorPrompt(payload, bloqueante, validacion) {
     `- Pregunta: ${bloqueante.pregunta}\n` +
     `- Consecuencia si falla: ${bloqueante.consecuenciaSiFalla}\n` +
     `- Contexto citado: ${bloqueante.contexto}\n` +
-    `- Opciones: ${JSON.stringify(bloqueante.opciones)}\n` +
-    `- Recomendación inicial del Tech Lead: ${bloqueante.recomendada}\n\n` +
+    `- Opciones: ${JSON.stringify(bloqueante.opciones)}\n\n` +
     `NOTAS DEL TECH LEAD:\n${notas}\n\n` +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
   );
+}
+
+// The advisor's answer as the reviewer will see it. When it failed, or named an option that is not one
+// of the blocker's, the Tech Lead's pick stands in and the record says so: that is no second opinion.
+export function normalizeAdvice(b, res) {
+  if (res.outcome !== "done") {
+    return {
+      blockerId: b.id,
+      veredicto: "bloqueante_real",
+      opcionRecomendada: b.recomendada,
+      confianza: "baja",
+      explicacion: `Neon no pudo completar la revisión (${res.reason}). Se conserva la recomendación inicial del Tech Lead.`,
+      contextoClave: b.contexto || "",
+      respuestaSugerida: "",
+      evidencias: [],
+      ok: false,
+    };
+  }
+  const valid = b.opciones.includes(res.value.opcionRecomendada);
+  return {
+    ...res.value,
+    blockerId: b.id,
+    opcionRecomendada: valid ? res.value.opcionRecomendada : b.recomendada,
+    ok: true,
+    ...(valid ? {} : { sustituida: true, opcionPropuesta: String(res.value.opcionRecomendada || "") }),
+  };
 }
 
 export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
@@ -49,28 +74,7 @@ export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
             brief: buildAdvisorPrompt(payload, b, validacion),
             returns: BlockerAdviceSchema,
           });
-          if (res.outcome !== "done") {
-            return {
-              blockerId: b.id,
-              veredicto: "bloqueante_real",
-              opcionRecomendada: b.recomendada,
-              confianza: "baja",
-              explicacion: `Neon no pudo completar la revisión (${res.reason}). Se conserva la recomendación inicial del Tech Lead.`,
-              contextoClave: b.contexto || "",
-              respuestaSugerida: "",
-              evidencias: [],
-              ok: false,
-            };
-          }
-          const validChoice = b.opciones.includes(res.value.opcionRecomendada)
-            ? res.value.opcionRecomendada
-            : b.recomendada;
-          return {
-            ...res.value,
-            blockerId: b.id,
-            opcionRecomendada: validChoice,
-            ok: true,
-          };
+          return normalizeAdvice(b, res);
         }),
       ),
       { concurrency: 3 },

@@ -71,6 +71,8 @@ export function makeSharedSchemas(Schema) {
     allowedPaths: Schema.Array(Schema.String),
     stayClearPaths: Schema.Array(Schema.String),
     worker: ModelChoiceSchema,
+    // Can this plan pass Pruebas at all? Absent in runs older than the check.
+    viabilidad: Schema.optional(Schema.Struct({ ok: Schema.Boolean, errores: Schema.Array(Schema.String) })),
   });
 
   const CheckoutSchema = Schema.Struct({

@@ -6,6 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
+import { consensusLine, consensusOf, recommendedPick } from "@/lib/review.js";
 
 const CALIDAD = [
   { key: "necesario", label: "Sí" },
@@ -176,19 +177,9 @@ function Disclosure({ label, children }) {
 // One decision: the question, who recommends what, the options; the reasons stay folded.
 function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAsked }) {
   const [noteOpen, setNoteOpen] = useState(Boolean(cur.note));
-  const advIdx = adv ? b.opciones.indexOf(adv.opcionRecomendada) : -1;
-  const tlIdx = b.recomendada ? b.opciones.indexOf(b.recomendada) : -1;
-  let recommendation = "";
-  if (advIdx >= 0) {
-    recommendation =
-      tlIdx >= 0 && tlIdx !== advIdx
-        ? `El asesor recomienda la opción ${advIdx + 1}; el Tech Lead, la ${tlIdx + 1}.`
-        : `El asesor recomienda la opción ${advIdx + 1}${tlIdx === advIdx ? ", igual que el Tech Lead" : ""}.`;
-    recommendation += adv.veredicto === "sobrebloqueo" ? " Cree que no hacía falta frenar" : " Cree que la duda es real";
-    recommendation += ` (confianza ${adv.confianza}).`;
-  } else if (tlIdx >= 0) {
-    recommendation = `El Tech Lead recomienda la opción ${tlIdx + 1}.`;
-  }
+  const consensus = consensusOf(b, adv);
+  const { advIdx, tlIdx } = consensus;
+  const recommendation = consensusLine(consensus, adv);
   return (
     <section className={cn("flex flex-col gap-3 border p-3 sm:p-4", cur.choice ? "border-emerald-500/40" : "border-border")}>
       <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
@@ -201,7 +192,16 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         {cur.choice && <span className="text-emerald-700 dark:text-emerald-400">elegida</span>}
       </div>
       <h4 className="-mt-1 text-sm leading-snug font-medium">{b.pregunta}</h4>
-      {recommendation && <p className="text-xs text-muted-foreground">{recommendation}</p>}
+      {recommendation && (
+        <p
+          className={cn(
+            "text-xs",
+            consensus.state === "discrepan" ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground",
+          )}
+        >
+          {recommendation}
+        </p>
+      )}
 
       <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={`Opciones para ${b.id}`}>
         {b.opciones.map((op, oi) => {
@@ -248,7 +248,8 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
 
       <div className="flex flex-col gap-1.5">
         {adv && (
-          <Disclosure label="Por qué lo dice el asesor">
+          <Disclosure label={advIdx >= 0 ? "Por qué lo dice el asesor" : "Qué dijo el asesor"}>
+            {adv.sustituida && adv.opcionPropuesta && <p>Propuso: «{adv.opcionPropuesta}»</p>}
             <p className="text-foreground/90">{adv.explicacion}</p>
             {adv.contextoClave && <p>{adv.contextoClave}</p>}
             {adv.evidencias?.length > 0 && (
@@ -330,7 +331,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
 
   const answered = bloqueantes.filter((b) => decisions[b.id]?.choice).length;
   const allReady = bloqueantes.length === 0 || answered === bloqueantes.length;
-  const hasAdvice = bloqueantes.some((b) => adviceById[b.id]?.opcionRecomendada);
+  const anyDisagree = bloqueantes.some((b) => consensusOf(b, adviceById[b.id]).state === "discrepan");
 
   const setDec = (id, patch) => setDecisions((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
 
@@ -338,7 +339,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
     const next = { ...decisions };
     for (const b of bloqueantes) {
       const adv = adviceById[b.id];
-      const pick = adv?.opcionRecomendada || b.recomendada;
+      const pick = recommendedPick(b, adv);
       if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, note: next[b.id]?.note || adv?.respuestaSugerida || "" };
     }
     setDecisions(next);
@@ -381,7 +382,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
               return {
                 id: b.id,
                 tlRecomendada: b.recomendada || null,
-                neonRecomendada: adv?.opcionRecomendada || null,
+                neonRecomendada: consensusOf(b, adv).advIdx >= 0 ? adv.opcionRecomendada : null,
                 neonVeredicto: adv?.veredicto || null,
                 respuestaFinal: dec.choice || "",
                 calidad: dec.calidad || null,
@@ -424,9 +425,9 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
               ? "Todo decidido. Ya puedes implementar."
               : `Decide ${bloqueantes.length - answered === 1 ? "1 cosa" : `${bloqueantes.length - answered} cosas`} para seguir.`}
         </p>
-        {(hasAdvice || bloqueantes.some((b) => b.recomendada)) && answered < bloqueantes.length && (
+        {bloqueantes.some((b) => recommendedPick(b, adviceById[b.id])) && answered < bloqueantes.length && (
           <Button size="xs" variant="ghost" onClick={markRecs}>
-            {hasAdvice ? "Elegir lo que recomienda el asesor" : "Elegir lo recomendado"}
+            {anyDisagree ? "Elegir lo que recomienda el asesor" : "Elegir lo recomendado"}
           </Button>
         )}
       </div>

@@ -164,3 +164,57 @@ describe("applyPolicy & validatePolicy", () => {
     );
   });
 });
+
+describe("negative test and feasibility (risk 2)", () => {
+  const sitePolicy = {
+    defaultChecks: ["bun run lint"],
+    riskRules: [
+      { match: ["apps/site/**"], risk: 1, reason: "Sitio público y enlaces", checks: ["bun run check:site"] },
+      { match: ["packages/contract/**"], risk: 2, reason: "Contrato público" },
+    ],
+  };
+  const plan = (allowedPaths, riskSuggested = 2) => ({ allowedPaths, stayClearPaths: [], riskSuggested });
+
+  test("content-only change with risk 2 from the Tech Lead alone: no negative test, plan viable (b86w.1)", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      const res = applyPolicy(dir, plan(["apps/site/src/page-content/privacy.html", "docs/privacy.md"]), { task: "x" });
+      expect(res.riskLevel).toBe(2);
+      expect(res.requiresNegativeTest).toBe(false);
+      expect(res.viabilidad).toEqual({ ok: true, errores: [] });
+    });
+  });
+
+  test("risk 2 from the Tech Lead on code still asks for a negative test; without a test path the plan is not viable", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      const res = applyPolicy(dir, plan(["apps/gateway/src/rpc.ts"]), { task: "x" });
+      expect(res.requiresNegativeTest).toBe(true);
+      expect(res.viabilidad.ok).toBe(false);
+      expect(res.viabilidad.errores[0]).toMatch(/no permite tocar ningún archivo de test/);
+    });
+  });
+
+  test("a test file or a folder in the plan makes it viable", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "apps/gateway/tests/rpc.spec.ts"]), { task: "x" }).viabilidad.ok).toBe(true);
+      expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "apps/gateway/tests/"]), { task: "x" }).viabilidad.ok).toBe(true);
+    });
+  });
+
+  test("a policy rule at risk 2 keeps the negative test even for content files, and says why it is not viable", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      const res = applyPolicy(dir, plan(["packages/contract/README.md"], 1), { task: "x" });
+      expect(res.requiresNegativeTest).toBe(true);
+      expect(res.viabilidad.ok).toBe(false);
+      expect(res.viabilidad.errores[0]).toContain("Contrato público");
+    });
+  });
+
+  test("a risk 2 rule that opts out of the negative test is respected", () => {
+    const pol = { defaultChecks: ["bun run lint"], riskRules: [{ match: ["infra/**"], risk: 2, requiresNegativeTest: false }] };
+    withTmpPolicy(pol, (dir) => {
+      const res = applyPolicy(dir, plan(["infra/main.tf"], 1), { task: "x" });
+      expect(res.riskLevel).toBe(2);
+      expect(res.requiresNegativeTest).toBe(false);
+    });
+  });
+});

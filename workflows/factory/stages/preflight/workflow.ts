@@ -208,6 +208,10 @@ export function definePreflightWorkflow(ctx) {
           branch: politicaInicial.branch,
         });
       });
+      // Runs recorded before this check replay without `viabilidad` and carry on as they did.
+      if (politicaInicial.viabilidad && !politicaInicial.viabilidad.ok) {
+        return yield* stop(`Plan inviable: ${politicaInicial.viabilidad.errores.join(" | ")}`);
+      }
 
       // 1d. Conflictos con PRs abiertos (0 tokens; respeta forge: "none")
       const conflictosPr = yield* step(

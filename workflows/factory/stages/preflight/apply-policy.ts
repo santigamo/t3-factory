@@ -5,6 +5,35 @@ import { basename, join } from "node:path";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
 import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
+import { TEST_FILE_RE } from "../validation/verify-diff.ts";
+
+// Text and static content: nothing a negative test could assert on (legal pages, docs, images).
+const CONTENT_FILE_RE = /\.(?:md|mdx|markdown|txt|rst|html?|css|svg|png|jpe?g|gif|webp|ico|pdf)$/i;
+
+export function isContentPath(p) {
+  return CONTENT_FILE_RE.test(String(p || ""));
+}
+
+// A path that could hold a test file: a test itself, or a folder/glob the worker may add one to.
+function canHoldTest(p) {
+  const s = String(p || "");
+  const last = s.split("/").pop() || "";
+  return TEST_FILE_RE.test(s) || s.endsWith("/") || s.includes("*") || !last.includes(".");
+}
+
+// Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.
+export function verifyFeasibility(politica) {
+  const errores = [];
+  const allowed = Array.isArray(politica?.allowedPaths) ? politica.allowedPaths : [];
+  if (politica?.requiresNegativeTest && !allowed.some(canHoldTest)) {
+    const why = (politica.riskReasons || []).length ? ` (${politica.riskReasons.join(", ")})` : "";
+    errores.push(
+      `Se exige una prueba negativa por riesgo 2${why}, pero el plan no permite tocar ningún archivo de test. ` +
+        "Añade el test a allowedPaths o revisa el riesgo.",
+    );
+  }
+  return { ok: errores.length === 0, errores };
+}
 
 const DEFAULT_WORKERS = {
   "1": { instanceId: "opencode", model: "opencode-go/deepseek-v4.1-flash" },
@@ -325,7 +354,9 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
   }
 
   const riskLevel = Math.max(suggested, riskFloor);
-  if (riskLevel === 2) requiresNegativeTest = true;
+  // Policy rules already decided above. A risk 2 raised only by the Tech Lead asks for a negative
+  // test when the plan touches code; a content-only change (legal text, docs) has nothing to assert.
+  if (suggested === 2 && riskFloor < 2 && allowed.some((p) => !isContentPath(p))) requiresNegativeTest = true;
 
   const fullCheck =
     typeof policy.fullCheck === "string" && policy.fullCheck.trim()
@@ -365,7 +396,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
       ? payload.baseSha.trim()
       : null;
 
-  return {
+  const politica = {
     policySource: source,
     kind,
     ...(taskId ? { taskId } : {}),
@@ -391,4 +422,5 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     worker,
   };
+  return { ...politica, viabilidad: verifyFeasibility(politica) };
 }

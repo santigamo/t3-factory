@@ -142,6 +142,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       if (!r) return null;
       return (
         <div className="flex flex-col gap-3">
+          {r.viabilidad?.ok === false && <Lines items={r.viabilidad.errores} tone="bad" />}
           <p>
             Rama base <span className="font-mono">{r.baseBranch}</span>
             {r.worker?.model ? (
