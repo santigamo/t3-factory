@@ -228,7 +228,8 @@ export function definePreflightWorkflow(ctx) {
       );
 
       const { veredicto, confirmables, notas, fuentesConsultadas } = validacion.value;
-      const bloqueantes = [...validacion.value.bloqueantes];
+      // Fixed option ids belong only to the synthetic PR blockers below; drop any the Tech Lead sent.
+      const bloqueantes = validacion.value.bloqueantes.map(({ optionIds, ...b }) => b);
       if (conflictosPr.status === "conflict") {
         bloqueantes.push({
           id: "pr-conflict",

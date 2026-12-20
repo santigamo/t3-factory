@@ -180,7 +180,7 @@ export function normalizeBloqueantes(val, conflictos) {
         contexto: b.contexto || "",
         opciones,
         recomendada: b.recomendada || null,
-        ...(Array.isArray(b.optionIds) ? { optionIds: b.optionIds } : {}),
+        // No optionIds here: fixed options belong only to the PR blockers added below.
       });
     }
   } else if (val && Array.isArray(val.dudas)) {

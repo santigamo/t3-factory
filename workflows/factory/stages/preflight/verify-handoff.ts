@@ -221,7 +221,7 @@ export function verifyHandoff(projectDir, validacion) {
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
   if (bytes > 6800) {
     errores.push(
-      `Salida JSON demasiado grande (${bytes} bytes > 6800): recorta notas para evitar truncado en T3.`,
+      `Salida JSON demasiado grande (${bytes} bytes > 6800, sobran ${bytes - 6800}): acorta notas, contexto, efectos, hoy, confirmables y fuentesConsultadas para evitar truncado en T3.`,
     );
   }
 

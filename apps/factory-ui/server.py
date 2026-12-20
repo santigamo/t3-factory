@@ -1071,12 +1071,16 @@ def build_question_prompt(run: dict[str, Any], blocker_id: str | None, question:
         blocker = next((b for b in val.get("bloqueantes") or [] if isinstance(b, dict) and b.get("id") == blocker_id), None)
     if blocker:
         lines = [f"Pregunta: {blocker.get('pregunta') or ''}"]
+        if blocker.get("hoy"):
+            lines.append(f"Hoy: {blocker['hoy']}")
         if blocker.get("contexto"):
             lines.append(f"Contexto: {blocker['contexto']}")
         if blocker.get("consecuenciaSiFalla"):
             lines.append(f"Riesgo si se elige mal: {blocker['consecuenciaSiFalla']}")
-        for i, op in enumerate(blocker.get("opciones") or [], 1):
-            lines.append(f"Opción {i}: {op}")
+        opciones = blocker.get("opciones") or []
+        efectos = blocker.get("efectos") if isinstance(blocker.get("efectos"), list) and len(blocker["efectos"]) == len(opciones) else None
+        for i, op in enumerate(opciones, 1):
+            lines.append(f"Opción {i}: {op}" + (f" (qué cambia: {efectos[i - 1]})" if efectos else ""))
         if blocker.get("recomendada"):
             lines.append(f"Recomendada por el Tech Lead: {blocker['recomendada']}")
         parts += ["", f"## Bloqueante {blocker_id} (del Tech Lead)", _untrusted("\n".join(lines))]

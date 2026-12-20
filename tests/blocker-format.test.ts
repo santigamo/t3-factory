@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { verifyBloqueantes } from "../workflows/factory/stages/preflight/verify-handoff.ts";
 import { isValidDecision } from "../workflows/factory/stages/preflight/human-review.ts";
+import { normalizeBloqueantes } from "../apps/factory-ui/src/lib/format.js";
 import { buildAdvisorPrompt } from "../workflows/factory/stages/preflight/advise-blockers.ts";
 
 const good = {
@@ -36,11 +37,20 @@ describe("blocker format (plain language for the reviewer)", () => {
     expect(check({ ...good, efectos: ["x".repeat(211), good.efectos[1]] }).errores.join()).toContain("`efectos` demasiado largo");
   });
   test("code names in the plain part only warn (a second failed lint would stop the run)", () => {
-    for (const pregunta of ["¿Cambiamos wabas.status?", "¿Usamos `json_each`?", "¿Tocamos WabaDisconnectReason?", "¿Marcamos phone_status?"]) {
+    for (const pregunta of ["¿Cambiamos wabas.status?", "¿Usamos `status`?", "¿Tocamos WabaDisconnectReason?", "¿Marcamos phone_status?"]) {
       const r = check({ ...good, pregunta });
       expect(r.errores).toEqual([]);
       expect(r.avisos.length).toBe(1);
     }
+  });
+  test("each jargon pattern warns on its own, in any plain field", () => {
+    expect(check({ ...good, hoy: "Se guarda en apps/gateway/src/meta-check.ts y nada más" }).avisos.length).toBe(1);
+    expect(check({ ...good, efectos: ["Toca claimMetaChecks a diario", good.efectos[1]] }).avisos.length).toBe(1);
+    expect(check({ ...good, opciones: ["Usar phone_status", good.opciones[1]], recomendada: "Usar phone_status" }).avisos.length).toBe(1);
+  });
+  test("an over-long option title is an error", () => {
+    const long = "x".repeat(111);
+    expect(check({ ...good, opciones: [long, good.opciones[1]], recomendada: long }).errores.join()).toContain("`opciones` demasiado largo");
   });
   test("the existing rules still hold", () => {
     expect(check({ ...good, recomendada: "otra" }).errores.join()).toContain("no está dentro de opciones");
@@ -60,6 +70,10 @@ describe("human review: own answer", () => {
     expect(isValidDecision(good, { respuesta: "Sí, pero solo 7 días" })).toBe(false);
     expect(isValidDecision(good, undefined)).toBe(false);
   });
+  test("an empty optionIds list does not block an own answer; a wrong option id is invalid", () => {
+    expect(isValidDecision({ ...good, optionIds: [] }, { respuesta: "Mi respuesta", personalizada: true })).toBe(true);
+    expect(isValidDecision(pr, { respuesta: "Esperar / encolar tras merge", optionId: "stack" })).toBe(false);
+  });
   test("the PR-conflict blockers only take their fixed options", () => {
     expect(isValidDecision(pr, { respuesta: "Otra cosa", personalizada: true })).toBe(false);
     expect(isValidDecision(pr, { respuesta: "Esperar / encolar tras merge", optionId: "enqueue" })).toBe(true);
@@ -72,5 +86,26 @@ describe("advisor sees the plain framing", () => {
     expect(p).toContain(`- Hoy: ${good.hoy}`);
     expect(p).toContain(JSON.stringify(good.efectos));
     expect(p).not.toMatch(/recomendada:|recomienda el Tech Lead/i);
+  });
+});
+
+describe("normalizeBloqueantes (UI)", () => {
+  test("keeps hoy and aligned efectos, and never trusts option ids from the Tech Lead", () => {
+    const [b] = normalizeBloqueantes({ bloqueantes: [{ ...good, optionIds: [{ id: "x", label: "y" }] }] }, null);
+    expect(b.hoy).toBe(good.hoy);
+    expect(b.efectos).toEqual(good.efectos);
+    expect(b.optionIds).toBeUndefined();
+  });
+  test("old runs without hoy/efectos, or misaligned efectos, fall back cleanly", () => {
+    const { hoy, efectos, ...old } = good;
+    expect(normalizeBloqueantes({ bloqueantes: [old] }, null)[0]).toMatchObject({ hoy: "", efectos: null });
+    expect(normalizeBloqueantes({ bloqueantes: [{ ...good, efectos: ["solo una"] }] }, null)[0].efectos).toBeNull();
+  });
+  test("PR-conflict blockers carry fixed options and the same plain framing as the workflow", () => {
+    const list = normalizeBloqueantes({ bloqueantes: [] }, { status: "conflict", conflicts: [{ number: 7, overlappingPaths: ["a.ts"] }] });
+    expect(list[0].id).toBe("pr-conflict");
+    expect(list[0].optionIds.length).toBe(3);
+    expect(list[0].efectos.length).toBe(3);
+    expect(list[0].hoy).toContain("Otro PR abierto");
   });
 });

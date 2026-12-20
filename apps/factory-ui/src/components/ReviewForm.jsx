@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, ExternalLink, HardHat, LoaderCircle, MessageCircleQuestion, Scale } from "lucide-react";
+import { Bookmark, ChevronRight, ExternalLink, HardHat, LoaderCircle, MessageCircleQuestion, Scale } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -202,11 +202,12 @@ function Disclosure({ label, children }) {
 function ActorMarks({ isTl, isAdv, byDefault }) {
   if (!isTl && !isAdv) return null;
   const tl = byDefault ? "Opción por defecto" : "La recomienda el Tech Lead";
+  const TlIcon = byDefault ? Bookmark : HardHat;
   return (
     <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-muted-foreground">
       {isTl && (
         <span title={tl} className="inline-flex">
-          <HardHat aria-hidden="true" className="size-3.5" />
+          <TlIcon aria-hidden="true" className="size-3.5" />
           <span className="sr-only">{tl}.</span>
         </span>
       )}
@@ -239,8 +240,11 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
   const consensus = consensusOf(b, adv);
   const { advIdx, tlIdx } = consensus;
   const recommendation = consensusLine(consensus, adv);
+  const decided = Boolean((cur.choice || "").trim());
+  const fixed = Array.isArray(b.optionIds) && b.optionIds.length > 0;
+  const scopeId = `scope-${b.id}`;
   return (
-    <section className={cn("flex flex-col gap-3 border p-3 sm:p-4", cur.choice ? "border-emerald-500/40" : "border-border")}>
+    <section className={cn("flex flex-col gap-3 border p-3 sm:p-4", decided ? "border-emerald-500/40" : "border-border")}>
       <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
         {total > 1 && (
           <span>
@@ -248,7 +252,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
           </span>
         )}
         <span className="font-mono">{b.id}</span>
-        {cur.choice && <span className="text-emerald-700 dark:text-emerald-400">elegida</span>}
+        {decided && <span className="text-emerald-700 dark:text-emerald-400">elegida</span>}
       </div>
       <h4 className="-mt-1 text-sm leading-snug font-medium">{b.pregunta}</h4>
       {b.hoy && (
@@ -301,7 +305,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
             </button>
           );
         })}
-        {!Array.isArray(b.optionIds) && (
+        {!fixed && (
           <div className={cn("border text-xs", cur.custom ? "border-foreground bg-muted" : "border-border")}>
             <button
               type="button"
@@ -321,12 +325,15 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
                   onChange={(e) => setDec(b.id, { custom: true, choice: e.target.value })}
                   placeholder="Escribe la decisión tal como debe aplicarla el implementador"
                   aria-label={`Respuesta propia para ${b.id}`}
+                  aria-describedby={scopeId}
                   className="min-h-16 text-xs"
                 />
-                <p className="text-[11px] text-muted-foreground">
-                  {planPaths > 0
-                    ? `El implementador solo puede tocar los ${planPaths} archivos del plan. Si tu respuesta necesita otros, el run se parará en Taller.`
-                    : "El implementador solo puede tocar los archivos del plan."}
+                <p id={scopeId} className="text-[11px] text-muted-foreground">
+                  {planPaths === 1
+                    ? "El implementador solo puede tocar el archivo del plan. Si tu respuesta necesita otros, el run se parará en Taller."
+                    : planPaths > 1
+                      ? `El implementador solo puede tocar los ${planPaths} archivos del plan. Si tu respuesta necesita otros, el run se parará en Taller.`
+                      : "El implementador solo puede tocar los archivos del plan."}
                 </p>
               </div>
             )}
@@ -336,7 +343,8 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
           <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground" aria-hidden="true">
             {tlIdx >= 0 && (
               <span className="inline-flex items-center gap-1">
-                <HardHat className="size-3" /> {consensus.byDefault ? "opción por defecto" : "Tech Lead"}
+                {consensus.byDefault ? <Bookmark className="size-3" /> : <HardHat className="size-3" />}{" "}
+                {consensus.byDefault ? "opción por defecto" : "Tech Lead"}
               </span>
             )}
             {advIdx >= 0 && (
@@ -523,6 +531,8 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
   const markRecs = () => {
     const next = { ...decisions };
     for (const b of bloqueantes) {
+      // Never overwrite what the reviewer already decided (an option or their own answer).
+      if ((next[b.id]?.choice || "").trim()) continue;
       const adv = adviceById[b.id];
       const pick = recommendedPick(b, adv);
       const real = realAdvice(b, adv);

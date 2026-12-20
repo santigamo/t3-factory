@@ -1,8 +1,12 @@
 // A decision answers its blocker with one of its options, or (except for the PR-conflict blockers,
 // whose options drive code) with the reviewer's own non-empty answer.
+export function hasFixedOptions(b) {
+  return Array.isArray(b?.optionIds) && b.optionIds.length > 0;
+}
+
 export function isValidDecision(b, dec) {
   if (!dec) return false;
-  if (dec.personalizada === true) return !Array.isArray(b.optionIds) && typeof dec.respuesta === "string" && dec.respuesta.trim() !== "";
+  if (dec.personalizada === true) return !hasFixedOptions(b) && typeof dec.respuesta === "string" && dec.respuesta.trim() !== "";
   if (dec.optionId !== undefined) {
     const hit = Array.isArray(b.optionIds) ? b.optionIds.find((o) => o.id === dec.optionId) : null;
     return Boolean(hit) && dec.respuesta === hit.label;
