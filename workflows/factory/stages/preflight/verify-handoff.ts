@@ -171,6 +171,50 @@ export function verifyFicha(validacion) {
   return errores;
 }
 
+// Code-ish tokens that do not belong in the plain-language part of a question:
+// backticks, snake_case, dotted names, camelCase/PascalCase identifiers, file paths.
+// (Two inner capitals, so product names like WhatsApp or GitHub don't count.)
+const JARGON_RE = /`|\b[a-z0-9]+_[a-z0-9_]+\b|\b[a-z][a-z0-9]*\.[a-z_][a-z0-9_]*\b|\b[A-Za-z][a-z0-9]+(?:[A-Z][a-z0-9]+){2,}\b|\b[\w-]+\/[\w./-]+\.[a-z]{2,4}\b/;
+
+// Blockers must let the reviewer decide without opening the code: a short question, how things
+// are today, and what each option changes. Limits carry slack over the prompt's so a few extra
+// characters don't force a fix turn. Jargon is only a warning: a second failed lint stops the run.
+export function verifyBloqueantes(validacion) {
+  const errores = [];
+  const avisos = [];
+  const seen = new Set();
+  const tooLong = (id, field, text, max) => {
+    if (text.length > max) errores.push(`Bloqueante "${id}": \`${field}\` demasiado largo (${text.length} > ${max} caracteres).`);
+  };
+  for (const b of validacion.bloqueantes || []) {
+    if (seen.has(b.id)) errores.push(`ID duplicado en bloqueantes: ${b.id}`);
+    seen.add(b.id);
+    if (!b.opciones.includes(b.recomendada)) {
+      errores.push(`Bloqueante "${b.id}": recomendada "${b.recomendada}" no está dentro de opciones.`);
+    }
+    if (!b.consecuenciaSiFalla.trim()) {
+      errores.push(`Bloqueante "${b.id}": falta consecuenciaSiFalla.`);
+    }
+    const hoy = typeof b.hoy === "string" ? b.hoy.trim() : "";
+    if (!hoy) errores.push(`Bloqueante "${b.id}": falta \`hoy\` (qué pasa ahora, tal como lo vive el cliente u operador).`);
+    const efectos = Array.isArray(b.efectos) ? b.efectos : null;
+    if (!efectos || efectos.length !== b.opciones.length || efectos.some((e) => typeof e !== "string" || !e.trim())) {
+      errores.push(
+        `Bloqueante "${b.id}": \`efectos\` debe tener una frase por opción (${b.opciones.length}), en el mismo orden que \`opciones\`.`,
+      );
+    }
+    tooLong(b.id, "pregunta", b.pregunta, 180);
+    tooLong(b.id, "hoy", hoy, 260);
+    b.opciones.forEach((o) => tooLong(b.id, "opciones", o, 110));
+    (efectos || []).forEach((e) => typeof e === "string" && tooLong(b.id, "efectos", e, 210));
+    const plain = [b.pregunta, hoy, ...b.opciones, ...(efectos || [])].filter((t) => typeof t === "string");
+    if (plain.some((t) => JARGON_RE.test(t))) {
+      avisos.push(`Bloqueante "${b.id}": la parte en llano lleva nombres de código; muévelos a \`contexto\`.`);
+    }
+  }
+  return { errores, avisos };
+}
+
 export function verifyHandoff(projectDir, validacion) {
   const errores = [...verifyFicha(validacion)];
   const avisos = [];
@@ -181,17 +225,9 @@ export function verifyHandoff(projectDir, validacion) {
     );
   }
 
-  const seenB = new Set();
-  for (const b of validacion.bloqueantes) {
-    if (seenB.has(b.id)) errores.push(`ID duplicado en bloqueantes: ${b.id}`);
-    seenB.add(b.id);
-    if (!b.opciones.includes(b.recomendada)) {
-      errores.push(`Bloqueante "${b.id}": recomendada "${b.recomendada}" no está dentro de opciones.`);
-    }
-    if (!b.consecuenciaSiFalla.trim()) {
-      errores.push(`Bloqueante "${b.id}": falta consecuenciaSiFalla.`);
-    }
-  }
+  const bloq = verifyBloqueantes(validacion);
+  errores.push(...bloq.errores);
+  avisos.push(...bloq.avisos);
 
   // Verdict <-> blockers coherence
   if (validacion.veredicto === "implementar" && validacion.bloqueantes.length > 0) {

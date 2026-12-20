@@ -169,13 +169,18 @@ export function normalizeBloqueantes(val, conflictos) {
   const list = [];
   if (val && Array.isArray(val.bloqueantes)) {
     for (const b of val.bloqueantes) {
+      const opciones = Array.isArray(b.opciones) ? b.opciones : [];
       list.push({
         id: b.id,
         pregunta: b.pregunta,
+        hoy: typeof b.hoy === "string" && b.hoy.trim() ? b.hoy : "",
+        // One plain sentence per option, only when it lines up with the options.
+        efectos: Array.isArray(b.efectos) && b.efectos.length === opciones.length ? b.efectos : null,
         consecuencia: b.consecuenciaSiFalla || "",
         contexto: b.contexto || "",
-        opciones: Array.isArray(b.opciones) ? b.opciones : [],
+        opciones,
         recomendada: b.recomendada || null,
+        ...(Array.isArray(b.optionIds) ? { optionIds: b.optionIds } : {}),
       });
     }
   } else if (val && Array.isArray(val.dudas)) {
@@ -198,6 +203,12 @@ export function normalizeBloqueantes(val, conflictos) {
     list.push({
       id: "pr-conflict",
       pregunta: `Hay ${conflictos.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
+      hoy: "Otro PR abierto ya está cambiando archivos que este plan va a tocar.",
+      efectos: [
+        "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
+        "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
+        "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
+      ],
       consecuencia: "Riesgo de conflictos de merge o pisar cambios en vuelo.",
       contexto: conflictos.conflicts.map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`).join("; "),
       opciones: ["Esperar / encolar tras merge", "Apilar sobre la rama del PR", "Seguir en paralelo asumiendo rebase"],
@@ -213,6 +224,11 @@ export function normalizeBloqueantes(val, conflictos) {
     list.push({
       id: "pr-conflict-unknown",
       pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
+      hoy: "No se pudo comprobar si hay otros PRs abiertos tocando los mismos archivos.",
+      efectos: [
+        "La tarea sigue ya; si otro PR toca lo mismo, aparecerá como conflicto al fusionar.",
+        "El run se para encolado; hay que relanzarlo cuando se pueda comprobar.",
+      ],
       consecuencia: "Podríamos editar archivos ya modificados en otro PR abierto.",
       contexto: conflictos.error || "gh pr list falló",
       opciones: ["Continuar sin verificar PRs", "Reintentar más tarde"],

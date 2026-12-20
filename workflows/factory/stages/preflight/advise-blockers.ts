@@ -13,15 +13,20 @@ export function buildAdvisorPrompt(payload, bloqueante, validacion) {
     "- `opcionRecomendada` DEBE coincidir exactamente con una de las cadenas de `opciones`.\n" +
     "- Si la duda es innecesaria / resoluble con evidencia o convención del repo, marca `veredicto: \"sobrebloqueo\"`.\n" +
     "- `explicacion` (2-4 frases): por qué recomiendas esa opción y qué riesgo concreto evita.\n" +
-    "- `contextoClave` (2-4 frases): todo el contexto del repo/ticket que la persona responsable necesita leer para decidir en 20 segundos sin abrir el código.\n" +
+    "- `contextoClave` (2-4 frases): todo el contexto del repo/ticket que la persona responsable necesita leer para decidir en 20 segundos sin abrir el código, en lenguaje de producto; deja nombres de campos y funciones para `evidencias`.\n" +
     "- `respuestaSugerida`: nota breve (1 frase) lista para enviar al implementador si se acepta.\n" +
     "- `evidencias`: lista corta (0-6) de `ruta:línea` o commits verificados.\n\n" +
     `TAREA ORIGINAL:\n${payload.task}\n\n` +
     `BLOQUEANTE (${bloqueante.id}):\n` +
     `- Pregunta: ${bloqueante.pregunta}\n` +
+    (bloqueante.hoy ? `- Hoy: ${bloqueante.hoy}\n` : "") +
     `- Consecuencia si falla: ${bloqueante.consecuenciaSiFalla}\n` +
     `- Contexto citado: ${bloqueante.contexto}\n` +
-    `- Opciones: ${JSON.stringify(bloqueante.opciones)}\n\n` +
+    `- Opciones: ${JSON.stringify(bloqueante.opciones)}\n` +
+    (Array.isArray(bloqueante.efectos) && bloqueante.efectos.length === bloqueante.opciones.length
+      ? `- Qué cambia con cada opción: ${JSON.stringify(bloqueante.efectos)}\n`
+      : "") +
+    "\n" +
     `NOTAS DEL TECH LEAD:\n${notas}\n\n` +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
   );

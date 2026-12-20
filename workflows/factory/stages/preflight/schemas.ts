@@ -10,6 +10,10 @@ export function makePreflightSchemas(Schema, shared) {
     opciones: Schema.Array(Schema.String),
     recomendada: Schema.String,
     contexto: Schema.String,
+    // Plain-language framing for the reviewer (optional so older journaled runs still decode):
+    // `hoy` is the situation as the customer/operator lives it; `efectos[i]` is what option i changes.
+    hoy: Schema.optional(Schema.String),
+    efectos: Schema.optional(Schema.Array(Schema.String)),
     optionIds: Schema.optional(Schema.Array(shared.DecisionOptionSchema)),
   });
 
@@ -116,6 +120,8 @@ export function makePreflightSchemas(Schema, shared) {
         pregunta: Schema.String,
         respuesta: Schema.String,
         optionId: Schema.optional(Schema.String),
+        // The reviewer wrote their own answer instead of picking one of `opciones`.
+        personalizada: Schema.optional(Schema.Boolean),
         nota: Schema.String,
         calidad: Schema.optional(BlockerCalidadSchema),
       }),

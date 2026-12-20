@@ -1,0 +1,76 @@
+import { describe, expect, test } from "bun:test";
+import { verifyBloqueantes } from "../workflows/factory/stages/preflight/verify-handoff.ts";
+import { isValidDecision } from "../workflows/factory/stages/preflight/human-review.ts";
+import { buildAdvisorPrompt } from "../workflows/factory/stages/preflight/advise-blockers.ts";
+
+const good = {
+  id: "auto-recuperacion",
+  pregunta: "Cuando un número caído vuelve a funcionar, ¿Eccos lo reactiva solo?",
+  hoy: "Ninguna cuenta desconectada se vuelve a comprobar; solo vuelve si el cliente pulsa Re-check o Reconnect.",
+  opciones: ["Sí, sigue comprobándolo y lo reactiva", "No, el cliente lo reconecta a mano"],
+  efectos: ["El cliente no hace nada si se arregla solo; el cron consulta cuentas caídas.", "Igual que hoy; si el cliente no se entera, sigue caído."],
+  recomendada: "Sí, sigue comprobándolo y lo reactiva",
+  consecuenciaSiFalla: "Clientes con el número caído sin saberlo, o un cron que crece sin fin.",
+  contexto: "claimMetaChecks solo lee status=active (apps/gateway/src/meta-check.ts).",
+};
+const check = (b: any) => verifyBloqueantes({ bloqueantes: [b] });
+
+describe("blocker format (plain language for the reviewer)", () => {
+  test("a well-formed blocker passes with no warnings, and technical names in contexto are fine", () => {
+    expect(check(good)).toEqual({ errores: [], avisos: [] });
+    // Product names and ordinary punctuation are not code.
+    expect(check({ ...good, pregunta: "¿Avisamos por WhatsApp o por GitHub? Sí. Luego, el resto." }).avisos).toEqual([]);
+  });
+  test("missing hoy is an error", () => {
+    expect(check({ ...good, hoy: undefined }).errores.join()).toContain("falta `hoy`");
+    expect(check({ ...good, hoy: "  " }).errores.join()).toContain("falta `hoy`");
+  });
+  test("efectos must have one sentence per option, in order", () => {
+    expect(check({ ...good, efectos: undefined }).errores.join()).toContain("`efectos`");
+    expect(check({ ...good, efectos: [good.efectos[0]] }).errores.join()).toContain("`efectos`");
+    expect(check({ ...good, efectos: [good.efectos[0], ""] }).errores.join()).toContain("`efectos`");
+  });
+  test("over-long fields are errors", () => {
+    expect(check({ ...good, pregunta: "x".repeat(181) }).errores.join()).toContain("`pregunta` demasiado largo");
+    expect(check({ ...good, hoy: "x".repeat(261) }).errores.join()).toContain("`hoy` demasiado largo");
+    expect(check({ ...good, efectos: ["x".repeat(211), good.efectos[1]] }).errores.join()).toContain("`efectos` demasiado largo");
+  });
+  test("code names in the plain part only warn (a second failed lint would stop the run)", () => {
+    for (const pregunta of ["¿Cambiamos wabas.status?", "¿Usamos `json_each`?", "¿Tocamos WabaDisconnectReason?", "¿Marcamos phone_status?"]) {
+      const r = check({ ...good, pregunta });
+      expect(r.errores).toEqual([]);
+      expect(r.avisos.length).toBe(1);
+    }
+  });
+  test("the existing rules still hold", () => {
+    expect(check({ ...good, recomendada: "otra" }).errores.join()).toContain("no está dentro de opciones");
+    expect(check({ ...good, consecuenciaSiFalla: " " }).errores.join()).toContain("falta consecuenciaSiFalla");
+    expect(verifyBloqueantes({ bloqueantes: [good, good] }).errores.join()).toContain("ID duplicado");
+  });
+});
+
+describe("human review: own answer", () => {
+  const pr = { id: "pr-conflict", opciones: ["Esperar / encolar tras merge"], optionIds: [{ id: "enqueue", label: "Esperar / encolar tras merge" }] };
+  test("an option, or a non-empty own answer, is valid", () => {
+    expect(isValidDecision(good, { respuesta: good.opciones[1] })).toBe(true);
+    expect(isValidDecision(good, { respuesta: "Sí, pero solo 7 días", personalizada: true })).toBe(true);
+  });
+  test("an empty own answer, a made-up option or a missing decision is invalid", () => {
+    expect(isValidDecision(good, { respuesta: "  ", personalizada: true })).toBe(false);
+    expect(isValidDecision(good, { respuesta: "Sí, pero solo 7 días" })).toBe(false);
+    expect(isValidDecision(good, undefined)).toBe(false);
+  });
+  test("the PR-conflict blockers only take their fixed options", () => {
+    expect(isValidDecision(pr, { respuesta: "Otra cosa", personalizada: true })).toBe(false);
+    expect(isValidDecision(pr, { respuesta: "Esperar / encolar tras merge", optionId: "enqueue" })).toBe(true);
+  });
+});
+
+describe("advisor sees the plain framing", () => {
+  test("hoy and the per-option effects reach the advisor prompt, without the Tech Lead's pick", () => {
+    const p = buildAdvisorPrompt({ task: "t" }, good, { notas: [] });
+    expect(p).toContain(`- Hoy: ${good.hoy}`);
+    expect(p).toContain(JSON.stringify(good.efectos));
+    expect(p).not.toMatch(/recomendada:|recomienda el Tech Lead/i);
+  });
+});

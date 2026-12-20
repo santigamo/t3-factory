@@ -234,7 +234,13 @@ export function definePreflightWorkflow(ctx) {
           id: "pr-conflict",
           pregunta: `Hay ${conflictosPr.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
           consecuenciaSiFalla: "Riesgo de conflictos de merge o pisar cambios en vuelo de otro PR.",
+          hoy: `Otro PR abierto ya está cambiando archivos que este plan va a tocar.`,
           opciones: PR_CONFLICT_OPTIONS.map((o) => o.label),
+          efectos: [
+            "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
+            "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
+            "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
+          ],
           optionIds: PR_CONFLICT_OPTIONS,
           recomendada: PR_CONFLICT_OPTIONS[0].label,
           contexto: conflictosPr.conflicts
@@ -246,7 +252,12 @@ export function definePreflightWorkflow(ctx) {
           id: "pr-conflict-unknown",
           pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
           consecuenciaSiFalla: "Podríamos editar archivos ya modificados en otro PR abierto.",
+          hoy: "No se pudo comprobar si hay otros PRs abiertos tocando los mismos archivos.",
           opciones: PR_UNKNOWN_OPTIONS.map((o) => o.label),
+          efectos: [
+            "La tarea sigue ya; si otro PR toca lo mismo, aparecerá como conflicto al fusionar.",
+            "El run se para encolado; hay que relanzarlo cuando se pueda comprobar.",
+          ],
           optionIds: PR_UNKNOWN_OPTIONS,
           recomendada: PR_UNKNOWN_OPTIONS[1].label,
           contexto: conflictosPr.error || "gh pr list falló",

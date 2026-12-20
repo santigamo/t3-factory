@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
+import { ChevronRight, ExternalLink, HardHat, LoaderCircle, MessageCircleQuestion, Scale } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
@@ -198,7 +198,43 @@ function Disclosure({ label, children }) {
 }
 
 // One decision: the question, who recommends what, the options; the reasons stay folded.
-function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAsked }) {
+// Who picks which option: an icon per actor, named on hover and for screen readers.
+function ActorMarks({ isTl, isAdv, byDefault }) {
+  if (!isTl && !isAdv) return null;
+  const tl = byDefault ? "Opción por defecto" : "La recomienda el Tech Lead";
+  return (
+    <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-muted-foreground">
+      {isTl && (
+        <span title={tl} className="inline-flex">
+          <HardHat aria-hidden="true" className="size-3.5" />
+          <span className="sr-only">{tl}.</span>
+        </span>
+      )}
+      {isAdv && (
+        <span title="La recomienda el asesor" className="inline-flex">
+          <Scale aria-hidden="true" className="size-3.5" />
+          <span className="sr-only">La recomienda el asesor.</span>
+        </span>
+      )}
+    </span>
+  );
+}
+
+function Radio({ selected }) {
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
+        selected ? "border-foreground" : "border-muted-foreground/50",
+      )}
+    >
+      {selected && <span className="size-1.5 rounded-full bg-foreground" />}
+    </span>
+  );
+}
+
+function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAsked, planPaths }) {
   const [noteOpen, setNoteOpen] = useState(Boolean(cur.note));
   const consensus = consensusOf(b, adv);
   const { advIdx, tlIdx } = consensus;
@@ -215,6 +251,12 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         {cur.choice && <span className="text-emerald-700 dark:text-emerald-400">elegida</span>}
       </div>
       <h4 className="-mt-1 text-sm leading-snug font-medium">{b.pregunta}</h4>
+      {b.hoy && (
+        <p className="-mt-1 text-xs leading-relaxed text-muted-foreground">
+          <span className="font-medium text-foreground/80">Hoy: </span>
+          {b.hoy}
+        </p>
+      )}
       {recommendation && (
         <p
           className={cn(
@@ -230,7 +272,8 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         {b.opciones.map((op, oi) => {
           const isAdv = advIdx === oi;
           const isTl = tlIdx === oi;
-          const selected = cur.choice === op;
+          const selected = !cur.custom && cur.choice === op;
+          const efecto = b.efectos?.[oi];
           return (
             <button
               key={op}
@@ -238,7 +281,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
               role="radio"
               aria-checked={selected}
               onClick={() => {
-                setDec(b.id, { choice: op, note: cur.note || (isAdv ? adv?.respuestaSugerida || "" : "") });
+                setDec(b.id, { choice: op, custom: false, note: cur.note || (isAdv ? adv?.respuestaSugerida || "" : "") });
                 if (isAdv && adv?.respuestaSugerida) setNoteOpen(true);
               }}
               className={cn(
@@ -246,38 +289,63 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
                 selected ? "border-foreground bg-muted" : "border-border hover:bg-muted/50",
               )}
             >
-              <span
-                aria-hidden="true"
-                className={cn(
-                  "mt-0.5 flex size-3.5 shrink-0 items-center justify-center rounded-full border",
-                  selected ? "border-foreground" : "border-muted-foreground/50",
-                )}
-              >
-                {selected && <span className="size-1.5 rounded-full bg-foreground" />}
-              </span>
+              <Radio selected={selected} />
               <span className="min-w-0 flex-1">
-                <span className="text-muted-foreground">{oi + 1}. </span>
-                {op}
-                {(isAdv || isTl) && (
-                  <span className="ml-1.5 text-[11px] whitespace-nowrap text-muted-foreground">
-                    ·{" "}
-                    {consensus.byDefault
-                      ? isAdv && isTl
-                        ? "opción por defecto, la recomienda el asesor"
-                        : isAdv
-                          ? "recomienda el asesor"
-                          : "opción por defecto"
-                      : isAdv && isTl
-                        ? "recomiendan ambos"
-                        : isAdv
-                          ? "recomienda el asesor"
-                          : "recomienda el Tech Lead"}
-                  </span>
-                )}
+                <span className={cn(efecto && "font-medium")}>
+                  <span className="font-normal text-muted-foreground">{oi + 1}. </span>
+                  {op}
+                </span>
+                {efecto && <span className="mt-0.5 block text-muted-foreground">{efecto}</span>}
               </span>
+              <ActorMarks isTl={isTl} isAdv={isAdv} byDefault={consensus.byDefault} />
             </button>
           );
         })}
+        {!Array.isArray(b.optionIds) && (
+          <div className={cn("border text-xs", cur.custom ? "border-foreground bg-muted" : "border-border")}>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={Boolean(cur.custom)}
+              onClick={() => setDec(b.id, { custom: true, choice: cur.custom ? cur.choice : "" })}
+              className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left leading-relaxed outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-ring/50"
+            >
+              <Radio selected={Boolean(cur.custom)} />
+              <span className="text-muted-foreground">Otra respuesta</span>
+            </button>
+            {cur.custom && (
+              <div className="flex flex-col gap-1.5 px-3 pb-3">
+                <Textarea
+                  autoFocus
+                  value={cur.choice}
+                  onChange={(e) => setDec(b.id, { custom: true, choice: e.target.value })}
+                  placeholder="Escribe la decisión tal como debe aplicarla el implementador"
+                  aria-label={`Respuesta propia para ${b.id}`}
+                  className="min-h-16 text-xs"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  {planPaths > 0
+                    ? `El implementador solo puede tocar los ${planPaths} archivos del plan. Si tu respuesta necesita otros, el run se parará en Taller.`
+                    : "El implementador solo puede tocar los archivos del plan."}
+                </p>
+              </div>
+            )}
+          </div>
+        )}
+        {(tlIdx >= 0 || advIdx >= 0) && (
+          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground" aria-hidden="true">
+            {tlIdx >= 0 && (
+              <span className="inline-flex items-center gap-1">
+                <HardHat className="size-3" /> {consensus.byDefault ? "opción por defecto" : "Tech Lead"}
+              </span>
+            )}
+            {advIdx >= 0 && (
+              <span className="inline-flex items-center gap-1">
+                <Scale className="size-3" /> asesor
+              </span>
+            )}
+          </p>
+        )}
       </div>
 
       <div className="flex flex-col gap-1.5">
@@ -296,7 +364,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
           </Disclosure>
         )}
         {b.contexto && (
-          <Disclosure label="Contexto del Tech Lead">
+          <Disclosure label="Detalle técnico">
             <p>{b.contexto}</p>
           </Disclosure>
         )}
@@ -446,7 +514,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run.runId]);
 
-  const answered = bloqueantes.filter((b) => decisions[b.id]?.choice).length;
+  const answered = bloqueantes.filter((b) => (decisions[b.id]?.choice || "").trim()).length;
   const allReady = bloqueantes.length === 0 || answered === bloqueantes.length;
   const anyDisagree = bloqueantes.some((b) => consensusOf(b, adviceById[b.id]).state === "discrepan");
 
@@ -458,7 +526,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
       const adv = adviceById[b.id];
       const pick = recommendedPick(b, adv);
       const real = realAdvice(b, adv);
-      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, note: next[b.id]?.note || real?.respuestaSugerida || "" };
+      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, custom: false, note: next[b.id]?.note || real?.respuestaSugerida || "" };
     }
     setDecisions(next);
   };
@@ -484,6 +552,16 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
                 const matchedOpt = Array.isArray(b.optionIds)
                   ? b.optionIds.find((o) => o.label === dec.choice || o.id === dec.optionId)
                   : null;
+                if (dec.custom) {
+                  return {
+                    id: b.id,
+                    pregunta: b.pregunta,
+                    respuesta: (dec.choice || "").trim(),
+                    personalizada: true,
+                    nota: dec.note || "",
+                    ...(dec.calidad ? { calidad: dec.calidad } : {}),
+                  };
+                }
                 return {
                   id: b.id,
                   ...(matchedOpt ? { optionId: matchedOpt.id } : {}),
@@ -562,6 +640,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
           runId={run.runId}
           questions={questions}
           onAsked={reload}
+          planPaths={Array.isArray(politica?.allowedPaths) ? politica.allowedPaths.length : 0}
         />
       ))}
 

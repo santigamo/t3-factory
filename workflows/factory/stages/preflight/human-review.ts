@@ -1,3 +1,15 @@
+// A decision answers its blocker with one of its options, or (except for the PR-conflict blockers,
+// whose options drive code) with the reviewer's own non-empty answer.
+export function isValidDecision(b, dec) {
+  if (!dec) return false;
+  if (dec.personalizada === true) return !Array.isArray(b.optionIds) && typeof dec.respuesta === "string" && dec.respuesta.trim() !== "";
+  if (dec.optionId !== undefined) {
+    const hit = Array.isArray(b.optionIds) ? b.optionIds.find((o) => o.id === dec.optionId) : null;
+    return Boolean(hit) && dec.respuesta === hit.label;
+  }
+  return b.opciones.includes(dec.respuesta);
+}
+
 // Human review gate: pauses only on real blockers, yaResuelto, or PR conflicts/unknowns.
 export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
   const { wait, stop } = T3;
@@ -17,15 +29,7 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
     }
     for (const b of bloqueantes) {
       const dec = revision.decisiones.find((d) => d.id === b.id);
-      if (!dec) {
-        return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
-      }
-      if (dec.optionId !== undefined) {
-        const hit = Array.isArray(b.optionIds) ? b.optionIds.find((o) => o.id === dec.optionId) : null;
-        if (!hit || dec.respuesta !== hit.label) {
-          return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
-        }
-      } else if (!b.opciones.includes(dec.respuesta)) {
+      if (!isValidDecision(b, dec)) {
         return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
       }
     }

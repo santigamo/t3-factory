@@ -3,7 +3,10 @@ function buildWorkerPrompt(payload, checkout) {
   const { task, politica, validacion, revision } = payload;
   const decLines = revision?.decisiones?.length
     ? revision.decisiones
-        .map((d) => `- [${d.id}] ${d.pregunta} -> **${d.respuesta}**${d.nota ? ` (nota: ${d.nota})` : ""}`)
+        .map(
+          (d) =>
+            `- [${d.id}] ${d.pregunta} -> **${d.respuesta}**${d.personalizada ? " (respuesta propia de Santi, no era una de las opciones)" : ""}${d.nota ? ` (nota: ${d.nota})` : ""}`,
+        )
         .join("\n")
     : "- Ninguna decisión humana adicional.";
   const confLines = validacion.confirmables?.length

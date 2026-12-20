@@ -139,6 +139,8 @@ python3 server.py                 # listens on http://127.0.0.1:4319
 
 Three levels: the task list (what waits for you, what runs, what finished), one run as stages and steps that open on demand (diffs and check logs in a side panel), and the human review inside its step. The workflow graph is a secondary tab.
 
+**Decisions.** The Tech Lead writes each blocker for the person deciding, not the implementer: a one-line product question, how things are today (`hoy`), and what each option changes for the customer or operator (`efectos`), with the technical detail folded away. The handoff lint rejects blockers without them and warns when code names leak into the plain part. Icons mark what the Tech Lead and the advisor pick (the advisor never sees the Tech Lead's pick). Besides the options you can write your own answer (not for PR-conflict blockers, whose options drive the flow); the worker treats it as binding, within the plan's paths.
+
 **Side questions.** In the review, *Preguntar sobre esto* starts a separate T3 thread in the run's project (`t3 thread start`) with the task, plan, blocker and advisor note as context, and shows the reply under the blocker. The run and the Tech Lead's thread are untouched. The thread uses the project's default model and T3's normal permissions; the prompt tells it to only read and answer. Questions are kept in `$T3_HOME/factory/questions/<rootRunId>.json`.
 
 ## Trust Model
