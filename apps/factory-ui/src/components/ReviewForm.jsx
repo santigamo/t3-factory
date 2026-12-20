@@ -264,6 +264,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
   const focusIntent = useRef(null);
   const changeRef = useRef(null);
   const optionRef = useRef(null);
+  const addNoteRef = useRef(null);
   useEffect(() => {
     if (focusIntent.current === "collapse") changeRef.current?.focus();
     if (focusIntent.current === "expand") optionRef.current?.focus();
@@ -273,6 +274,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
   const choose = (op, oi) => {
     focusIntent.current = "collapse";
     setExpanded(false);
+    setNoteOpen(false);
     // Re-picking the chosen option only confirms it: the note stays exactly as it is.
     if (!cur.custom && cur.choice === op) {
       setDec(b.id, { preselected: false });
@@ -288,7 +290,11 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
     setExpanded(true);
     setNoteOpen(true);
   };
-  const removeNote = () => setDec(b.id, { note: "", noteDismissed: true });
+  const removeNote = () => {
+    setDec(b.id, { note: "", noteDismissed: true });
+    // The removed line held the focus: hand it to what takes its place.
+    requestAnimationFrame(() => (expanded ? addNoteRef : changeRef).current?.focus());
+  };
 
   if (decided && !expanded) {
     return (
@@ -379,9 +385,9 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
           );
         })}
       </div>
-      <div className="-mt-1.5 flex flex-col gap-1.5">
-        {!fixed &&
-          (cur.custom ? (
+      {!fixed && (
+        <div className="-mt-1.5 flex flex-col gap-1.5">
+          {cur.custom ? (
             <div className="flex flex-col gap-1.5 border border-foreground bg-muted p-3 text-xs">
               <Textarea
                 autoFocus
@@ -421,8 +427,9 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
             >
               Otra respuesta…
             </Button>
-          ))}
-      </div>
+          )}
+        </div>
+      )}
 
       {cur.note && !noteOpen && (
         <NoteLine note={cur.note} fromAdvisor={cur.note === advNote} onEdit={() => setNoteOpen(true)} onRemove={removeNote} />
@@ -431,7 +438,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         <Textarea
           autoFocus
           value={cur.note}
-          onChange={(e) => setDec(b.id, { note: e.target.value })}
+          onChange={(e) => setDec(b.id, { note: e.target.value, ...(e.target.value.trim() ? {} : { noteDismissed: true }) })}
           placeholder="Nota para el implementador sobre esta decisión…"
           className="min-h-9 text-xs"
         />
@@ -443,7 +450,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
           Razones
         </Button>
         {!noteOpen && !cur.note && (
-          <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setNoteOpen(true)}>
+          <Button ref={addNoteRef} size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setNoteOpen(true)}>
             + Nota
           </Button>
         )}
@@ -599,7 +606,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
   }, [run.runId]);
   // Advice can land a poll after the review opens: preselect then, only where you have not acted.
   const adviceKey = useMemo(
-    () => bloqueantes.map((b) => `${b.id}:${adviceById[b.id]?.opcionRecomendada || ""}:${adviceById[b.id]?.ok}`).join("|"),
+    () => bloqueantes.map((b) => `${b.id}:${adviceById[b.id]?.opcionRecomendada || ""}:${adviceById[b.id]?.ok}:${adviceById[b.id]?.sustituida || ""}`).join("|"),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [JSON.stringify(asesorias || []), JSON.stringify(bloqueantes.map((b) => b.id))],
   );

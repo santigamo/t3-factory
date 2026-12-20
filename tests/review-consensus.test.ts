@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { buildAdvisorPrompt, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
-import { conclusionOf, consensusLine, consensusNote, consensusOf, optionTag, realAdvice, recommendedPick, reviewSummary, shouldPreselect } from "../apps/factory-ui/src/lib/review.js";
+import { conclusionOf, consensusLine, consensusNote, consensusOf, optionTag, realAdvice, reviewSummary, shouldPreselect } from "../apps/factory-ui/src/lib/review.js";
 
 const blocker = {
   id: "B1",
@@ -90,12 +90,6 @@ describe("consensusOf (UI)", () => {
     expect(consensusLine(c, adv)).toBe(
       "Coinciden: el Tech Lead y el asesor recomiendan la opción 1. El asesor cree que no hacía falta frenar (confianza alta).",
     );
-  });
-
-  test("the preselected pick is the advisor's only when it is a real opinion", () => {
-    expect(recommendedPick(blocker, advice())).toBe("Opción larga B");
-    expect(recommendedPick(blocker, advice({ ok: false }))).toBe("Opción larga A");
-    expect(recommendedPick(blocker, null)).toBe("Opción larga A");
   });
 });
 

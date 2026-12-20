@@ -39,14 +39,6 @@ export function consensusLine(c, adv) {
   }
 }
 
-// The option both would point at: the advisor's when it is a real opinion, else the Tech Lead's.
-// (The card preselects only on agreement; see shouldPreselect.)
-export function recommendedPick(b, adv) {
-  const c = consensusOf(b, adv);
-  if (c.advIdx >= 0) return b.opciones[c.advIdx];
-  return b.recomendada || null;
-}
-
 // Preselect only when the two opinions are real and agree on a Tech Lead pick; never for the
 // open-PR blockers (their default can stop the run) and never when one of them is missing.
 export function shouldPreselect(b, adv) {
