@@ -108,4 +108,94 @@ describe("zero-config inferRepoPolicy", () => {
       },
     );
   });
+
+  test("github remote without gh CLI keeps forge: github (fail-closed)", () => {
+    const gitOnlyBin = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-gitonly-"));
+    try {
+      const gitPath = execFileSync("which", ["git"], { encoding: "utf8" }).trim();
+      fs.symlinkSync(gitPath, path.join(gitOnlyBin, "git"));
+      withTmpRepo(
+        (dir) => {
+          execFileSync("git", ["remote", "add", "origin", "https://github.com/example/demo.git"], { cwd: dir });
+          fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ scripts: { test: "node --test" } }));
+        },
+        (dir) => {
+          const origPath = process.env.PATH;
+          try {
+            process.env.PATH = gitOnlyBin;
+            const { policy } = inferRepoPolicy(dir);
+            expect(policy.forge).toBe("github");
+          } finally {
+            process.env.PATH = origPath;
+          }
+        },
+      );
+    } finally {
+      fs.rmSync(gitOnlyBin, { recursive: true, force: true });
+    }
+  });
+
+  test("policy-init rejects symlinked .t3 dir and dangling destination symlink", () => {
+    const ext = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-ext-"));
+    try {
+      withTmpRepo(
+        (dir) => {
+          fs.symlinkSync(ext, path.join(dir, ".t3"));
+        },
+        (dir) => {
+          let failed = false;
+          try {
+            execFileSync("node", ["--experimental-strip-types", path.resolve(import.meta.dir, "../scripts/policy-init.ts"), dir, "--force"], { stdio: "pipe" });
+          } catch {
+            failed = true;
+          }
+          expect(failed).toBe(true);
+          expect(fs.existsSync(path.join(ext, "factory.policy.json"))).toBe(false);
+        },
+      );
+
+      withTmpRepo(
+        (dir) => {
+          fs.mkdirSync(path.join(dir, ".t3"), { recursive: true });
+          fs.symlinkSync(path.join(ext, "dangling.json"), path.join(dir, ".t3", "factory.policy.json"));
+        },
+        (dir) => {
+          let failed = false;
+          try {
+            execFileSync("node", ["--experimental-strip-types", path.resolve(import.meta.dir, "../scripts/policy-init.ts"), dir, "--force"], { stdio: "pipe" });
+          } catch {
+            failed = true;
+          }
+          expect(failed).toBe(true);
+          expect(fs.existsSync(path.join(ext, "dangling.json"))).toBe(false);
+        },
+      );
+    } finally {
+      fs.rmSync(ext, { recursive: true, force: true });
+    }
+  });
+
+  test("policy-check --json exits 1 when no checks exist", () => {
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-empty-"));
+    try {
+      let exitCode = 0;
+      let stdout = "";
+      try {
+        stdout = execFileSync(
+          "node",
+          ["--experimental-strip-types", path.resolve(import.meta.dir, "../scripts/policy-check.ts"), "--json", emptyDir],
+          { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] },
+        );
+      } catch (err) {
+        exitCode = err.status;
+        stdout = err.stdout || "";
+      }
+      expect(exitCode).toBe(1);
+      const parsed = JSON.parse(stdout);
+      expect(parsed.ok).toBe(false);
+      expect(parsed.hasChecks).toBe(false);
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
 });

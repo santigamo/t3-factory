@@ -50,8 +50,10 @@ function detectForge(projectDir, reasons) {
     return "none";
   }
   if (!isGhAvailable()) {
-    reasons.push(`origin is github.com, but gh CLI unavailable → forge: "none"`);
-    return "none";
+    reasons.push(
+      `origin is github.com, gh CLI unavailable → keeping forge: "github" (fail-closed; set "forge": "none" explicitly to skip PR checks)`,
+    );
+    return "github";
   }
   reasons.push(`origin is github.com & gh available → forge: "github"`);
   return "github";

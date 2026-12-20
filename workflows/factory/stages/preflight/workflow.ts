@@ -86,20 +86,74 @@ export function definePreflightWorkflow(ctx) {
       const rootRunId = payload.rootRunId || run.id;
       const loadedPolicy = yield* step(
         "cargar-politica",
-        { returns: ctx.Schema.Unknown },
+        {
+          returns: ctx.Schema.Struct({
+            ok: ctx.Schema.Boolean,
+            source: ctx.Schema.NullOr(ctx.Schema.String),
+            baseBranch: ctx.Schema.NullOr(ctx.Schema.String),
+            forge: ctx.Schema.NullOr(ctx.Schema.String),
+            hasChecks: ctx.Schema.Boolean,
+            allowNoChecks: ctx.Schema.Boolean,
+            error: ctx.Schema.NullOr(ctx.Schema.String),
+          }),
+        },
         Effect.sync(() => {
           try {
             const loaded = loadRepoPolicy(payload.project);
-            return { ok: true, source: loaded.source, policy: loaded.policy, error: null };
+            const p = loaded.policy || {};
+            const hasChecks =
+              (Array.isArray(p.defaultChecks) && p.defaultChecks.length > 0) ||
+              Boolean(typeof p.fullCheck === "string" && p.fullCheck.trim()) ||
+              (Array.isArray(p.riskRules) &&
+                p.riskRules.some(
+                  (r) =>
+                    (Array.isArray(r.checks) && r.checks.length > 0) ||
+                    (Array.isArray(r.structuredChecks) && r.structuredChecks.length > 0),
+                ));
+            const allowNoChecks = p.allowNoChecks === true;
+            if (!hasChecks && !allowNoChecks) {
+              return {
+                ok: false,
+                source: loaded.source,
+                baseBranch: typeof p.baseBranch === "string" ? p.baseBranch : "main",
+                forge: p.forge === "none" ? "none" : "github",
+                hasChecks: false,
+                allowNoChecks: false,
+                error: "No hay checks configurados ni auto-detectados (allowNoChecks: false). Ejecuta: bun run policy:init <repo>",
+              };
+            }
+            return {
+              ok: true,
+              source: loaded.source,
+              baseBranch: typeof p.baseBranch === "string" ? p.baseBranch : "main",
+              forge: p.forge === "none" ? "none" : "github",
+              hasChecks,
+              allowNoChecks,
+              error: null,
+            };
           } catch (err) {
-            return { ok: false, source: null, policy: null, error: String(err?.message || err) };
+            return {
+              ok: false,
+              source: null,
+              baseBranch: null,
+              forge: null,
+              hasChecks: false,
+              allowNoChecks: false,
+              error: String(err?.message || err),
+            };
           }
         }),
       );
       if (!loadedPolicy.ok) {
         return yield* stop(`Política inválida: ${loadedPolicy.error}`);
       }
-      const repoPolicy = loadedPolicy.policy || {};
+      // Load full policy in-memory only (never persist raw policy/env secrets in step result_json).
+      let repoPolicy = {};
+      try {
+        repoPolicy = loadRepoPolicy(payload.project).policy || {};
+      } catch (err) {
+        return yield* stop(`Política inválida: ${String(err?.message || err)}`);
+      }
       const tagModel = techLead.labelOf(payload, repoPolicy);
       yield* title(`pre-check [${tagModel}]: ${payload.task.slice(0, 62)}`);
       yield* tags(["factory", "pre-check", tagModel]);

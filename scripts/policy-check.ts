@@ -37,10 +37,11 @@ try {
           (Array.isArray(r.structuredChecks) && r.structuredChecks.length > 0),
       ));
 
+  const ok = hasChecks || Boolean(policy.allowNoChecks);
   if (asJson) {
     console.log(
       JSON.stringify({
-        ok: hasChecks || Boolean(policy.allowNoChecks),
+        ok,
         source,
         baseBranch: policy.baseBranch ?? "main",
         forge: policy.forge ?? "github",
@@ -53,7 +54,7 @@ try {
         inferredReasons,
       }),
     );
-    process.exit(0);
+    process.exit(ok ? 0 : 1);
   }
 
   console.log(`[ok] Policy valid: ${source}`);
