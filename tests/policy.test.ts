@@ -42,9 +42,27 @@ describe("applyPolicy & validatePolicy", () => {
   test("rejects malformed and conflicting structuredChecks even when unmatched", () => {
     expect(() =>
       validatePolicy({
-        riskRules: [{ match: ["never/**"], structuredChecks: [{ label: "x", bin: "node", args: [123] }] }],
+        riskRules: [
+          {
+            match: ["never/**"],
+            structuredChecks: [{ label: "x", bin: "node", args: [123], env: { API_TOKEN: "sk-secret-do-not-leak" } }],
+          },
+        ],
       }),
     ).toThrow(/malformado/);
+    try {
+      validatePolicy({
+        riskRules: [
+          {
+            match: ["never/**"],
+            structuredChecks: [{ label: "x", bin: "node", args: [123], env: { API_TOKEN: "sk-secret-do-not-leak" } }],
+          },
+        ],
+      });
+    } catch (err) {
+      expect(String(err.message)).not.toContain("sk-secret-do-not-leak");
+      expect(String(err.message)).not.toContain("API_TOKEN");
+    }
 
     expect(() =>
       validatePolicy({

@@ -86,7 +86,13 @@ function validateStructuredCheck(sc, source, seen) {
     !Array.isArray(sc.args) ||
     sc.args.some((a) => typeof a !== "string")
   ) {
-    throw new Error(`Política inválida en ${source}: structuredCheck malformado (${JSON.stringify(sc)}).`);
+    const safeLabel =
+      sc && typeof sc === "object" && !Array.isArray(sc) && typeof sc.label === "string" && sc.label.trim()
+        ? sc.label.trim()
+        : "<sin label>";
+    throw new Error(
+      `Política inválida en ${source}: structuredCheck "${safeLabel}" malformado (requiere label, bin y args[] de strings).`,
+    );
   }
   rejectUnknownKeys(sc, ALLOWED_STRUCTURED_CHECK_KEYS, source, `structuredCheck "${sc.label.trim()}"`);
   const key = sc.label.trim();
