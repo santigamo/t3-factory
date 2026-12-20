@@ -96,25 +96,24 @@ export function Answer({ q, onUseAsNote }) {
           })()}
         </div>
       )}
-      {q.answer && onUseAsNote && (
-        <Button
-          size="xs"
-          variant="ghost"
-          className="-ml-2 self-start text-muted-foreground"
-          onClick={() => onUseAsNote(conclusionOf(q.answer))}
-        >
-          Usar como nota
-        </Button>
-      )}
-      {/^https:\/\//.test(q.link || "") && (
-        <a
-          href={q.link}
-          target="_blank"
-          rel="noreferrer"
-          className="mt-1 inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
-        >
-          Seguir en T3 <ExternalLink className="size-3" aria-hidden="true" />
-        </a>
+      {((q.answer && onUseAsNote) || /^https:\/\//.test(q.link || "")) && (
+        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+          {q.answer && onUseAsNote && (
+            <Button size="xs" variant="ghost" className="-ml-2 text-muted-foreground" onClick={() => onUseAsNote(conclusionOf(q.answer))}>
+              Usar como nota
+            </Button>
+          )}
+          {/^https:\/\//.test(q.link || "") && (
+            <a
+              href={q.link}
+              target="_blank"
+              rel="noreferrer"
+              className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground"
+            >
+              Seguir en T3 <ExternalLink className="size-3" aria-hidden="true" />
+            </a>
+          )}
+        </div>
       )}
     </div>
   );
@@ -261,7 +260,18 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
                 {op}
                 {(isAdv || isTl) && (
                   <span className="ml-1.5 text-[11px] whitespace-nowrap text-muted-foreground">
-                    · {isAdv && isTl ? "recomiendan ambos" : isAdv ? "recomienda el asesor" : "recomienda el Tech Lead"}
+                    ·{" "}
+                    {consensus.byDefault
+                      ? isAdv && isTl
+                        ? "opción por defecto, la recomienda el asesor"
+                        : isAdv
+                          ? "recomienda el asesor"
+                          : "opción por defecto"
+                      : isAdv && isTl
+                        ? "recomiendan ambos"
+                        : isAdv
+                          ? "recomienda el asesor"
+                          : "recomienda el Tech Lead"}
                   </span>
                 )}
               </span>
@@ -333,6 +343,7 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
         questions={questions}
         onAsked={onAsked}
         onUseAsNote={(text) => {
+          if (!text) return;
           setDec(b.id, { note: cur.note ? `${cur.note}\n${text}` : text });
           setNoteOpen(true);
         }}
@@ -354,14 +365,16 @@ function ApprovalSummary({ politica, val }) {
   const areas = [...new Set(paths.map(areaOf))];
   const areaText =
     areas.length > 3 ? `${areas.slice(0, 3).join(", ")} y ${areas.length - 3} más` : areas.join(", ").replace(/, ([^,]*)$/, " y $1");
-  const checks = Array.isArray(politica.requiredChecks) ? politica.requiredChecks : [];
+  const checks = [
+    ...(Array.isArray(politica.requiredChecks) ? politica.requiredChecks : []),
+    ...(Array.isArray(politica.structuredChecks) ? politica.structuredChecks.map((c) => c.label) : []),
+  ];
   const minor = Array.isArray(val?.confirmables) ? val.confirmables : [];
   const parts = [
     `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"} en ${areaText}`,
     politica.riskLevel != null ? `riesgo ${politica.riskLevel}` : null,
-    checks.length
-      ? `${checks.length} ${checks.length === 1 ? "check" : "checks"}${politica.requiresNegativeTest ? " y prueba negativa" : ""}`
-      : null,
+    checks.length ? `${checks.length} ${checks.length === 1 ? "check" : "checks"}` : "sin checks",
+    politica.requiresNegativeTest ? "prueba negativa" : null,
     minor.length ? `${minor.length} ${minor.length === 1 ? "decisión menor" : "decisiones menores"} del Tech Lead` : null,
   ].filter(Boolean);
   return (

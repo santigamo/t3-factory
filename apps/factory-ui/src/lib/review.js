@@ -52,14 +52,20 @@ export function realAdvice(b, adv) {
 }
 
 // Short label for a whole review (list rows): the most decision-relevant state wins.
+// Open-PR blockers have a default option, not a Tech Lead pick: they are named apart.
 export function reviewSummary(blockers, advice) {
   const list = Array.isArray(blockers) ? blockers : [];
   const byId = Object.fromEntries((Array.isArray(advice) ? advice : []).map((a) => [a.blockerId, a]));
-  const states = list.map((b) => consensusOf(b, byId[b.id]).state);
-  const count = (st) => states.filter((x) => x === st).length;
-  if (count("discrepan")) return { tone: "warn", label: list.length > 1 ? `${count("discrepan")} de ${list.length} con discrepancia` : "Tech Lead y asesor discrepan" };
+  const all = list.map((b) => consensusOf(b, byId[b.id]));
+  const own = all.filter((c) => !c.byDefault);
+  const count = (st) => own.filter((c) => c.state === st).length;
+  if (count("discrepan")) return { tone: "warn", label: own.length > 1 ? `${count("discrepan")} de ${own.length} con discrepancia` : "Tech Lead y asesor discrepan" };
+  if (all.some((c) => c.byDefault && c.state === "discrepan")) return { tone: "warn", label: "El asesor no elige la opción por defecto ante un PR abierto" };
   if (count("sin_opinion")) return { tone: "muted", label: "Sin segunda opinión" };
-  if (list.length && count("coinciden") === list.length) return { tone: "ok", label: "Tech Lead y asesor coinciden" };
+  if (own.length && count("coinciden") === own.length) {
+    return { tone: "ok", label: all.length > own.length ? "Tech Lead y asesor coinciden · hay PRs abiertos" : "Tech Lead y asesor coinciden" };
+  }
+  if (all.length > own.length) return { tone: "muted", label: "Hay PRs abiertos que tocan el plan" };
   return null;
 }
 

@@ -794,12 +794,29 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         {
             "id": b.get("id"),
             "pregunta": str(b.get("pregunta") or "")[:400],
-            "opciones": [str(o) for o in (b.get("opciones") or [])][:4],
+            "opciones": [str(o) for o in (b.get("opciones") or [])],
             "recomendada": b.get("recomendada"),
         }
         for b in validacion.get("bloqueantes") or []
         if isinstance(b, dict)
     ]
+    # The workflow adds these for open PRs (preflight/workflow.ts, PR_*_OPTIONS); keep the labels in sync.
+    if conflictos.get("status") == "conflict":
+        opts = ["Esperar / encolar tras merge", "Apilar sobre la rama del PR", "Seguir en paralelo asumiendo rebase"]
+        review_blockers.append({
+            "id": "pr-conflict",
+            "pregunta": f"Hay {len(conflictos.get('conflicts') or [])} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?",
+            "opciones": opts,
+            "recomendada": opts[0],
+        })
+    elif conflictos.get("status") == "unknown":
+        opts = ["Continuar sin verificar PRs", "Reintentar más tarde"]
+        review_blockers.append({
+            "id": "pr-conflict-unknown",
+            "pregunta": "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
+            "opciones": opts,
+            "recomendada": opts[1],
+        })
     review_advice = [
         {k: a.get(k) for k in ("blockerId", "opcionRecomendada", "ok", "sustituida", "veredicto", "confianza")}
         for a in advice_list

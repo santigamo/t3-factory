@@ -116,3 +116,19 @@ describe("list summary and notes", () => {
     expect(conclusionOf(answer)).toBe("Elegiría la opción 1: ver held.ts:35 y SUM(x).");
   });
 });
+
+describe("open-PR blockers in the list", () => {
+  const pr = { id: "pr-conflict", opciones: ["Esperar", "Apilar", "Paralelo"], recomendada: "Esperar" };
+  test("a review held only by open PRs says so, not 'Tech Lead and advisor'", () => {
+    expect(reviewSummary([pr], [])?.label).toBe("Hay PRs abiertos que tocan el plan");
+    expect(reviewSummary([pr], [advice({ blockerId: "pr-conflict", opcionRecomendada: "Apilar" })])?.label).toBe(
+      "El asesor no elige la opción por defecto ante un PR abierto",
+    );
+  });
+
+  test("Tech Lead blockers and an open PR together keep both facts", () => {
+    expect(reviewSummary([blocker, pr], [advice({ opcionRecomendada: "Opción larga A" })])?.label).toBe(
+      "Tech Lead y asesor coinciden · hay PRs abiertos",
+    );
+  });
+});
