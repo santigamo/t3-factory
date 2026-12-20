@@ -17,29 +17,35 @@ const CALIDAD = [
 // Side questions for one run: asked in their own T3 thread, answered here.
 export function useQuestions(runId) {
   const [questions, setQuestions] = useState([]);
-  const load = useCallback(() => {
+  const [tick, setTick] = useState(0);
+  const reload = useCallback(() => setTick((t) => t + 1), []);
+  const pending = questions.some((q) => q.status === "thinking" || q.status === "needs_input");
+
+  // One request at a time: the next poll is scheduled only after the previous answer arrives.
+  useEffect(() => {
     if (!runId) return;
-    fetch(`/api/questions?runId=${encodeURIComponent(runId)}`)
+    const ctrl = new AbortController();
+    fetch(`/api/questions?runId=${encodeURIComponent(runId)}`, { signal: ctrl.signal })
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => d && setQuestions(Array.isArray(d.questions) ? d.questions : []))
       .catch(() => {});
-  }, [runId]);
+    return () => ctrl.abort();
+  }, [runId, tick]);
+
   useEffect(() => {
     setQuestions([]);
-    load();
-  }, [load]);
-  const pending = questions.some((q) => q.status === "thinking" || q.status === "needs_input");
+  }, [runId]);
+
   useEffect(() => {
     if (!pending) return;
-    const id = setInterval(() => {
-      if (!document.hidden) load();
-    }, 4000);
-    return () => clearInterval(id);
-  }, [pending, load]);
-  return { questions, reload: load };
+    const id = setTimeout(reload, 4000);
+    return () => clearTimeout(id);
+  }, [pending, questions, reload]);
+
+  return { questions, reload };
 }
 
-function Answer({ q }) {
+export function Answer({ q }) {
   return (
     <div className="border-l-2 border-border pl-3">
       <p className="text-xs font-medium text-foreground">{q.question}</p>
@@ -58,7 +64,7 @@ function Answer({ q }) {
           <MiniMarkdown text={q.answer} />
         </div>
       )}
-      {q.link && (
+      {/^https:\/\//.test(q.link || "") && (
         <a
           href={q.link}
           target="_blank"
@@ -131,7 +137,7 @@ export function AskBox({ runId, blockerId, questions, onAsked }) {
       ) : (
         <Button size="xs" variant="ghost" className="self-start text-muted-foreground" onClick={() => setOpen(true)}>
           <MessageCircleQuestion data-icon="inline-start" />
-          {mine.length ? "Preguntar otra cosa" : "Preguntar sobre esto"}
+          {mine.length ? "Preguntar otra cosa" : blockerId ? "Preguntar sobre esto" : "Preguntar sobre la tarea"}
         </Button>
       )}
     </div>
@@ -286,6 +292,12 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
                   </Badge>
                 </div>
                 <p className="leading-relaxed text-foreground/90">{adv.explicacion}</p>
+                {adv.contextoClave && (
+                  <p className="leading-relaxed text-muted-foreground">
+                    <span className="text-foreground">Contexto clave: </span>
+                    {adv.contextoClave}
+                  </p>
+                )}
                 {adv.evidencias?.length > 0 && (
                   <details>
                     <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Evidencias ({adv.evidencias.length})</summary>
@@ -350,6 +362,8 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
           </section>
         );
       })}
+
+      {bloqueantes.length === 0 && <AskBox runId={run.runId} blockerId={null} questions={questions} onAsked={reload} />}
 
       {!hasAllowedPaths && (
         <p className="text-xs text-amber-700 dark:text-amber-400">

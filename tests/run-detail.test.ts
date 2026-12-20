@@ -163,6 +163,109 @@ describe("buildRunTrace", () => {
     expect(checks.result.results).toHaveLength(2);
   });
 
+  test("cancelled while waiting for review: T3 marks the wait failed, the UI says cancelled (not failed)", () => {
+    const run = {
+      status: "cancelled",
+      openWaits: [],
+      childSteps: [...preflightOk, step("revision-humana", null, { status: "failed" })],
+      children: [{ workflow: "pre-check", parentWait: "pre-check", status: "cancelled" }],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages[0].steps.at(-1).status).toBe("cancelled");
+    expect(t.stages.map((s) => s.status)).toEqual(["cancelled", "cancelled", "cancelled"]);
+    expect(t.focusStepId).toBeNull();
+  });
+
+  test("a plan fixed by the Tech Lead and passing the second lint is not a failed stage", () => {
+    const topo2 = structuredClone(topology);
+    topo2.stages[0].steps.splice(4, 0, { id: "verificar-handoff-2", kind: "deterministic", conditional: true });
+    const run = {
+      status: "completed",
+      openWaits: [],
+      childSteps: [
+        ...preflightOk.slice(0, 2),
+        step("verificar-handoff", { ok: false, errores: ["Script citado no existe: build"] }),
+        step("tech-lead-fix", { veredicto: "implementar", bloqueantes: [] }),
+        step("verificar-handoff-2", { ok: true, errores: [] }),
+      ],
+    };
+    const t = buildRunTrace(run, topo2);
+    expect(t.stages[0].status).toBe("done");
+    const first = t.stages[0].steps.find((s) => s.id === "verificar-handoff");
+    expect(first).toMatchObject({ status: "completed", summary: "1 error, corregidos después" });
+    expect(t.focusStepId).toBeNull();
+  });
+
+  test("a second lint that fails again still fails the stage, and the focus is the last failure", () => {
+    const topo2 = structuredClone(topology);
+    topo2.stages[0].steps.splice(4, 0, { id: "verificar-handoff-2", kind: "deterministic", conditional: true });
+    const run = {
+      status: "stopped",
+      openWaits: [],
+      childSteps: [
+        ...preflightOk.slice(0, 2),
+        step("verificar-handoff", { ok: false, errores: ["a"] }),
+        step("tech-lead-fix", { veredicto: "implementar" }),
+        step("verificar-handoff-2", { ok: false, errores: ["b"] }),
+      ],
+    };
+    const t = buildRunTrace(run, topo2);
+    expect(t.stages[0].status).toBe("failed");
+    expect(t.focusStepId).toBe("verificar-handoff-2");
+  });
+
+  test("a blocked worker fails the workshop even though T3 marks its step completed", () => {
+    const run = {
+      status: "stopped",
+      openWaits: [],
+      childSteps: [...preflightOk, step("prepare-worktree", { branch: "feat/x" }), step("implement", { estado: "bloqueado", bloqueos: ["falta acceso"] })],
+      children: [
+        { workflow: "pre-check", parentWait: "pre-check", status: "completed" },
+        { workflow: "implementation", parentWait: "implementation", status: "stopped" },
+      ],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages.map((s) => s.status)).toEqual(["done", "failed", "skipped"]);
+    expect(t.stages[1].steps.at(-1)).toMatchObject({ id: "implement", status: "failed", summary: "bloqueado" });
+    expect(t.focusStepId).toBe("implement");
+    expect(t.stages[2].steps).toEqual([]);
+  });
+
+  test("a stage stopped by its child workflow with no failing step points at the last step that ran", () => {
+    const run = {
+      status: "stopped",
+      openWaits: [],
+      childSteps: [...preflightOk, step("prepare-worktree", { branch: "feat/x" })],
+      children: [{ workflow: "implementation", parentWait: "implementation", status: "stopped" }],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages[1].status).toBe("failed");
+    expect(t.focusStepId).toBe("prepare-worktree");
+  });
+
+  test("old preflight-only runs: finished stage hides steps that did not exist, later stages were not needed", () => {
+    const run = { status: "completed", openWaits: [], childSteps: preflightOk.slice(1) };
+    const t = buildRunTrace(run, topology);
+    expect(ids(t)).toEqual([
+      ["preflight", "done", ["tech-lead:completed", "verificar-handoff:completed"]],
+      ["implementation", "notneeded", []],
+      ["validation", "notneeded", []],
+    ]);
+  });
+
+  test("a paused run is still alive: its step reads paused, nothing after it reads failed", () => {
+    const run = {
+      status: "paused",
+      openWaits: [],
+      childSteps: [...preflightOk, step("prepare-worktree", { branch: "feat/x" }), step("implement", null, { status: "running", endedAt: null, durationMs: null })],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages[1]).toMatchObject({ status: "paused" });
+    expect(t.stages[1].steps.at(-1).status).toBe("paused");
+    expect(t.stages[2].status).toBe("pending");
+    expect(t.focusStepId).toBe("implement");
+  });
+
   test("no topology or no run gives an empty trace instead of throwing", () => {
     expect(buildRunTrace(null, topology)).toEqual({ stages: [], focusStepId: null });
     expect(buildRunTrace({ status: "running" }, null)).toEqual({ stages: [], focusStepId: null });
@@ -199,6 +302,20 @@ describe("step summaries and artifacts", () => {
     expect(artifactsForStep("verify-diff", artifacts)).toEqual(["artifacts/changes.patch", "artifacts/diff.json"]);
     expect(artifactsForStep("implement", artifacts)).toEqual([]);
     expect(runLevelArtifacts(artifacts)).toEqual(["events.jsonl", "manifest.json"]);
+  });
+
+  test("later iterations live under artifacts/iter-N and win over the first attempt", () => {
+    const arts = [
+      "artifacts/changes.patch",
+      "artifacts/iter-2/changes.patch",
+      "artifacts/checks/1-lint.log",
+      "artifacts/iter-2/checks/1-lint.log",
+      "artifacts/iter-2/checks/2-test.log",
+    ].map((path) => ({ path, bytes: 1 }));
+    expect(artifactsForStep("verify-diff", arts)).toEqual(["artifacts/iter-2/changes.patch"]);
+    expect(artifactsForStep("checks", arts)).toEqual(["artifacts/iter-2/checks/1-lint.log", "artifacts/iter-2/checks/2-test.log"]);
+    expect(checkLogPath(0, arts)).toBe("artifacts/iter-2/checks/1-lint.log");
+    expect(artifactLabel("artifacts/iter-2/changes.patch")).toBe("Ver diff · intento 2");
   });
 
   test("check logs match by position without confusing 1 with 12", () => {

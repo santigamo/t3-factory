@@ -57,18 +57,24 @@ export function NewTaskDialog({ projects: allProjects, recentRepo, onClose, onLa
   // Bead whose text is in the task box (sent as beadId so the run carries its metadata).
   const [loadedBead, setLoadedBead] = useState(null);
 
+  // The list can arrive after the dialog opened: pick a project then.
+  useEffect(() => {
+    if (!project && projects.length) setProject((projects.find((p) => p.title === recentRepo) || projects[0]).path);
+  }, [project, projects, recentRepo]);
+
   useEffect(() => {
     if (!project) return;
+    const ctrl = new AbortController();
     setTask("");
     setLoadedBead(null);
     setSelectedBead("");
     setPolicyPreview(null);
     setKey(`factory-${Date.now().toString(36)}`);
-    fetch(`/api/policy-preview?project=${encodeURIComponent(project)}`)
+    fetch(`/api/policy-preview?project=${encodeURIComponent(project)}`, { signal: ctrl.signal })
       .then((r) => r.json())
       .then((d) => setPolicyPreview(d))
-      .catch(() => setPolicyPreview(null));
-    fetch(`/api/beads?project=${encodeURIComponent(project)}`)
+      .catch(() => {});
+    fetch(`/api/beads?project=${encodeURIComponent(project)}`, { signal: ctrl.signal })
       .then((r) => r.json())
       .then((d) => {
         setHasBeads(Boolean(d.hasBeads));
@@ -76,10 +82,12 @@ export function NewTaskDialog({ projects: allProjects, recentRepo, onClose, onLa
         setBeads(list);
         setSelectedBead(list[0]?.id || "");
       })
-      .catch(() => {
+      .catch((err) => {
+        if (err?.name === "AbortError") return;
         setHasBeads(false);
         setBeads([]);
       });
+    return () => ctrl.abort();
   }, [project]);
 
   const loadBead = async () => {

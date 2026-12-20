@@ -25,3 +25,13 @@ describe("MiniMarkdown", () => {
     expect(out).toContain('href="https://t3.codes"');
   });
 });
+
+describe("MiniMarkdown code fences", () => {
+  test("a fenced block is one <pre>, its contents are not parsed as markdown", () => {
+    const out = html("Mira:\n```ts\nconst a = **b**;\n- no es lista\n```\nfin");
+    expect(out).toContain("<pre");
+    expect(out).toContain("const a = **b**;\n- no es lista</pre>");
+    expect(out).not.toContain("<strong>b</strong>");
+    expect(out).not.toContain("```");
+  });
+});

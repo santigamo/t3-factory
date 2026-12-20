@@ -36,9 +36,23 @@ function inline(text, keyBase) {
 export function MiniMarkdown({ text }) {
   const blocks = [];
   let list = null;
+  let fence = null;
   String(text || "")
     .split("\n")
     .forEach((raw, i) => {
+      if (/^\s*```/.test(raw)) {
+        if (fence) fence = null;
+        else {
+          fence = { type: "code", lines: [], key: i };
+          blocks.push(fence);
+          list = null;
+        }
+        return;
+      }
+      if (fence) {
+        fence.lines.push(raw);
+        return;
+      }
       const bullet = /^(\s*)[-*] (.*)$/.exec(raw);
       if (bullet) {
         if (!list) {
@@ -54,7 +68,11 @@ export function MiniMarkdown({ text }) {
   return (
     <div className="flex flex-col gap-2">
       {blocks.map((b, bi) =>
-        b.type === "list" ? (
+        b.type === "code" ? (
+          <pre key={bi} className="overflow-x-auto bg-muted p-2 font-mono text-[11px] leading-snug">
+            {b.lines.join("\n")}
+          </pre>
+        ) : b.type === "list" ? (
           <ul key={bi} className="flex list-disc flex-col gap-1 pl-4">
             {b.items.map((it) => (
               <li key={it.key} className={it.depth ? "ml-4 list-[circle]" : undefined}>

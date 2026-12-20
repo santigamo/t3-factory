@@ -3,7 +3,8 @@
 import { findStep, liveElapsedMs, shortModelName, uncachedIn } from "./format.js";
 import { STAGE_LABEL, stepLabel } from "./runList.js";
 
-const ACTIVE_RUN = new Set(["running", "waiting"]);
+// Paused runs retry on their own: still alive (polled, can be stopped), never shown as failed.
+const ACTIVE_RUN = new Set(["running", "waiting", "paused"]);
 
 // Child workflow that runs each stage (children[].parentWait / workflow).
 const STAGE_OF_CHILD = { "pre-check": "preflight", preflight: "preflight", implementation: "implementation", validation: "validation" };
@@ -11,6 +12,7 @@ const STAGE_OF_CHILD = { "pre-check": "preflight", preflight: "preflight", imple
 export const STEP_STATUS_WORD = {
   completed: "hecho",
   running: "en curso",
+  paused: "en pausa",
   waiting: "te espera",
   failed: "falló",
   pending: "pendiente",
@@ -21,10 +23,12 @@ export const STEP_STATUS_WORD = {
 export const STAGE_STATUS_WORD = {
   done: "terminada",
   running: "en curso",
+  paused: "en pausa",
   waiting: "te espera",
   failed: "falló",
   pending: "pendiente",
   skipped: "no llegó",
+  notneeded: "no hizo falta",
   cancelled: "cancelada",
 };
 
@@ -44,18 +48,32 @@ export function isRunActive(run) {
   return Boolean(run?.openWaits?.length) || ACTIVE_RUN.has(run?.status);
 }
 
-function stepStatus(def, live, result, run) {
+function asObject(result) {
+  return result && typeof result === "object" && !Array.isArray(result) ? result : null;
+}
+
+function stepStatus(def, live, result, run, ctx) {
+  const cancelled = run?.status === "cancelled";
   if (!live) {
     if ((run?.openWaits || []).some((w) => w.name === def.id)) return "waiting";
-    return isRunActive(run) ? "pending" : run?.status === "cancelled" ? "cancelled" : "skipped";
+    return isRunActive(run) ? "pending" : cancelled ? "cancelled" : "skipped";
   }
-  if (result && typeof result === "object" && !Array.isArray(result) && result.ok === false) return "failed";
+  const r = asObject(result);
+  if (r?.ok === false) {
+    // A plan the Tech Lead fixed and the second lint passed is not a failure of the run.
+    if (def.id === "verificar-handoff" && ctx.handoffFixed) return "completed";
+    return "failed";
+  }
+  // The worker reports "bloqueado" and the stage stops, while T3 still marks the step completed.
+  if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
-    if (def.kind === "human") return "waiting";
-    return isRunActive(run) ? "running" : run?.status === "cancelled" ? "cancelled" : "failed";
+    if (run?.status === "paused") return "paused";
+    if (isRunActive(run)) return def.kind === "human" ? "waiting" : "running";
+    return cancelled ? "cancelled" : "failed";
   }
-  if (live.status === "cancelled") return "cancelled";
+  // T3 marks the open wait (or the running step) as failed when the run is cancelled.
+  if (live.status === "cancelled" || cancelled) return "cancelled";
   if (["failed", "stopped"].includes(live.status)) return "failed";
   return live.status || "pending";
 }
@@ -81,7 +99,8 @@ export function stepSummary(id, result, status) {
     }
     case "verificar-handoff":
     case "verificar-handoff-2":
-      return r.ok ? "plan coherente" : plural(r.errores?.length || 0, "error", "errores");
+      if (r.ok) return "plan coherente";
+      return `${plural(r.errores?.length || 0, "error", "errores")}${status === "completed" ? ", corregidos después" : ""}`;
     case "aplicar-politica": {
       const parts = [];
       if (r.riskLevel != null) parts.push(`riesgo ${r.riskLevel}`);
@@ -100,10 +119,10 @@ export function stepSummary(id, result, status) {
       if (r.ok) return `${plural(r.changedPaths?.length || 0, "archivo", "archivos")}, dentro del alcance`;
       return r.violations?.length ? plural(r.violations.length, "problema", "problemas") : "fuera del alcance";
     case "checks": {
-      const list = Array.isArray(r.results) ? r.results : [];
-      const bad = list.find((c) => !c.ok);
+      if (!Array.isArray(r.results)) return "";
+      const bad = r.results.find((c) => !c.ok);
       if (bad) return `falló ${bad.command}`;
-      return `${list.length}/${list.length} OK`;
+      return `${r.results.length}/${r.results.length} OK`;
     }
     case "fingerprint-after":
       return r.ok ? "árbol intacto" : "el árbol cambió tras los checks";
@@ -112,15 +131,44 @@ export function stepSummary(id, result, status) {
   }
 }
 
-// Run -> visible stages and steps. Planned stages/steps and conditionals that never ran are left out.
+const STARTED = new Set(["completed", "running", "paused", "waiting", "failed"]);
+
+function stageStatusOf(steps, child, run, laterStarted) {
+  const st = steps.map((s) => s.status);
+  if (st.includes("failed")) return "failed";
+  if (st.includes("waiting")) return "waiting";
+  if (st.includes("paused")) return "paused";
+  if (st.includes("running")) return "running";
+  const started = steps.some((s) => s.live);
+  const cs = child?.status;
+  if (cs === "completed") return "done";
+  if (cs === "cancelled") return "cancelled";
+  if (cs === "stopped" || cs === "failed") return "failed";
+  if (cs === "paused") return "paused";
+  if (cs === "running" || cs === "waiting") return "running";
+  if (started) {
+    if (laterStarted || run.status === "completed") return "done";
+    if (isRunActive(run)) return "running";
+    return run.status === "cancelled" ? "cancelled" : "failed";
+  }
+  if (isRunActive(run)) return "pending";
+  if (run.status === "completed") return "notneeded";
+  return run.status === "cancelled" ? "cancelled" : "skipped";
+}
+
+// Run -> visible stages and steps. Planned stages/steps and conditionals that never ran are left out;
+// a stage that never started is a single line, and a finished stage hides steps that did not run.
 export function buildRunTrace(run, topology) {
-  const stages = [];
-  if (!run || !topology?.stages) return { stages, focusStepId: null };
+  if (!run || !topology?.stages) return { stages: [], focusStepId: null };
   const childByStage = {};
   for (const c of run.children || []) {
     const sid = STAGE_OF_CHILD[c.parentWait] || STAGE_OF_CHILD[c.workflow];
     if (sid) childByStage[sid] = c;
   }
+  const fix2 = asObject(parseResult(findStep(run, "verificar-handoff-2")?.result));
+  const ctx = { handoffFixed: fix2?.ok === true };
+
+  const drafts = [];
   for (const stage of topology.stages) {
     if (stage.status === "planned" || stage.status === "manual") continue;
     const steps = [];
@@ -130,7 +178,7 @@ export function buildRunTrace(run, topology) {
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
-      const status = stepStatus(def, live, result, run);
+      const status = stepStatus(def, live, result, run, ctx);
       steps.push({
         id: def.id,
         label: stepLabel(def.id),
@@ -149,32 +197,36 @@ export function buildRunTrace(run, topology) {
         attempts: live?.attempts || 1,
       });
     }
-    if (steps.length === 0) continue;
-    const st = steps.map((s) => s.status);
-    let status;
-    if (st.includes("failed")) status = "failed";
-    else if (st.includes("waiting")) status = "waiting";
-    else if (st.includes("running")) status = "running";
-    else if (st.every((s) => s === "completed")) status = "done";
-    else if (st.includes("cancelled")) status = "cancelled";
-    else if (st.includes("pending")) status = st.includes("completed") ? "running" : "pending";
-    else status = "skipped";
+    if (steps.length) drafts.push({ stage, steps });
+  }
+
+  const stages = drafts.map(({ stage, steps }, i) => {
+    const laterStarted = drafts.slice(i + 1).some((d) => d.steps.some((s) => s.live || STARTED.has(s.status)));
     const child = childByStage[stage.id];
-    stages.push({
+    const status = stageStatusOf(steps, child, run, laterStarted);
+    const started = steps.some((s) => s.live || s.status === "waiting");
+    let visible = started ? steps : [];
+    if (status === "done") visible = visible.filter((s) => s.live);
+    return {
       id: stage.id,
       label: STAGE_LABEL[stage.id] || stage.label,
       status,
-      steps,
+      steps: visible,
+      totalSteps: steps.length,
       startedAt: child?.startedAt || null,
       endedAt: child?.endedAt || null,
       durationMs: child?.durationMs ?? null,
-    });
-  }
+    };
+  });
+
   const all = stages.flatMap((s) => s.steps);
+  const failedStage = stages.find((s) => s.status === "failed");
   const focus =
     all.find((s) => s.status === "waiting") ||
-    all.find((s) => s.status === "failed") ||
-    all.find((s) => s.status === "running") ||
+    all.findLast((s) => s.status === "failed") ||
+    all.find((s) => s.status === "running" || s.status === "paused") ||
+    // Stopped inside a stage without a step that says why: point at the last step that ran there.
+    (failedStage ? failedStage.steps.findLast((s) => s.live) : null) ||
     null;
   return { stages, focusStepId: focus?.id || null };
 }
@@ -183,45 +235,86 @@ export function stageElapsedMs(stage, nowMs) {
   return liveElapsedMs(stage.startedAt, stage.endedAt, stage.durationMs, nowMs);
 }
 
-// Which run artifacts (under factory-runs/<root>/) belong to which step.
+// Which run artifacts (under factory-runs/<root>/) belong to which step. Later iterations
+// live under artifacts/iter-N/; the newest one wins.
 const STEP_ARTIFACTS = {
-  "tech-lead": ["artifacts/handoff.json"],
-  "tech-lead-fix": ["artifacts/handoff.json"],
-  "verificar-handoff": ["artifacts/handoff.json"],
-  "aplicar-politica": ["artifacts/policy.json"],
-  "prepare-worktree": ["artifacts/checkout.json"],
-  implement: ["artifacts/worker.json"],
-  "verify-diff": ["artifacts/changes.patch", "artifacts/diff.json"],
+  "tech-lead": ["handoff.json"],
+  "tech-lead-fix": ["handoff.json"],
+  "verificar-handoff": ["handoff.json"],
+  "advise-blockers": ["advice.json"],
+  "aplicar-politica": ["policy.json"],
+  "prepare-worktree": ["checkout.json"],
+  implement: ["worker.json"],
+  "verify-diff": ["changes.patch", "diff.json"],
 };
 
 const ARTIFACT_LABEL = {
-  "artifacts/handoff.json": "Plan entregado (JSON)",
-  "artifacts/policy.json": "Política aplicada (JSON)",
-  "artifacts/checkout.json": "Worktree (JSON)",
-  "artifacts/worker.json": "Informe del implementador (JSON)",
-  "artifacts/changes.patch": "Ver diff",
-  "artifacts/diff.json": "Revisión del diff (JSON)",
+  "handoff.json": "Plan entregado (JSON)",
+  "advice.json": "Consejos del asesor (JSON)",
+  "policy.json": "Política aplicada (JSON)",
+  "checkout.json": "Worktree (JSON)",
+  "worker.json": "Informe del implementador (JSON)",
+  "changes.patch": "Ver diff",
+  "diff.json": "Revisión del diff (JSON)",
   "events.jsonl": "Eventos del run",
   "manifest.json": "Manifiesto del run",
 };
 
+const ARTIFACT_RE = /^artifacts\/(?:iter-(\d+)\/)?(.+)$/;
+
+function splitArtifact(path) {
+  const m = ARTIFACT_RE.exec(path || "");
+  return m ? { iteration: Number(m[1] || 1), rel: m[2] } : { iteration: 1, rel: path };
+}
+
 export function artifactLabel(path) {
-  if (ARTIFACT_LABEL[path]) return ARTIFACT_LABEL[path];
-  const m = /^artifacts\/checks\/\d+-(.+)\.log$/.exec(path);
-  if (m) return `Log de ${m[1]}`;
+  const { iteration, rel } = splitArtifact(path);
+  const suffix = iteration > 1 ? ` · intento ${iteration}` : "";
+  if (ARTIFACT_LABEL[rel]) return ARTIFACT_LABEL[rel] + suffix;
+  const m = /^checks\/\d+-(.+)\.log$/.exec(rel);
+  if (m) return `Log de ${m[1]}${suffix}`;
   return path;
 }
 
-export function artifactsForStep(stepId, artifacts) {
-  const have = new Set((artifacts || []).map((a) => a.path));
-  if (stepId === "checks") return [...have].filter((p) => p.startsWith("artifacts/checks/")).sort();
-  return (STEP_ARTIFACTS[stepId] || []).filter((p) => have.has(p));
+function newestIteration(artifacts, test) {
+  let best = 0;
+  for (const a of artifacts || []) {
+    const { iteration, rel } = splitArtifact(a.path);
+    if (test(rel)) best = Math.max(best, iteration);
+  }
+  return best;
 }
 
-// Log file of the i-th check (0-based), named "<i+1>-<slug>.log" by the validation stage.
+export function artifactsForStep(stepId, artifacts) {
+  const paths = (artifacts || []).map((a) => a.path);
+  if (stepId === "checks") {
+    const it = newestIteration(artifacts, (rel) => rel.startsWith("checks/"));
+    return paths.filter((p) => {
+      const { iteration, rel } = splitArtifact(p);
+      return iteration === it && rel.startsWith("checks/");
+    });
+  }
+  const out = [];
+  for (const name of STEP_ARTIFACTS[stepId] || []) {
+    const it = newestIteration(artifacts, (rel) => rel === name);
+    const hit = paths.find((p) => {
+      const { iteration, rel } = splitArtifact(p);
+      return rel === name && iteration === it;
+    });
+    if (hit) out.push(hit);
+  }
+  return out;
+}
+
+// Log file of the i-th check (0-based) in the newest iteration, named "<i+1>-<slug>.log".
 export function checkLogPath(index, artifacts) {
-  const prefix = `artifacts/checks/${index + 1}-`;
-  return (artifacts || []).map((a) => a.path).find((p) => p.startsWith(prefix) && p.endsWith(".log")) || null;
+  const want = `${index + 1}-`;
+  return (
+    artifactsForStep("checks", artifacts).find((p) => {
+      const file = splitArtifact(p).rel.slice("checks/".length);
+      return file.startsWith(want) && file.endsWith(".log");
+    }) || null
+  );
 }
 
 export function runLevelArtifacts(artifacts) {

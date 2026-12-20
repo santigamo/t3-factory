@@ -5,7 +5,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { cn } from "@/lib/utils";
 import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum } from "@/lib/format.js";
 import { artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
-import ReviewForm from "./ReviewForm.jsx";
+import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
 
 function Label({ children }) {
   return <div className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{children}</div>;
@@ -41,6 +41,43 @@ function ArtifactButton({ path, onOpen }) {
       <FileText data-icon="inline-start" />
       {artifactLabel(path)}
     </Button>
+  );
+}
+
+const NEGATIVE_TEST = { missing: "falta", present: "incluida" };
+
+// After the review: what was decided and the side questions asked, so the record stays readable.
+function ReviewOutcome({ run, result }) {
+  const { questions } = useQuestions(run.runId);
+  const value = result?.value && typeof result.value === "object" ? result.value : result;
+  const decisiones = Array.isArray(value?.decisiones) ? value.decisiones : [];
+  if (!value?.accion && !decisiones.length && !questions.length) return null;
+  return (
+    <div className="flex flex-col gap-3">
+      {value?.accion && (
+        <p>
+          Decisión: <span className="text-foreground">{value.accion}</span>
+        </p>
+      )}
+      {decisiones.length > 0 && (
+        <ul className="flex flex-col gap-1.5">
+          {decisiones.map((d) => (
+            <li key={d.id}>
+              <span className="font-mono text-foreground">{d.id}</span> {d.respuesta}
+              {d.nota && <div>Nota: {d.nota}</div>}
+            </li>
+          ))}
+        </ul>
+      )}
+      {questions.length > 0 && (
+        <div className="flex flex-col gap-2">
+          <Label>Preguntas que hiciste</Label>
+          {questions.map((q) => (
+            <Answer key={q.id} q={q} />
+          ))}
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -157,6 +194,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
               <span className="font-mono text-foreground">{a.blockerId}</span>{" "}
               {a.veredicto === "sobrebloqueo" ? "posible sobrebloqueo" : "bloqueante real"} · confianza {a.confianza}
               <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>
+              {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
             </li>
           ))}
         </ul>
@@ -175,7 +213,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
           />
         );
       }
-      return null;
+      return <ReviewOutcome run={run} result={r} />;
     case "prepare-worktree":
       if (!r) return null;
       return (
@@ -223,7 +261,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
           )}
           <Lines items={r.warnings} tone="warn" />
           {r.negativeTestStatus && r.negativeTestStatus !== "not-required" && (
-            <p className="text-muted-foreground">Prueba negativa: {r.negativeTestStatus}</p>
+            <p className="text-muted-foreground">Prueba negativa: {NEGATIVE_TEST[r.negativeTestStatus] || r.negativeTestStatus}</p>
           )}
         </div>
       );
@@ -232,6 +270,9 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       if (!list.length) return null;
       return (
         <ul className="flex flex-col gap-2">
+          {r.reconstructed && (
+            <li className="text-muted-foreground">T3 recortó el resultado de este paso; se rehízo desde el registro de eventos y los logs.</li>
+          )}
           {list.map((c, i) => {
             const log = checkLogPath(i, artifacts);
             return (
@@ -263,6 +304,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       return <p className="text-destructive">Los checks cambiaron archivos del worktree: el diff validado ya no es el mismo.</p>;
     case "cargar-politica":
       if (!r) return null;
+      if (r.error) return <p className="text-destructive">{r.error}</p>;
       return (
         <p>
           {r.source === "inferred" ? "Sin política propia: se dedujo del repo." : <span className="font-mono break-all">{r.source}</span>}
@@ -273,8 +315,11 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
   }
 }
 
-export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmitted, reason }) {
-  const files = artifactsForStep(step.id, artifacts).filter((p) => step.id !== "checks");
+export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
+  // Check logs get their own buttons next to each command; without a readable result, list them here.
+  const checksListed = step.id === "checks" && Array.isArray(step.result?.results) && step.result.results.length > 0;
+  const files = checksListed ? [] : artifactsForStep(step.id, artifacts);
+  const showRaw = step.live && step.status !== "waiting";
   const facts = [];
   if (step.durationMs != null) facts.push(fmtMs(step.durationMs));
   if (step.model) facts.push(step.model);
@@ -282,14 +327,13 @@ export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmi
   if (step.attempts > 1) facts.push(`intento ${step.attempts}`);
   return (
     <div className="flex flex-col gap-3 text-xs text-muted-foreground">
-      {reason && <p className="text-destructive">{reason}</p>}
       <StepContent step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
-      {(files.length > 0 || step.live) && (
+      {(files.length > 0 || showRaw) && (
         <div className="flex flex-wrap items-center gap-2">
           {files.map((p) => (
             <ArtifactButton key={p} path={p} onOpen={onOpenArtifact} />
           ))}
-          {step.live && (
+          {showRaw && (
             <details className="w-full">
               <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Datos en bruto del paso</summary>
               <pre className="mt-1 max-h-72 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug">{JSON.stringify(step.live, null, 2)}</pre>
@@ -328,13 +372,17 @@ export function ArtifactSheet({ runId, path, onClose }) {
   const [state, setState] = useState({ status: "idle" });
   useEffect(() => {
     if (!path) return;
+    const ctrl = new AbortController();
     setState({ status: "loading" });
-    fetch(`/api/artifact?runId=${encodeURIComponent(runId)}&path=${encodeURIComponent(path)}`)
+    fetch(`/api/artifact?runId=${encodeURIComponent(runId)}&path=${encodeURIComponent(path)}`, { signal: ctrl.signal })
       .then(async (r) => {
         const d = await r.json();
         setState(r.ok ? { status: "ok", ...d } : { status: "error", error: d.error || "No se pudo leer" });
       })
-      .catch(() => setState({ status: "error", error: "Sin conexión con el servidor" }));
+      .catch((err) => {
+        if (err?.name !== "AbortError") setState({ status: "error", error: "Sin conexión con el servidor" });
+      });
+    return () => ctrl.abort();
   }, [runId, path]);
   const isPatch = path?.endsWith(".patch");
   let text = state.text || "";

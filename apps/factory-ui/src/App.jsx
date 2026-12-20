@@ -67,7 +67,8 @@ export default function App() {
     setTimeout(() => setToast(null), 4000);
   }, []);
 
-  useEffect(() => {
+  // Retried from the poll until it loads (the server may have been down when the page opened).
+  const fetchTopology = useCallback(() => {
     fetch("/api/topology")
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => d && setTopology(d))
@@ -86,7 +87,8 @@ export default function App() {
       setSummariesLoaded(true);
       setLastUpdated(new Date().toLocaleTimeString("es-ES"));
     } catch (err) {
-      setBackendError(err?.message || "No se pudo conectar con el servidor");
+      // A fetch that never reached the server is a TypeError; anything else is the server's own error.
+      setBackendError(err instanceof TypeError ? "offline" : err instanceof SyntaxError ? "respuesta no válida" : err?.message || "error desconocido");
     }
   }, [wfFilter]);
 
@@ -116,10 +118,15 @@ export default function App() {
   const detailRun = detail.id === detailId ? detail.run : null;
   const detailActive = detailRun ? isRunActive(detailRun) : false;
 
+  // Read through refs so loading the run doesn't restart the poll (and fire a second request).
+  const pollState = useRef({});
+  pollState.current = { detailId, detailActive, detailStatus: detail.status, topology };
   const refresh = useCallback(() => {
+    const st = pollState.current;
     fetchSummaries();
-    if (detailId && (detailActive || detail.status === "error")) fetchDetail(detailId);
-  }, [fetchSummaries, fetchDetail, detailId, detailActive, detail.status]);
+    if (!st.topology) fetchTopology();
+    if (st.detailId && (st.detailActive || st.detailStatus === "error")) fetchDetail(st.detailId);
+  }, [fetchSummaries, fetchDetail, fetchTopology]);
 
   useEffect(() => {
     refresh();
@@ -229,7 +236,10 @@ export default function App() {
       <main className="mx-auto w-full max-w-5xl px-4 pt-6 pb-16">
         {offline && (
           <div role="status" className="mb-4 border border-destructive/40 bg-destructive/10 px-3 py-2 text-sm text-destructive">
-            Sin conexión con el servidor de la factory. Se muestran los últimos datos; reintento cada 3 segundos.
+            {backendError === "offline"
+              ? "Sin conexión con el servidor de la factory."
+              : `El servidor de la factory da un error: ${backendError}.`}{" "}
+            Se muestran los últimos datos; reintento cada 3 segundos.
           </div>
         )}
 
