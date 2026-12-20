@@ -132,3 +132,36 @@ describe("open-PR blockers in the list", () => {
     );
   });
 });
+
+describe("simplified card: preselect, one tag, one note", () => {
+  const { shouldPreselect, optionTag, consensusNote, consensusOf: cOf } = require("../apps/factory-ui/src/lib/review.js");
+  const b = { id: "b1", opciones: ["A", "B"], recomendada: "A" };
+  const pr = { id: "pr-conflict", opciones: ["Esperar", "Apilar"], recomendada: "Esperar" };
+  const adv = (pick: string, extra: any = {}) => ({ blockerId: "b1", ok: true, opcionRecomendada: pick, confianza: "alta", veredicto: "bloqueante_real", ...extra });
+
+  test("preselects only real agreement on a Tech Lead pick", () => {
+    expect(shouldPreselect(b, adv("A"))).toBe(true);
+    expect(shouldPreselect(b, adv("B"))).toBe(false);
+    expect(shouldPreselect(b, null)).toBe(false);
+    expect(shouldPreselect(b, adv("A", { ok: false }))).toBe(false);
+    expect(shouldPreselect(b, adv("A", { sustituida: true }))).toBe(false);
+    expect(shouldPreselect({ ...pr }, { ...adv("Esperar"), blockerId: "pr-conflict" })).toBe(false);
+  });
+  test("each option carries one tag: Recomendada, the actor, or Por defecto", () => {
+    expect(optionTag(cOf(b, adv("A")), 0)).toBe("Recomendada");
+    expect(optionTag(cOf(b, adv("A")), 1)).toBeNull();
+    const split = cOf(b, adv("B"));
+    expect([optionTag(split, 0), optionTag(split, 1)]).toEqual(["Tech Lead", "Asesor"]);
+    expect(optionTag(cOf(b, null), 0)).toBe("Tech Lead");
+    const def = cOf(pr, { ...adv("Apilar"), blockerId: "pr-conflict" });
+    expect([optionTag(def, 0), optionTag(def, 1)]).toEqual(["Por defecto", "Asesor"]);
+    expect(optionTag(cOf(pr, { ...adv("Esperar"), blockerId: "pr-conflict" }), 0)).toBe("Por defecto · asesor");
+  });
+  test("a line above the options only for disagreement, a missing opinion or an unneeded stop", () => {
+    expect(consensusNote(cOf(b, adv("A")), adv("A"))).toBeNull();
+    expect(consensusNote(cOf(b, adv("B")), adv("B"))?.tone).toBe("warn");
+    expect(consensusNote(cOf(b, adv("A", { ok: false })), adv("A", { ok: false }))?.text).toContain("Sin segunda opinión");
+    expect(consensusNote(cOf(b, adv("A", { veredicto: "sobrebloqueo" })), adv("A", { veredicto: "sobrebloqueo" }))?.text).toContain("no hacía falta frenar");
+    expect(consensusNote(cOf(b, null), null)).toBeNull();
+  });
+});

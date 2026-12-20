@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Bookmark, ChevronRight, ExternalLink, HardHat, LoaderCircle, MessageCircleQuestion, Scale } from "lucide-react";
+import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
-import { conclusionOf, consensusLine, consensusOf, realAdvice, recommendedPick } from "@/lib/review.js";
+import { conclusionOf, consensusNote, consensusOf, optionTag, realAdvice, shouldPreselect } from "@/lib/review.js";
 
 const CALIDAD = [
   { key: "necesario", label: "Sí" },
@@ -119,7 +119,7 @@ export function Answer({ q, onUseAsNote }) {
   );
 }
 
-export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote }) {
+export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote, className }) {
   const [open, setOpen] = useState(false);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
@@ -149,7 +149,7 @@ export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote }) {
   };
 
   return (
-    <div className="flex flex-col gap-2">
+    <div className={cn("flex flex-col gap-2", (open || mine.length > 0) && "basis-full", className)}>
       {mine.map((q) => (
         <Answer key={q.id} q={q} onUseAsNote={onUseAsNote} />
       ))}
@@ -176,7 +176,7 @@ export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote }) {
           </div>
         </div>
       ) : (
-        <Button size="xs" variant="ghost" className="self-start text-muted-foreground" onClick={() => setOpen(true)}>
+        <Button size="xs" variant="ghost" className="-ml-2 self-start text-muted-foreground" onClick={() => setOpen(true)}>
           <MessageCircleQuestion data-icon="inline-start" />
           {mine.length ? "Preguntar otra cosa" : blockerId ? "Preguntar sobre esto" : "Preguntar sobre la tarea"}
         </Button>
@@ -185,9 +185,9 @@ export function AskBox({ runId, blockerId, questions, onAsked, onUseAsNote }) {
   );
 }
 
-function Disclosure({ label, children }) {
+function Disclosure({ label, children, defaultOpen = false }) {
   return (
-    <details className="group/disclosure text-xs">
+    <details className="group/disclosure text-xs" open={defaultOpen || undefined}>
       <summary className="flex w-fit cursor-pointer list-none items-center gap-1 text-muted-foreground hover:text-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRight className="size-3.5 transition-transform group-open/disclosure:rotate-90" aria-hidden="true" />
         {label}
@@ -198,29 +198,6 @@ function Disclosure({ label, children }) {
 }
 
 // One decision: the question, who recommends what, the options; the reasons stay folded.
-// Who picks which option: an icon per actor, named on hover and for screen readers.
-function ActorMarks({ isTl, isAdv, byDefault }) {
-  if (!isTl && !isAdv) return null;
-  const tl = byDefault ? "Opción por defecto" : "La recomienda el Tech Lead";
-  const TlIcon = byDefault ? Bookmark : HardHat;
-  return (
-    <span className="ml-auto flex shrink-0 items-center gap-1 pl-2 text-muted-foreground">
-      {isTl && (
-        <span title={tl} className="inline-flex">
-          <TlIcon aria-hidden="true" className="size-3.5" />
-          <span className="sr-only">{tl}.</span>
-        </span>
-      )}
-      {isAdv && (
-        <span title="La recomienda el asesor" className="inline-flex">
-          <Scale aria-hidden="true" className="size-3.5" />
-          <span className="sr-only">La recomienda el asesor.</span>
-        </span>
-      )}
-    </span>
-  );
-}
-
 function Radio({ selected }) {
   return (
     <span
@@ -235,59 +212,84 @@ function Radio({ selected }) {
   );
 }
 
+function firstLine(text) {
+  const t = String(text || "").trim().split("\n")[0];
+  return t.length > 140 ? `${t.slice(0, 140)}…` : t;
+}
+
+// One decision. Undecided: question, how things are today, options with what each changes, one
+// text tag for who recommends what. Decided: a single line you can reopen. The reasons (advisor,
+// technical detail, risks, id) stay in one fold.
 function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAsked, planPaths }) {
-  const [noteOpen, setNoteOpen] = useState(Boolean(cur.note));
+  const [noteOpen, setNoteOpen] = useState(false);
+  const [why, setWhy] = useState(false);
+  const [expanded, setExpanded] = useState(false);
   const consensus = consensusOf(b, adv);
-  const { advIdx, tlIdx } = consensus;
-  const recommendation = consensusLine(consensus, adv);
+  const note = consensusNote(consensus, adv);
   const decided = Boolean((cur.choice || "").trim());
   const fixed = Array.isArray(b.optionIds) && b.optionIds.length > 0;
   const scopeId = `scope-${b.id}`;
-  return (
-    <section className={cn("flex flex-col gap-3 border p-3 sm:p-4", decided ? "border-emerald-500/40" : "border-border")}>
-      <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
-        {total > 1 && (
-          <span>
-            Decisión {index + 1} de {total}
-          </span>
-        )}
-        <span className="font-mono">{b.id}</span>
-        {decided && <span className="text-emerald-700 dark:text-emerald-400">elegida</span>}
-      </div>
-      <h4 className="-mt-1 text-sm leading-snug font-medium">{b.pregunta}</h4>
-      {b.hoy && (
-        <p className="-mt-1 text-xs leading-relaxed text-muted-foreground">
-          <span className="font-medium text-foreground/80">Hoy: </span>
-          {b.hoy}
-        </p>
-      )}
-      {recommendation && (
-        <p
-          className={cn(
-            "text-xs",
-            consensus.state === "discrepan" ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground",
-          )}
-        >
-          {recommendation}
-        </p>
-      )}
+  const advNote = realAdvice(b, adv)?.respuestaSugerida || "";
+  const num = total > 1 ? `${index + 1} · ` : "";
 
-      <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={`Opciones para ${b.id}`}>
+  const choose = (op, oi) => {
+    const isAdv = consensus.advIdx === oi;
+    // The advisor's ready-made note travels with its option unless you wrote your own.
+    const keepOwn = cur.note && cur.note !== advNote;
+    setDec(b.id, { choice: op, custom: false, preselected: false, note: keepOwn ? cur.note : isAdv ? advNote : "" });
+    setExpanded(false);
+  };
+
+  if (decided && !expanded) {
+    return (
+      <section className="flex items-start gap-2 border border-emerald-500/40 px-3 py-2.5 text-xs">
+        <Check aria-hidden="true" className="mt-0.5 size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" />
+        <p className="min-w-0 flex-1 leading-relaxed">
+          <span className="text-muted-foreground">{num}</span>
+          {b.pregunta} <span className="text-muted-foreground">→</span> <span className="font-medium">{cur.choice}</span>
+          {cur.custom && <span className="text-muted-foreground"> (respuesta propia)</span>}
+          {cur.preselected && <span className="text-muted-foreground"> · preseleccionada: Tech Lead y asesor coinciden</span>}
+          {cur.note && <span className="text-muted-foreground"> · con nota</span>}
+        </p>
+        <Button size="xs" variant="ghost" className="-my-1 text-muted-foreground" onClick={() => setExpanded(true)}>
+          Cambiar
+        </Button>
+      </section>
+    );
+  }
+
+  return (
+    <section className={cn("flex flex-col gap-3 border p-3 sm:p-4", decided ? "border-emerald-500/40" : consensus.state === "discrepan" ? "border-amber-500/50" : "border-border")}>
+      <div className="flex flex-col gap-1">
+        <h4 className="text-sm leading-snug font-medium">
+          <span className="font-normal text-muted-foreground">{num}</span>
+          {b.pregunta}
+        </h4>
+        {b.hoy && (
+          <p className="text-xs leading-relaxed text-muted-foreground">
+            <span className="font-medium text-foreground/80">Hoy: </span>
+            {b.hoy}
+          </p>
+        )}
+        {note && (
+          <p className={cn("text-xs", note.tone === "warn" ? "font-medium text-amber-700 dark:text-amber-400" : "text-muted-foreground")}>
+            {note.text}
+          </p>
+        )}
+      </div>
+
+      <div className="flex flex-col gap-1.5" role="radiogroup" aria-label={b.pregunta}>
         {b.opciones.map((op, oi) => {
-          const isAdv = advIdx === oi;
-          const isTl = tlIdx === oi;
           const selected = !cur.custom && cur.choice === op;
           const efecto = b.efectos?.[oi];
+          const tag = optionTag(consensus, oi);
           return (
             <button
               key={op}
               type="button"
               role="radio"
               aria-checked={selected}
-              onClick={() => {
-                setDec(b.id, { choice: op, custom: false, note: cur.note || (isAdv ? adv?.respuestaSugerida || "" : "") });
-                if (isAdv && adv?.respuestaSugerida) setNoteOpen(true);
-              }}
+              onClick={() => choose(op, oi)}
               className={cn(
                 "flex items-start gap-2.5 border px-3 py-2.5 text-left text-xs leading-relaxed transition-colors outline-none focus-visible:ring-1 focus-visible:ring-ring/50",
                 selected ? "border-foreground bg-muted" : "border-border hover:bg-muted/50",
@@ -301,129 +303,141 @@ function BlockerCard({ b, index, total, cur, adv, setDec, runId, questions, onAs
                 </span>
                 {efecto && <span className="mt-0.5 block text-muted-foreground">{efecto}</span>}
               </span>
-              <ActorMarks isTl={isTl} isAdv={isAdv} byDefault={consensus.byDefault} />
+              {tag && (
+                <span
+                  className={cn(
+                    "shrink-0 border px-1.5 py-0.5 text-[10px] leading-none whitespace-nowrap",
+                    tag === "Recomendada" ? "border-emerald-500/40 text-emerald-700 dark:text-emerald-400" : "text-muted-foreground",
+                  )}
+                >
+                  {tag}
+                </span>
+              )}
             </button>
           );
         })}
-        {!fixed && (
-          <div className={cn("border text-xs", cur.custom ? "border-foreground bg-muted" : "border-border")}>
-            <button
-              type="button"
-              role="radio"
-              aria-checked={Boolean(cur.custom)}
-              onClick={() => setDec(b.id, { custom: true, choice: cur.custom ? cur.choice : "" })}
-              className="flex w-full items-start gap-2.5 px-3 py-2.5 text-left leading-relaxed outline-none hover:bg-muted/50 focus-visible:ring-1 focus-visible:ring-ring/50"
-            >
-              <Radio selected={Boolean(cur.custom)} />
-              <span className="text-muted-foreground">Otra respuesta</span>
-            </button>
-            {cur.custom && (
-              <div className="flex flex-col gap-1.5 px-3 pb-3">
-                <Textarea
-                  autoFocus
-                  value={cur.choice}
-                  onChange={(e) => setDec(b.id, { custom: true, choice: e.target.value })}
-                  placeholder="Escribe la decisión tal como debe aplicarla el implementador"
-                  aria-label={`Respuesta propia para ${b.id}`}
-                  aria-describedby={scopeId}
-                  className="min-h-16 text-xs"
-                />
-                <p id={scopeId} className="text-[11px] text-muted-foreground">
-                  {planPaths === 1
-                    ? "El implementador solo puede tocar el archivo del plan. Si tu respuesta necesita otros, el run se parará en Taller."
-                    : planPaths > 1
-                      ? `El implementador solo puede tocar los ${planPaths} archivos del plan. Si tu respuesta necesita otros, el run se parará en Taller.`
-                      : "El implementador solo puede tocar los archivos del plan."}
-                </p>
-              </div>
-            )}
-          </div>
-        )}
-        {(tlIdx >= 0 || advIdx >= 0) && (
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted-foreground" aria-hidden="true">
-            {tlIdx >= 0 && (
-              <span className="inline-flex items-center gap-1">
-                {consensus.byDefault ? <Bookmark className="size-3" /> : <HardHat className="size-3" />}{" "}
-                {consensus.byDefault ? "opción por defecto" : "Tech Lead"}
-              </span>
-            )}
-            {advIdx >= 0 && (
-              <span className="inline-flex items-center gap-1">
-                <Scale className="size-3" /> asesor
-              </span>
-            )}
-          </p>
-        )}
-      </div>
-
-      <div className="flex flex-col gap-1.5">
-        {adv && (
-          <Disclosure label={advIdx >= 0 ? "Por qué lo dice el asesor" : "Qué dijo el asesor"}>
-            {adv.sustituida && adv.opcionPropuesta && <p>Propuso: «{adv.opcionPropuesta}»</p>}
-            <p className="text-foreground/90">{adv.explicacion}</p>
-            {adv.contextoClave && <p>{adv.contextoClave}</p>}
-            {adv.evidencias?.length > 0 && (
-              <ul className="flex flex-col gap-0.5 font-mono text-[11px]">
-                {adv.evidencias.map((ev, j) => (
-                  <li key={j}>{ev}</li>
-                ))}
-              </ul>
-            )}
-          </Disclosure>
-        )}
-        {b.contexto && (
-          <Disclosure label="Detalle técnico">
-            <p>{b.contexto}</p>
-          </Disclosure>
-        )}
-        {b.consecuencia && (
-          <Disclosure label="Riesgos que ve el Tech Lead">
-            <p>{b.consecuencia}</p>
-          </Disclosure>
-        )}
-      </div>
-
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t pt-3 text-xs">
-        {!noteOpen && (
-          <Button size="xs" variant="ghost" className="-ml-2 text-muted-foreground" onClick={() => setNoteOpen(true)}>
-            Añadir nota
-          </Button>
-        )}
-        <span className="ml-auto flex flex-wrap items-center gap-1 text-muted-foreground">
-          ¿Hacía falta frenar aquí?
-          {CALIDAD.map((opt) => (
+        {!fixed &&
+          (cur.custom ? (
+            <div className="flex flex-col gap-1.5 border border-foreground bg-muted p-3 text-xs">
+              <Textarea
+                autoFocus
+                value={cur.choice}
+                onChange={(e) => setDec(b.id, { custom: true, preselected: false, choice: e.target.value })}
+                placeholder="Escribe la decisión tal como debe aplicarla el implementador"
+                aria-label={`Respuesta propia: ${b.pregunta}`}
+                aria-describedby={scopeId}
+                className="min-h-16 bg-background text-xs"
+              />
+              <p id={scopeId} className="text-[11px] text-muted-foreground">
+                {planPaths === 1
+                  ? "El implementador solo puede tocar el archivo del plan. Si tu respuesta necesita otros, el run se parará en Taller."
+                  : planPaths > 1
+                    ? `El implementador solo puede tocar los ${planPaths} archivos del plan. Si tu respuesta necesita otros, el run se parará en Taller.`
+                    : "El implementador solo puede tocar los archivos del plan."}
+              </p>
+              <Button
+                size="xs"
+                variant="ghost"
+                className="-ml-2 self-start text-muted-foreground"
+                onClick={() => setDec(b.id, { custom: false, choice: "" })}
+              >
+                Volver a las opciones
+              </Button>
+            </div>
+          ) : (
             <Button
-              key={opt.key}
               size="xs"
-              variant={cur.calidad === opt.key ? "secondary" : "ghost"}
-              aria-pressed={cur.calidad === opt.key}
-              onClick={() => setDec(b.id, { calidad: cur.calidad === opt.key ? "" : opt.key })}
+              variant="ghost"
+              className="-ml-2 self-start text-muted-foreground"
+              onClick={() => {
+                setDec(b.id, { custom: true, preselected: false, choice: "" });
+                setExpanded(true);
+              }}
             >
-              {opt.label}
+              Otra respuesta…
             </Button>
           ))}
-        </span>
       </div>
+
+      {cur.note && !noteOpen && (
+        <p className="text-xs text-muted-foreground">
+          <span className="font-medium text-foreground/80">{cur.note === advNote ? "Nota del asesor que se enviará: " : "Tu nota: "}</span>
+          {firstLine(cur.note)}{" "}
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setNoteOpen(true)}>
+            editar
+          </button>
+          {" · "}
+          <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setDec(b.id, { note: "" })}>
+            quitar
+          </button>
+        </p>
+      )}
       {noteOpen && (
         <Textarea
-          autoFocus={!cur.note}
+          autoFocus
           value={cur.note}
           onChange={(e) => setDec(b.id, { note: e.target.value })}
           placeholder="Nota para el implementador sobre esta decisión…"
           className="min-h-9 text-xs"
         />
       )}
-      <AskBox
-        runId={runId}
-        blockerId={b.id}
-        questions={questions}
-        onAsked={onAsked}
-        onUseAsNote={(text) => {
-          if (!text) return;
-          setDec(b.id, { note: cur.note ? `${cur.note}\n${text}` : text });
-          setNoteOpen(true);
-        }}
-      />
+
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+        <Button size="xs" variant="ghost" className="-ml-2 text-muted-foreground" aria-expanded={why} onClick={() => setWhy(!why)}>
+          <ChevronRight data-icon="inline-start" className={cn("transition-transform", why && "rotate-90")} />
+          Razones
+        </Button>
+        {!noteOpen && !cur.note && (
+          <Button size="xs" variant="ghost" className="text-muted-foreground" onClick={() => setNoteOpen(true)}>
+            + Nota
+          </Button>
+        )}
+        <AskBox
+          runId={runId}
+          blockerId={b.id}
+          questions={questions}
+          onAsked={onAsked}
+          onUseAsNote={(text) => {
+            if (!text) return;
+            setDec(b.id, { note: cur.note ? `${cur.note}\n${text}` : text });
+            setNoteOpen(true);
+          }}
+        />
+      </div>
+      {why && (
+        <div className="-mt-1 ml-[7px] flex flex-col gap-3 border-l pl-3 text-xs leading-relaxed text-muted-foreground">
+          {adv && (
+            <div className="flex flex-col gap-1">
+              <p className="font-medium text-foreground/80">
+                Asesor{adv.confianza ? ` · confianza ${adv.confianza}` : ""}
+              </p>
+              {adv.sustituida && adv.opcionPropuesta && <p>Propuso: «{adv.opcionPropuesta}»</p>}
+              {adv.explicacion && <p className="text-foreground/90">{adv.explicacion}</p>}
+              {adv.contextoClave && <p>{adv.contextoClave}</p>}
+              {adv.evidencias?.length > 0 && (
+                <ul className="flex flex-col gap-0.5 font-mono text-[11px]">
+                  {adv.evidencias.map((ev, j) => (
+                    <li key={j}>{ev}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
+          {b.contexto && (
+            <div className="flex flex-col gap-1">
+              <p className="font-medium text-foreground/80">Detalle técnico</p>
+              <p>{b.contexto}</p>
+            </div>
+          )}
+          {b.consecuencia && (
+            <div className="flex flex-col gap-1">
+              <p className="font-medium text-foreground/80">Riesgo de elegir mal (Tech Lead)</p>
+              <p>{b.consecuencia}</p>
+            </div>
+          )}
+          <p className="font-mono text-[11px]">{b.id}</p>
+        </div>
+      )}
     </section>
   );
 }
@@ -446,6 +460,7 @@ function ApprovalSummary({ politica, val }) {
     ...(Array.isArray(politica.structuredChecks) ? politica.structuredChecks.map((c) => c.label) : []),
   ];
   const minor = Array.isArray(val?.confirmables) ? val.confirmables : [];
+  // The label keeps files, risk and checks; the negative test and minor decisions live in the fold.
   const parts = [
     `${paths.length} ${paths.length === 1 ? "archivo" : "archivos"} en ${areaText}`,
     politica.riskLevel != null ? `riesgo ${politica.riskLevel}` : null,
@@ -454,7 +469,7 @@ function ApprovalSummary({ politica, val }) {
     minor.length ? `${minor.length} ${minor.length === 1 ? "decisión menor" : "decisiones menores"} del Tech Lead` : null,
   ].filter(Boolean);
   return (
-    <Disclosure label={`Implementar aprueba: ${parts.join(" · ")}`}>
+    <Disclosure label={`Aprueba: ${parts.slice(0, 3).join(" · ")}`}>
       <div>
         <p className="text-foreground">Archivos</p>
         <ul className="font-mono text-[11px]">
@@ -475,6 +490,7 @@ function ApprovalSummary({ politica, val }) {
           </ul>
         </div>
       )}
+      {politica.requiresNegativeTest && <p className="text-foreground">Exige prueba negativa.</p>}
       {minor.length > 0 && (
         <div>
           <p className="text-foreground">Lo que decidió el Tech Lead por su cuenta</p>
@@ -515,7 +531,12 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
 
   useEffect(() => {
     const init = {};
-    for (const b of bloqueantes) init[b.id] = { choice: "", note: "", calidad: "" };
+    for (const b of bloqueantes) {
+      const adv = adviceById[b.id];
+      init[b.id] = shouldPreselect(b, adv)
+        ? { choice: b.recomendada, custom: false, preselected: true, note: realAdvice(b, adv)?.respuestaSugerida || "", calidad: "" }
+        : { choice: "", note: "", calidad: "" };
+    }
     setDecisions(init);
     setError("");
     // Reset only when the run changes (blocker ids like B1 repeat across runs).
@@ -524,22 +545,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
 
   const answered = bloqueantes.filter((b) => (decisions[b.id]?.choice || "").trim()).length;
   const allReady = bloqueantes.length === 0 || answered === bloqueantes.length;
-  const anyDisagree = bloqueantes.some((b) => consensusOf(b, adviceById[b.id]).state === "discrepan");
-
   const setDec = (id, patch) => setDecisions((prev) => ({ ...prev, [id]: { ...(prev[id] || {}), ...patch } }));
-
-  const markRecs = () => {
-    const next = { ...decisions };
-    for (const b of bloqueantes) {
-      // Never overwrite what the reviewer already decided (an option or their own answer).
-      if ((next[b.id]?.choice || "").trim()) continue;
-      const adv = adviceById[b.id];
-      const pick = recommendedPick(b, adv);
-      const real = realAdvice(b, adv);
-      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, custom: false, note: next[b.id]?.note || real?.respuestaSugerida || "" };
-    }
-    setDecisions(next);
-  };
 
   const send = async (accion) => {
     if (!waitObj) return;
@@ -628,14 +634,9 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
           {bloqueantes.length === 0
             ? "Sin bloqueantes: decide si seguir."
             : answered === bloqueantes.length
-              ? "Todo decidido. Ya puedes implementar."
-              : `Decide ${bloqueantes.length - answered === 1 ? "1 cosa" : `${bloqueantes.length - answered} cosas`} para seguir.`}
+              ? "Todo decidido. Revisa y pulsa Implementar."
+              : `Falta${bloqueantes.length - answered === 1 ? "" : "n"} ${bloqueantes.length - answered} de ${bloqueantes.length} por decidir.`}
         </p>
-        {bloqueantes.some((b) => recommendedPick(b, adviceById[b.id])) && answered < bloqueantes.length && (
-          <Button size="xs" variant="ghost" onClick={markRecs}>
-            {anyDisagree ? "Elegir lo que recomienda el asesor" : "Elegir lo recomendado"}
-          </Button>
-        )}
       </div>
 
       {bloqueantes.map((b, i) => (
@@ -655,6 +656,37 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
       ))}
 
       {bloqueantes.length === 0 && <AskBox runId={run.runId} blockerId={null} questions={questions} onAsked={reload} />}
+
+      {bloqueantes.length > 0 && (
+        <Disclosure
+          label="Valorar estas paradas (opcional)"
+          defaultOpen={bloqueantes.some((b) => realAdvice(b, adviceById[b.id])?.veredicto === "sobrebloqueo")}
+        >
+          <p>¿Hacía falta frenar aquí? Sirve para mejorar la factory; no cambia lo que se implementa.</p>
+          {bloqueantes.map((b, i) => {
+            const cur = decisions[b.id] || {};
+            return (
+              <div key={b.id} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                <span className="min-w-0 flex-1 truncate text-foreground/80" title={b.pregunta}>
+                  {bloqueantes.length > 1 ? `${i + 1} · ` : ""}
+                  {b.pregunta}
+                </span>
+                {CALIDAD.map((opt) => (
+                  <Button
+                    key={opt.key}
+                    size="xs"
+                    variant={cur.calidad === opt.key ? "secondary" : "ghost"}
+                    aria-pressed={cur.calidad === opt.key}
+                    onClick={() => setDec(b.id, { calidad: cur.calidad === opt.key ? "" : opt.key })}
+                  >
+                    {opt.label}
+                  </Button>
+                ))}
+              </div>
+            );
+          })}
+        </Disclosure>
+      )}
 
       <ApprovalSummary politica={politica} val={val} />
 

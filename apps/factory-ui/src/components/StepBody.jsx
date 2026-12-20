@@ -324,7 +324,8 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
 export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
   // Check logs get their own buttons next to each command; without a readable result, list them here.
   const checksListed = step.id === "checks" && Array.isArray(step.result?.results) && step.result.results.length > 0;
-  const files = checksListed ? [] : artifactsForStep(step.id, artifacts);
+  // While the review waits, its JSON is not yours yet: no artifact chips under the form.
+  const files = checksListed || step.status === "waiting" ? [] : artifactsForStep(step.id, artifacts);
   const showRaw = step.live && step.status !== "waiting";
   const facts = [];
   if (step.durationMs != null) facts.push(fmtMs(step.durationMs));

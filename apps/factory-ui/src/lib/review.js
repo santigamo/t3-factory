@@ -46,6 +46,33 @@ export function recommendedPick(b, adv) {
   return b.recomendada || null;
 }
 
+// Preselect only when the two opinions are real and agree on a Tech Lead pick; never for the
+// open-PR blockers (their default can stop the run) and never when one of them is missing.
+export function shouldPreselect(b, adv) {
+  const c = consensusOf(b, adv);
+  return c.state === "coinciden" && !c.byDefault;
+}
+
+// The one text tag an option carries, or null: "Recomendada" when both agree, the actor's name
+// when they disagree or only one spoke, "Por defecto" for the open-PR default.
+export function optionTag(c, oi) {
+  const isTl = c.tlIdx === oi;
+  const isAdv = c.advIdx === oi;
+  if (!isTl && !isAdv) return null;
+  if (c.byDefault) return isTl && isAdv ? "Por defecto · asesor" : isTl ? "Por defecto" : "Asesor";
+  if (isTl && isAdv) return "Recomendada";
+  return isTl ? "Tech Lead" : "Asesor";
+}
+
+// A line above the options only for what the tags cannot say: a disagreement, a missing second
+// opinion, or an advisor who thinks the stop was not needed.
+export function consensusNote(c, adv) {
+  if (c.state === "discrepan") return { tone: "warn", text: "El Tech Lead y el asesor no coinciden." };
+  if (c.state === "sin_opinion") return { tone: "muted", text: consensusLine(c, adv) };
+  if (adv?.veredicto === "sobrebloqueo" && c.advIdx >= 0) return { tone: "muted", text: "El asesor cree que no hacía falta frenar aquí." };
+  return null;
+}
+
 // The advice only when it is a real opinion (for notes, feedback and anything quoting it).
 export function realAdvice(b, adv) {
   return consensusOf(b, adv).advIdx >= 0 ? adv : null;
