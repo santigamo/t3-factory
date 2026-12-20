@@ -69,7 +69,7 @@ function StatusGlyph({ status }) {
 function traceStatus(status) {
   if (status === "failed") return "error";
   if (status === "running") return "running";
-  if (["pending", "skipped", "notneeded", "cancelled"].includes(status)) return "pending";
+  if (["pending", "skipped", "notneeded", "cancelled", "queued"].includes(status)) return "pending";
   return undefined;
 }
 

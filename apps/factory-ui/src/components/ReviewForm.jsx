@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { ExternalLink, LoaderCircle, MessageCircleQuestion } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -19,28 +19,40 @@ export function useQuestions(runId) {
   const [questions, setQuestions] = useState([]);
   const [tick, setTick] = useState(0);
   const reload = useCallback(() => setTick((t) => t + 1), []);
-  const pending = questions.some((q) => q.status === "thinking" || q.status === "needs_input");
-
-  // One request at a time: the next poll is scheduled only after the previous answer arrives.
-  useEffect(() => {
-    if (!runId) return;
-    const ctrl = new AbortController();
-    fetch(`/api/questions?runId=${encodeURIComponent(runId)}`, { signal: ctrl.signal })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((d) => d && setQuestions(Array.isArray(d.questions) ? d.questions : []))
-      .catch(() => {});
-    return () => ctrl.abort();
-  }, [runId, tick]);
+  const latest = useRef([]);
 
   useEffect(() => {
+    latest.current = [];
     setQuestions([]);
   }, [runId]);
 
+  // One request at a time; the next one is scheduled when this one ends, even if it failed,
+  // as long as a question is still waiting. Slower while the tab is hidden.
   useEffect(() => {
-    if (!pending) return;
-    const id = setTimeout(reload, 4000);
-    return () => clearTimeout(id);
-  }, [pending, questions, reload]);
+    if (!runId) return;
+    const ctrl = new AbortController();
+    let timer = null;
+    const load = async () => {
+      try {
+        const r = await fetch(`/api/questions?runId=${encodeURIComponent(runId)}`, { signal: ctrl.signal });
+        const d = r.ok ? await r.json() : null;
+        if (d && Array.isArray(d.questions)) {
+          latest.current = d.questions;
+          setQuestions(d.questions);
+        }
+      } catch {
+        if (ctrl.signal.aborted) return;
+      }
+      if (ctrl.signal.aborted) return;
+      const pending = latest.current.some((q) => q.status === "thinking" || q.status === "needs_input");
+      if (pending) timer = setTimeout(load, document.hidden ? 15000 : 4000);
+    };
+    load();
+    return () => {
+      ctrl.abort();
+      clearTimeout(timer);
+    };
+  }, [runId, tick]);
 
   return { questions, reload };
 }

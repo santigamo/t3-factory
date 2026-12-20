@@ -266,6 +266,80 @@ describe("buildRunTrace", () => {
     expect(t.focusStepId).toBe("implement");
   });
 
+  const withFix = () => {
+    const topo2 = structuredClone(topology);
+    topo2.stages[0].steps.splice(4, 0, { id: "verificar-handoff-2", kind: "deterministic", conditional: true });
+    return topo2;
+  };
+
+  test("while the Tech Lead fixes the plan the stage is running, not failed, and the focus is the fix", () => {
+    const run = {
+      status: "running",
+      openWaits: [],
+      childSteps: [
+        ...preflightOk.slice(0, 2),
+        step("verificar-handoff", { ok: false, errores: ["a"] }),
+        step("tech-lead-fix", null, { status: "running", endedAt: null, durationMs: null }),
+      ],
+    };
+    const t = buildRunTrace(run, withFix());
+    expect(t.stages[0].status).toBe("running");
+    expect(t.stages[0].steps.find((s) => s.id === "verificar-handoff")).toMatchObject({ status: "completed", summary: "1 error, enviados a corregir" });
+    expect(t.focusStepId).toBe("tech-lead-fix");
+  });
+
+  test("cancelled while the Tech Lead fixes the plan reads cancelled, with no focus", () => {
+    const run = {
+      status: "cancelled",
+      openWaits: [],
+      childSteps: [
+        ...preflightOk.slice(0, 2),
+        step("verificar-handoff", { ok: false, errores: ["a"] }),
+        step("tech-lead-fix", null, { status: "running", endedAt: null, durationMs: null }),
+      ],
+    };
+    const t = buildRunTrace(run, withFix());
+    expect(t.stages[0].status).toBe("cancelled");
+    expect(t.focusStepId).toBeNull();
+  });
+
+  test("a run queued behind an open PR shows its stage as queued, not failed", () => {
+    const run = {
+      status: "stopped",
+      detail: "Encargo stopped: encolado tras el PR #12",
+      openWaits: [],
+      childSteps: preflightOk,
+      children: [{ workflow: "pre-check", parentWait: "pre-check", status: "stopped", detail: "encolado tras el PR #12" }],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages[0].status).toBe("queued");
+  });
+
+  test("steps of another workflow version that sit before steps that ran are hidden in a cancelled stage", () => {
+    const run = {
+      status: "cancelled",
+      openWaits: [],
+      childSteps: [...preflightOk.slice(1), step("revision-humana", null, { status: "failed" })],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.stages[0].steps.map((s) => s.id)).toEqual(["tech-lead", "verificar-handoff", "revision-humana"]);
+  });
+
+  test("a live retry: the focus follows the running step, not the earlier failure that caused the retry", () => {
+    const run = {
+      status: "running",
+      openWaits: [],
+      childSteps: [
+        ...preflightOk,
+        ...implOk,
+        step("verify-diff", { ok: false, violations: ["fuera del alcance"] }),
+        step("implement", null, { status: "running", endedAt: null, durationMs: null }),
+      ],
+    };
+    const t = buildRunTrace(run, topology);
+    expect(t.focusStepId).toBe("implement");
+  });
+
   test("no topology or no run gives an empty trace instead of throwing", () => {
     expect(buildRunTrace(null, topology)).toEqual({ stages: [], focusStepId: null });
     expect(buildRunTrace({ status: "running" }, null)).toEqual({ stages: [], focusStepId: null });

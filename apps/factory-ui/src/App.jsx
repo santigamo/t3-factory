@@ -92,11 +92,16 @@ export default function App() {
     }
   }, [wfFilter]);
 
+  // Each request gets a number; an answer older than one already applied is dropped.
+  const detailSeq = useRef({ issued: 0, applied: 0 });
   const fetchDetail = useCallback(async (id) => {
     if (!id) return;
+    const seq = ++detailSeq.current.issued;
     try {
       const r = await fetch(`/api/run?id=${encodeURIComponent(id)}`);
       const d = await r.json();
+      if (seq < detailSeq.current.applied) return;
+      detailSeq.current.applied = seq;
       // Ignore answers for a run the reader already left.
       setDetail((prev) => {
         if (prev.id !== id) return prev;
@@ -144,7 +149,7 @@ export default function App() {
   }, [refresh]);
 
   const listActive = useMemo(
-    () => summaries.filter((r) => r.needsYou || r.status === "running" || r.status === "waiting").length,
+    () => summaries.filter((r) => r.needsYou || ["running", "waiting", "paused"].includes(r.status)).length,
     [summaries],
   );
   const listWaiting = useMemo(() => summaries.filter((r) => r.needsYou).length, [summaries]);

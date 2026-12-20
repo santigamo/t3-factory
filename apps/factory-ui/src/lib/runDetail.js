@@ -29,6 +29,7 @@ export const STAGE_STATUS_WORD = {
   pending: "pendiente",
   skipped: "no llegó",
   notneeded: "no hizo falta",
+  queued: "encolada",
   cancelled: "cancelada",
 };
 
@@ -60,8 +61,8 @@ function stepStatus(def, live, result, run, ctx) {
   }
   const r = asObject(result);
   if (r?.ok === false) {
-    // A plan the Tech Lead fixed and the second lint passed is not a failure of the run.
-    if (def.id === "verificar-handoff" && ctx.handoffFixed) return "completed";
+    // The first lint did its job when its errors went back to the Tech Lead: the second lint decides.
+    if (def.id === "verificar-handoff" && ctx.handoffFixAttempted) return "completed";
     return "failed";
   }
   // The worker reports "bloqueado" and the stage stops, while T3 still marks the step completed.
@@ -83,7 +84,7 @@ function plural(n, one, many) {
 }
 
 // One line that says what the step concluded, shown next to its title.
-export function stepSummary(id, result, status) {
+export function stepSummary(id, result, status, fixedLater = false) {
   const r = result && typeof result === "object" ? result : null;
   if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
   if (!r) return "";
@@ -100,7 +101,8 @@ export function stepSummary(id, result, status) {
     case "verificar-handoff":
     case "verificar-handoff-2":
       if (r.ok) return "plan coherente";
-      return `${plural(r.errores?.length || 0, "error", "errores")}${status === "completed" ? ", corregidos después" : ""}`;
+      if (status !== "completed") return plural(r.errores?.length || 0, "error", "errores");
+      return `${plural(r.errores?.length || 0, "error", "errores")}, ${fixedLater ? "corregidos después" : "enviados a corregir"}`;
     case "aplicar-politica": {
       const parts = [];
       if (r.riskLevel != null) parts.push(`riesgo ${r.riskLevel}`);
@@ -133,16 +135,20 @@ export function stepSummary(id, result, status) {
 
 const STARTED = new Set(["completed", "running", "paused", "waiting", "failed"]);
 
+const QUEUED_RE = /encolad/i;
+
 function stageStatusOf(steps, child, run, laterStarted) {
   const st = steps.map((s) => s.status);
-  if (st.includes("failed")) return "failed";
   if (st.includes("waiting")) return "waiting";
   if (st.includes("paused")) return "paused";
   if (st.includes("running")) return "running";
+  if (st.includes("failed")) return "failed";
   const started = steps.some((s) => s.live);
   const cs = child?.status;
   if (cs === "completed") return "done";
   if (cs === "cancelled") return "cancelled";
+  // Queued behind an open PR: the stage stopped on purpose, it did not fail.
+  if (cs === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
   if (cs === "stopped" || cs === "failed") return "failed";
   if (cs === "paused") return "paused";
   if (cs === "running" || cs === "waiting") return "running";
@@ -166,7 +172,7 @@ export function buildRunTrace(run, topology) {
     if (sid) childByStage[sid] = c;
   }
   const fix2 = asObject(parseResult(findStep(run, "verificar-handoff-2")?.result));
-  const ctx = { handoffFixed: fix2?.ok === true };
+  const ctx = { handoffFixed: fix2?.ok === true, handoffFixAttempted: Boolean(findStep(run, "tech-lead-fix")) };
 
   const drafts = [];
   for (const stage of topology.stages) {
@@ -184,7 +190,7 @@ export function buildRunTrace(run, topology) {
         label: stepLabel(def.id),
         kind: def.kind,
         status,
-        summary: stepSummary(def.id, result, status),
+        summary: stepSummary(def.id, result, status, ctx.handoffFixed),
         result,
         live,
         startedAt: live?.startedAt || null,
@@ -207,6 +213,9 @@ export function buildRunTrace(run, topology) {
     const started = steps.some((s) => s.live || s.status === "waiting");
     let visible = started ? steps : [];
     if (status === "done") visible = visible.filter((s) => s.live);
+    // Steps that never ran but sit before steps that did belong to another workflow version: hide them.
+    const lastRan = visible.findLastIndex((s) => s.live || s.status === "waiting");
+    visible = visible.filter((s, i) => s.live || s.status === "waiting" || i > lastRan);
     return {
       id: stage.id,
       label: STAGE_LABEL[stage.id] || stage.label,
@@ -221,10 +230,13 @@ export function buildRunTrace(run, topology) {
 
   const all = stages.flatMap((s) => s.steps);
   const failedStage = stages.find((s) => s.status === "failed");
+  const live = all.find((s) => s.status === "running" || s.status === "paused");
   const focus =
     all.find((s) => s.status === "waiting") ||
+    // While the run is alive, what it is doing now matters more than an earlier recoverable failure.
+    (isRunActive(run) ? live : null) ||
     all.findLast((s) => s.status === "failed") ||
-    all.find((s) => s.status === "running" || s.status === "paused") ||
+    live ||
     // Stopped inside a stage without a step that says why: point at the last step that ran there.
     (failedStage ? failedStage.steps.findLast((s) => s.live) : null) ||
     null;
@@ -246,6 +258,7 @@ const STEP_ARTIFACTS = {
   "prepare-worktree": ["checkout.json"],
   implement: ["worker.json"],
   "verify-diff": ["changes.patch", "diff.json"],
+  "revision-humana": ["revision.json"],
 };
 
 const ARTIFACT_LABEL = {
@@ -256,6 +269,7 @@ const ARTIFACT_LABEL = {
   "worker.json": "Informe del implementador (JSON)",
   "changes.patch": "Ver diff",
   "diff.json": "Revisión del diff (JSON)",
+  "revision.json": "Tu revisión (JSON)",
   "events.jsonl": "Eventos del run",
   "manifest.json": "Manifiesto del run",
 };

@@ -841,7 +841,7 @@ def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
     return out
 
 
-def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 1024) -> dict[str, Any]:
+def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 1024, from_end: bool = False) -> dict[str, Any]:
     """Text content of one artifact under factory-runs/<rootRunId>/, contained and redacted."""
     if not root_run_id or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
         raise ValueError("runId inválido")
@@ -856,6 +856,8 @@ def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 10
         raise FileNotFoundError("Artefacto no encontrado")
     size = target.stat().st_size
     with target.open("rb") as fh:
+        if from_end and size > max_bytes:
+            fh.seek(size - max_bytes)
         raw = fh.read(max_bytes)
     return {
         "path": str(target.relative_to(base)),
@@ -869,11 +871,13 @@ CHECK_LOG_RE = re.compile(r"^artifacts/(?:iter-(\d+)/)?checks/(\d+)-[^/]+\.log$"
 
 
 def _log_tail(text: str, section: str, limit: int = 2500) -> str:
-    marker = f"--- {section} ---"
-    if marker not in text:
-        return ""
-    body = text.split(marker, 1)[1]
-    body = body.split("\n--- ", 1)[0] if section == "STDOUT" else body
+    """Tail of the STDOUT or STDERR section of a check log (we may only hold the log's end)."""
+    out_marker, err_marker = "--- STDOUT ---", "\n--- STDERR ---"
+    if section == "STDERR":
+        return text.rsplit(err_marker, 1)[1].strip()[-limit:] if err_marker in text else ""
+    body = text.rsplit(err_marker, 1)[0] if err_marker in text else text
+    if out_marker in body:
+        body = body.split(out_marker, 1)[1]
     return body.strip()[-limit:]
 
 
@@ -908,7 +912,8 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
         item = dict(cmd) if isinstance(cmd, dict) else {"command": str(cmd)}
         if not item.get("ok") and i in logs:
             try:
-                text = read_run_artifact(root_run_id, logs[i])["text"]
+                # The failure is at the end of a log that can weigh megabytes: read its last 1 MB.
+                text = read_run_artifact(root_run_id, logs[i], max_bytes=1024 * 1024, from_end=True)["text"]
                 item["stderrTail"] = _log_tail(text, "STDERR")
                 item["stdoutTail"] = _log_tail(text, "STDOUT")
             except (ValueError, OSError):
@@ -919,19 +924,25 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
 
 def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
     """T3 cuts step results at ~8 KB; a cut `checks` result can't be parsed and would hide a failure."""
-    steps = run.get("childSteps") or run.get("steps") or []
-    for step in steps:
-        if step.get("name") != "checks" or not isinstance(step.get("result"), str):
-            continue
-        if isinstance(parse_json(step["result"]), dict):
-            continue
-        full = None
-        if isinstance(run.get("result"), dict) and isinstance(run["result"].get("validation"), dict):
-            full = run["result"]["validation"].get("checks")
-        if not isinstance(full, dict):
+    step_lists = [run.get("childSteps") or [], run.get("steps") or []]
+    for child in run.get("children") or []:
+        if isinstance(child, dict):
+            step_lists.append(child.get("steps") or [])
+    final = None
+    if isinstance(run.get("result"), dict) and isinstance(run["result"].get("validation"), dict):
+        final = run["result"]["validation"].get("checks")
+    for steps in step_lists:
+        for step in steps:
+            if step.get("name") != "checks" or not isinstance(step.get("result"), str):
+                continue
+            if isinstance(parse_json(step["result"]), dict):
+                continue
+            # Events are per validation run (one per iteration); the run's final result only fits the last one.
             full = _checks_from_events(run.get("runId") or "", step.get("childRunId"))
-        if isinstance(full, dict):
-            step["result"] = {**full, "reconstructed": True}
+            if not isinstance(full, dict) and isinstance(final, dict):
+                full = final
+            if isinstance(full, dict):
+                step["result"] = {**full, "reconstructed": True}
     return run
 
 
@@ -982,7 +993,7 @@ def _last_result(run: dict[str, Any], names: tuple[str, ...]) -> Any:
 
 def _untrusted(text: str) -> str:
     # A closing tag inside the data must not end the block early.
-    clean = str(text).replace("</datos_no_confiables>", "</datos_no_confiables >")
+    clean = re.sub(r"</\s*datos_no_confiables\s*>", "</datos_no_confiables >", str(text), flags=re.I)
     return f"<datos_no_confiables>\n{clean}\n</datos_no_confiables>"
 
 
@@ -1112,7 +1123,9 @@ def _thread_answer(thread_id: str) -> dict[str, Any]:
         return {"status": "thinking", "error": str(exc)[:300]}
     if code != 0:
         return {"status": "thinking", "error": (err or out or "t3 thread show falló")[:300]}
-    data = parse_json(out) or {}
+    data = parse_json(out)
+    if not isinstance(data, dict):
+        return {"status": "thinking", "error": "t3 thread show no devolvió JSON"}
     thread = data.get("thread") or {}
     messages = data.get("messages") or []
     reply: list[str] = []
@@ -1141,7 +1154,7 @@ def refresh_questions(root_run_id: str) -> list[dict[str, Any]]:
     items = load_questions(root_run_id)
     pending = [q for q in items if q.get("status") in {"thinking", "needs_input"}]
     if not pending:
-        return items
+        return redact_value(items)
     updates = {q["id"]: _thread_answer(q["threadId"]) for q in pending}
     with _QUESTIONS_LOCK:
         items = load_questions(root_run_id)
