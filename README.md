@@ -90,6 +90,10 @@ See [`workflows/factory/policies/example.json`](workflows/factory/policies/examp
   - Repo-specific Tech Lead guidance (`contextHints`) without hardcoding trackers, wikis, or conventions into the factory.
 - **How to configure a repo:** copy `workflows/factory/policies/example.json` to `<repo>/.t3/factory.policy.json` (versioned with the repo) or `$T3_HOME/factory/policies/<repo-name>.json` (local/private), adjust `baseBranch`, `forge`, `defaultChecks`, `fullCheck`, `riskRules`, and models, then verify with `bun test` (or `validatePolicy` in `workflows/factory/stages/preflight/apply-policy.ts`).
 
+## For AI Agents
+
+See [`skills/t3-factory/SKILL.md`](skills/t3-factory/SKILL.md) for a concise guide to operating the factory directly via the `t3 workflow` CLI (checking/initializing policies, launching runs, inspecting artifacts, and answering `revision-humana`).
+
 ## Build & Run UI
 
 ```bash
