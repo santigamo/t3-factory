@@ -310,6 +310,7 @@ export function resolveStepStatus(stepDef, liveStep, run, stageStatus) {
     return "planned";
   }
   if (liveStep) {
+    if (stepDef.id === "aplicar-politica" && liveStep.result?.viabilidad?.ok === false) return "failed";
     if (
       stepDef.kind === "deterministic" &&
       liveStep.result &&

@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import { buildAdvisorPrompt, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
-import { consensusLine, consensusOf, recommendedPick } from "../apps/factory-ui/src/lib/review.js";
+import { consensusLine, consensusOf, realAdvice, recommendedPick } from "../apps/factory-ui/src/lib/review.js";
 
 const blocker = {
   id: "B1",
@@ -49,12 +48,30 @@ describe("normalizeAdvice (workflow)", () => {
 });
 
 describe("consensusOf (UI)", () => {
-  test("real e4fu data: Tech Lead and advisor disagree", () => {
-    const h = JSON.parse(readFileSync("/Users/santi/.t3/factory-runs/59e8a6bb48ab33fe8cac1178dfd8538b/artifacts/handoff.json", "utf8"));
-    const a = JSON.parse(readFileSync("/Users/santi/.t3/factory-runs/59e8a6bb48ab33fe8cac1178dfd8538b/artifacts/advice.json", "utf8"));
-    const c = consensusOf(h.bloqueantes[0], a[0]);
-    expect(c).toEqual({ state: "discrepan", tlIdx: 0, advIdx: 1 });
-    expect(consensusLine(c, a[0])).toBe("Discrepan: el Tech Lead recomienda la opción 1 y el asesor la 2 (confianza alta).");
+  test("different picks: disagreement comes first and never claims over-blocking", () => {
+    const adv = advice();
+    const c = consensusOf(blocker, adv);
+    expect(c).toMatchObject({ state: "discrepan", tlIdx: 0, advIdx: 1 });
+    expect(consensusLine(c, adv)).toBe("Discrepan: el Tech Lead recomienda la opción 1 y el asesor la 2 (confianza alta).");
+  });
+
+  test("the reason for no second opinion is told apart: failed vs named no option", () => {
+    expect(consensusLine(consensusOf(blocker, advice({ ok: false })), advice())).toContain("no pudo revisarlo");
+    expect(consensusLine(consensusOf(blocker, advice({ opcionRecomendada: "otra cosa" })), advice())).toContain("no es ninguna de las opciones");
+  });
+
+  test("open-PR blockers carry a default, not a Tech Lead recommendation", () => {
+    const pr = { ...blocker, id: "pr-conflict" };
+    expect(consensusLine(consensusOf(pr, null), null)).toBe("La opción por defecto es la opción 1.");
+  });
+
+  test("with no Tech Lead pick the state is not called agreement", () => {
+    expect(consensusOf({ ...blocker, recomendada: null }, advice()).state).toBe("solo_asesor");
+  });
+
+  test("realAdvice hides a substituted advice from notes and feedback", () => {
+    expect(realAdvice(blocker, advice({ opcionRecomendada: "Opción larga A", sustituida: true }))).toBeNull();
+    expect(realAdvice(blocker, advice())).not.toBeNull();
   });
 
   test("a substituted or failed advice is no second opinion, never 'same as the Tech Lead'", () => {

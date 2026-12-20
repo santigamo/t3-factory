@@ -1,34 +1,41 @@
 // Is the advisor's pick a real second opinion, and does it agree with the Tech Lead?
-// "sin_opinion" when the advisor failed or its pick was replaced by the Tech Lead's: showing
-// "same as the Tech Lead" there would fake an agreement nobody made.
+// States: coinciden | discrepan | sin_opinion (advisor failed or named no option) |
+// solo_asesor (no Tech Lead pick to compare) | sin_asesor (no advice at all).
+// Never "same as the Tech Lead" when the advisor's pick was really the Tech Lead's stand-in.
 export function consensusOf(b, adv) {
   const opciones = Array.isArray(b?.opciones) ? b.opciones : [];
   const tlIdx = b?.recomendada ? opciones.indexOf(b.recomendada) : -1;
-  if (!adv) return { state: "sin_asesor", tlIdx, advIdx: -1 };
-  if (adv.ok === false || adv.sustituida) return { state: "sin_opinion", tlIdx, advIdx: -1 };
-  const advIdx = opciones.indexOf(adv.opcionRecomendada);
-  if (advIdx < 0) return { state: "sin_opinion", tlIdx, advIdx: -1 };
-  if (tlIdx >= 0 && tlIdx !== advIdx) return { state: "discrepan", tlIdx, advIdx };
-  return { state: "coinciden", tlIdx, advIdx };
+  // Synthetic blockers (open PRs) come with a default, not a Tech Lead recommendation.
+  const byDefault = String(b?.id || "").startsWith("pr-conflict");
+  const base = { tlIdx, advIdx: -1, byDefault };
+  if (!adv) return { ...base, state: "sin_asesor" };
+  if (adv.ok === false) return { ...base, state: "sin_opinion", reason: "fallo" };
+  const advIdx = adv.sustituida ? -1 : opciones.indexOf(adv.opcionRecomendada);
+  if (advIdx < 0) return { ...base, state: "sin_opinion", reason: "invalida" };
+  if (tlIdx < 0) return { ...base, advIdx, state: "solo_asesor" };
+  return { ...base, advIdx, state: tlIdx === advIdx ? "coinciden" : "discrepan" };
 }
 
 // One sentence for the decision card.
 export function consensusLine(c, adv) {
-  const tl = c.tlIdx >= 0 ? `la opción ${c.tlIdx + 1}` : null;
+  const n = (i) => `la opción ${i + 1}`;
+  const first = c.byDefault ? "La opción por defecto es" : "El Tech Lead recomienda";
   switch (c.state) {
     case "discrepan":
-      return `Discrepan: el Tech Lead recomienda ${tl} y el asesor la ${c.advIdx + 1} (confianza ${adv.confianza}).`;
+      return `Discrepan: ${c.byDefault ? "la opción por defecto es" : "el Tech Lead recomienda"} ${n(c.tlIdx)} y el asesor la ${c.advIdx + 1} (confianza ${adv.confianza}).`;
     case "coinciden": {
-      const who = tl ? `Coinciden: el Tech Lead y el asesor recomiendan ${tl}` : `El asesor recomienda la opción ${c.advIdx + 1}`;
       const over = adv.veredicto === "sobrebloqueo" ? ". El asesor cree que no hacía falta frenar" : "";
+      const who = c.byDefault ? `El asesor recomienda ${n(c.advIdx)}, la opción por defecto` : `Coinciden: el Tech Lead y el asesor recomiendan ${n(c.advIdx)}`;
       return `${who}${over} (confianza ${adv.confianza}).`;
     }
+    case "solo_asesor":
+      return `El asesor recomienda ${n(c.advIdx)} (confianza ${adv.confianza}).`;
     case "sin_opinion": {
-      const why = adv?.sustituida ? "el asesor propuso algo que no es ninguna de las opciones" : "el asesor no pudo revisarlo";
-      return `Sin segunda opinión: ${why}.${tl ? ` El Tech Lead recomienda ${tl}.` : ""}`;
+      const why = c.reason === "fallo" ? "el asesor no pudo revisarlo" : "el asesor propuso algo que no es ninguna de las opciones";
+      return `Sin segunda opinión: ${why}.${c.tlIdx >= 0 ? ` ${first} ${n(c.tlIdx)}.` : ""}`;
     }
     default:
-      return tl ? `El Tech Lead recomienda ${tl}.` : "";
+      return c.tlIdx >= 0 ? `${first} ${n(c.tlIdx)}.` : "";
   }
 }
 
@@ -37,4 +44,9 @@ export function recommendedPick(b, adv) {
   const c = consensusOf(b, adv);
   if (c.advIdx >= 0) return b.opciones[c.advIdx];
   return b.recomendada || null;
+}
+
+// The advice only when it is a real opinion (for notes, feedback and anything quoting it).
+export function realAdvice(b, adv) {
+  return consensusOf(b, adv).advIdx >= 0 ? adv : null;
 }

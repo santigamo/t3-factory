@@ -6,7 +6,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
 import { normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
-import { consensusLine, consensusOf, recommendedPick } from "@/lib/review.js";
+import { consensusLine, consensusOf, realAdvice, recommendedPick } from "@/lib/review.js";
 
 const CALIDAD = [
   { key: "necesario", label: "Sí" },
@@ -340,7 +340,8 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
     for (const b of bloqueantes) {
       const adv = adviceById[b.id];
       const pick = recommendedPick(b, adv);
-      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, note: next[b.id]?.note || adv?.respuestaSugerida || "" };
+      const real = realAdvice(b, adv);
+      if (pick) next[b.id] = { ...(next[b.id] || { calidad: "" }), choice: pick, note: next[b.id]?.note || real?.respuestaSugerida || "" };
     }
     setDecisions(next);
   };
@@ -382,8 +383,8 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
               return {
                 id: b.id,
                 tlRecomendada: b.recomendada || null,
-                neonRecomendada: consensusOf(b, adv).advIdx >= 0 ? adv.opcionRecomendada : null,
-                neonVeredicto: adv?.veredicto || null,
+                neonRecomendada: realAdvice(b, adv)?.opcionRecomendada || null,
+                neonVeredicto: realAdvice(b, adv)?.veredicto || null,
                 respuestaFinal: dec.choice || "",
                 calidad: dec.calidad || null,
               };

@@ -18,11 +18,11 @@ const run = (o) => ({ status: "completed", needsYou: false, waits: [], startedAt
 
 describe("run list model", () => {
   const runs = [
-    run({ runId: "a1", taskId: "eccos-b86w.1", status: "cancelled", startedAt: "2026-12-20T12:00:00Z", reason: "relanzar" }),
-    run({ runId: "a2", taskId: "eccos-b86w.1", status: "stopped", startedAt: "2026-12-20T15:55:00Z", reason: "Pruebas stopped: verify-diff falló: falta la prueba negativa" }),
-    run({ runId: "b1", taskId: "eccos-e4fu", status: "waiting", needsYou: true, waits: [{ name: "revision-humana", deadline: "2026-12-22T12:18:00Z" }] }),
-    run({ runId: "c1", taskId: "eccos-10e4.2", status: "waiting", needsYou: true, waits: [{ name: "revision-humana", deadline: "2026-12-21T12:00:00Z" }] }),
-    run({ runId: "d1", taskId: "eccos-4exm", status: "running", current: { stage: "implementation", step: "implement" } }),
+    run({ runId: "a1", taskId: "acme-b86w.1", status: "cancelled", startedAt: "2026-12-20T12:00:00Z", reason: "relanzar" }),
+    run({ runId: "a2", taskId: "acme-b86w.1", status: "stopped", startedAt: "2026-12-20T15:55:00Z", reason: "Pruebas stopped: verify-diff falló: falta la prueba negativa" }),
+    run({ runId: "b1", taskId: "acme-e4fu", status: "waiting", needsYou: true, waits: [{ name: "revision-humana", deadline: "2026-12-22T12:18:00Z" }] }),
+    run({ runId: "c1", taskId: "acme-10e4.2", status: "waiting", needsYou: true, waits: [{ name: "revision-humana", deadline: "2026-12-21T12:00:00Z" }] }),
+    run({ runId: "d1", taskId: "acme-4exm", status: "running", current: { stage: "implementation", step: "implement" } }),
     run({ runId: "e1", taskId: null, status: "completed", startedAt: "2026-12-19T10:00:00Z" }),
   ];
 
@@ -34,22 +34,22 @@ describe("run list model", () => {
 
   test("one group per task with the newest attempt as head; cancelled hidden by default", () => {
     const m = buildListModel(runs, { tab: "finished" });
-    const b86w = m.groups.find((g) => g.key === "eccos-b86w.1");
-    expect(b86w.head.runId).toBe("a2");
-    expect(b86w.attempts.map((r) => r.runId)).toEqual(["a2"]);
-    expect(m.totalByTask.get("eccos-b86w.1")).toBe(2);
+    const legal = m.groups.find((g) => g.key === "acme-b86w.1");
+    expect(legal.head.runId).toBe("a2");
+    expect(legal.attempts.map((r) => r.runId)).toEqual(["a2"]);
+    expect(m.totalByTask.get("acme-b86w.1")).toBe(2);
     const withCancelled = buildListModel(runs, { tab: "finished", showCancelled: true });
-    expect(withCancelled.groups.find((g) => g.key === "eccos-b86w.1").attempts.length).toBe(2);
+    expect(withCancelled.groups.find((g) => g.key === "acme-b86w.1").attempts.length).toBe(2);
   });
 
   test("tabs: active holds running heads, counts match", () => {
     const m = buildListModel(runs, { tab: "active" });
-    expect(m.groups.map((g) => g.key)).toEqual(["eccos-4exm"]);
+    expect(m.groups.map((g) => g.key)).toEqual(["acme-4exm"]);
     expect(m.counts).toEqual({ active: 1, finished: 2, all: 3 });
   });
 
   test("search matches task id or title", () => {
-    expect(buildListModel(runs, { tab: "all", query: "4EXM" }).groups.map((g) => g.key)).toEqual(["eccos-4exm"]);
+    expect(buildListModel(runs, { tab: "all", query: "4EXM" }).groups.map((g) => g.key)).toEqual(["acme-4exm"]);
   });
 
   test("finished groups are split into day sections", () => {
@@ -93,8 +93,8 @@ describe("routes", () => {
 describe("review fixes (Neon, delivery 1)", () => {
   test("a task whose latest attempt waits lives only in Te esperan, not also in Terminados", () => {
     const runs = [
-      run({ runId: "x1", taskId: "eccos-x", status: "stopped", startedAt: "2026-12-20T10:00:00Z", reason: "fallo" }),
-      run({ runId: "x2", taskId: "eccos-x", status: "waiting", needsYou: true, startedAt: "2026-12-20T12:00:00Z", waits: [{ name: "revision-humana", deadline: "2026-12-22T12:00:00Z" }] }),
+      run({ runId: "x1", taskId: "acme-x", status: "stopped", startedAt: "2026-12-20T10:00:00Z", reason: "fallo" }),
+      run({ runId: "x2", taskId: "acme-x", status: "waiting", needsYou: true, startedAt: "2026-12-20T12:00:00Z", waits: [{ name: "revision-humana", deadline: "2026-12-22T12:00:00Z" }] }),
     ];
     const m = buildListModel(runs, { tab: "all" });
     expect(m.waiting.map((r) => r.runId)).toEqual(["x2"]);
@@ -104,16 +104,16 @@ describe("review fixes (Neon, delivery 1)", () => {
 
   test("attempt numbers count the whole history; hidden cancelled attempts are reported", () => {
     const runs = [
-      run({ runId: "c1", taskId: "eccos-y", status: "cancelled", startedAt: "2026-12-20T09:00:00Z" }),
-      run({ runId: "c2", taskId: "eccos-y", status: "cancelled", startedAt: "2026-12-20T10:00:00Z" }),
-      run({ runId: "s3", taskId: "eccos-y", status: "stopped", startedAt: "2026-12-20T11:00:00Z" }),
+      run({ runId: "c1", taskId: "acme-y", status: "cancelled", startedAt: "2026-12-20T09:00:00Z" }),
+      run({ runId: "c2", taskId: "acme-y", status: "cancelled", startedAt: "2026-12-20T10:00:00Z" }),
+      run({ runId: "s3", taskId: "acme-y", status: "stopped", startedAt: "2026-12-20T11:00:00Z" }),
     ];
     const m = buildListModel(runs, { tab: "all" });
     expect(m.groups[0].head.runId).toBe("s3");
     expect(m.attemptOf.get("s3")).toBe(3);
-    expect(m.totalByTask.get("eccos-y")).toBe(3);
-    expect(m.hiddenCancelled.get("eccos-y")).toBe(2);
-    expect(buildListModel(runs, { tab: "all", showCancelled: true }).hiddenCancelled.get("eccos-y")).toBeUndefined();
+    expect(m.totalByTask.get("acme-y")).toBe(3);
+    expect(m.hiddenCancelled.get("acme-y")).toBe(2);
+    expect(buildListModel(runs, { tab: "all", showCancelled: true }).hiddenCancelled.get("acme-y")).toBeUndefined();
   });
 
   test("deadlines: missing ones sort last, offsets compare by instant, invalid gives no label", () => {

@@ -692,7 +692,7 @@ STAGE_BY_WORKFLOW = {"pre-check": "preflight", "preflight": "preflight", "implem
 FAILED_STATES = {"stopped", "failed", "cancelled", "paused"}
 
 
-# A bead line looks like `○ eccos-e4fu [BUG] · Title` (optionally after `factory[...]: `). Only that
+# A bead line looks like `○ acme-e4fu [BUG] · Title` (optionally after `factory[...]: `). Only that
 # shape counts: any hyphenated word in a free-text title (rate-limit, pre-check) is not a task id.
 BEAD_LINE_RE = re.compile(r"^(?:factory(?:\s*\[[^\]]+\])?:\s*)?[○◐●]\s+([a-z][a-z0-9]{1,12}-[a-z0-9]+(?:\.[a-z0-9]+)*)\b", re.I)
 
@@ -721,7 +721,7 @@ def _clean_title(run: dict[str, Any], task_id: str | None) -> str:
 
 
 def _task_first_line(inp: dict[str, Any]) -> str:
-    """The task's own first line (e.g. `○ eccos-e4fu [BUG] · Title [● P1 · OPEN]`); run titles are cut at 74 chars."""
+    """The task's own first line (e.g. `○ acme-e4fu [BUG] · Title [● P1 · OPEN]`); run titles are cut at 74 chars."""
     task = inp.get("task") if isinstance(inp, dict) else None
     if not isinstance(task, str):
         return ""
@@ -785,6 +785,27 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
             live = [s for s in c.get("steps") or [] if s.get("status") in ("running", "waiting")]
             current = {"stage": stage, "step": live[-1]["name"] if live else None}
 
+    # What the reviewer will decide, small enough for the list: the questions and the advisor's picks.
+    advice_list = next(
+        (s["result"] for s in reversed(steps) if s.get("name") == "advise-blockers" and isinstance(s.get("result"), list)),
+        [],
+    )
+    review_blockers = [
+        {
+            "id": b.get("id"),
+            "pregunta": str(b.get("pregunta") or "")[:400],
+            "opciones": [str(o) for o in (b.get("opciones") or [])][:4],
+            "recomendada": b.get("recomendada"),
+        }
+        for b in validacion.get("bloqueantes") or []
+        if isinstance(b, dict)
+    ]
+    review_advice = [
+        {k: a.get(k) for k in ("blockerId", "opcionRecomendada", "ok", "sustituida", "veredicto", "confianza")}
+        for a in advice_list
+        if isinstance(a, dict)
+    ]
+
     waits = []
     for w in run.get("openWaits") or []:
         waits.append(
@@ -799,6 +820,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
                 )
                 if w.get("name") == "revision-humana"
                 else None,
+                **({"blockers": review_blockers, "advice": review_advice} if w.get("name") == "revision-humana" else {}),
             }
         )
     if waits and current is None:
@@ -1040,6 +1062,9 @@ def build_question_prompt(run: dict[str, Any], blocker_id: str | None, question:
             lines.append(f"Recomendada por el Tech Lead: {blocker['recomendada']}")
         parts += ["", f"## Bloqueante {blocker_id} (del Tech Lead)", _untrusted("\n".join(lines))]
         adv = next((a for a in advice if isinstance(a, dict) and a.get("blockerId") == blocker_id), None) if isinstance(advice, list) else None
+        # A failed or substituted advice carries the Tech Lead's pick: it is no second opinion.
+        if adv and (adv.get("ok") is False or adv.get("sustituida") or adv.get("opcionRecomendada") not in (blocker.get("opciones") or [])):
+            adv = None
         if adv:
             adv_lines = [f"Veredicto: {adv.get('veredicto')} · confianza {adv.get('confianza')}",
                          f"Recomienda: {adv.get('opcionRecomendada') or ''}", str(adv.get("explicacion") or "")]

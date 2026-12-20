@@ -175,7 +175,7 @@ describe("negative test and feasibility (risk 2)", () => {
   };
   const plan = (allowedPaths, riskSuggested = 2) => ({ allowedPaths, stayClearPaths: [], riskSuggested });
 
-  test("content-only change with risk 2 from the Tech Lead alone: no negative test, plan viable (b86w.1)", () => {
+  test("content-only change with risk 2 from the Tech Lead alone: no negative test, plan viable (a legal page)", () => {
     withTmpPolicy(sitePolicy, (dir) => {
       const res = applyPolicy(dir, plan(["apps/site/src/page-content/privacy.html", "docs/privacy.md"]), { task: "x" });
       expect(res.riskLevel).toBe(2);
@@ -189,15 +189,43 @@ describe("negative test and feasibility (risk 2)", () => {
       const res = applyPolicy(dir, plan(["apps/gateway/src/rpc.ts"]), { task: "x" });
       expect(res.requiresNegativeTest).toBe(true);
       expect(res.viabilidad.ok).toBe(false);
-      expect(res.viabilidad.errores[0]).toMatch(/no permite tocar ningún archivo de test/);
+      expect(res.viabilidad.errores[0]).toMatch(/allowedPaths no incluye ningún archivo de test/);
     });
   });
 
-  test("a test file or a folder in the plan makes it viable", () => {
+  test("only a test file in the plan makes it viable: folders, globs and extensionless files do not", () => {
     withTmpPolicy(sitePolicy, (dir) => {
       expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "apps/gateway/tests/rpc.spec.ts"]), { task: "x" }).viabilidad.ok).toBe(true);
-      expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "apps/gateway/tests/"]), { task: "x" }).viabilidad.ok).toBe(true);
+      expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "apps/gateway/tests/"]), { task: "x" }).viabilidad.ok).toBe(false);
+      expect(applyPolicy(dir, plan(["apps/gateway/src/rpc.ts", "Dockerfile"]), { task: "x" }).viabilidad.ok).toBe(false);
     });
+  });
+
+  test("files that can run code are not content: .mdx, .txt and .svg still ask for a negative test", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      for (const f of ["docs/page.mdx", "requirements.txt", "public/logo.svg"]) {
+        expect(applyPolicy(dir, plan([f]), { task: "x" }).requiresNegativeTest).toBe(true);
+      }
+    });
+  });
+
+  test("a risk-2 opt-out on one module does not silence the negative test for code elsewhere", () => {
+    const pol = { defaultChecks: ["bun run lint"], riskRules: [{ match: ["infra/**"], risk: 2, requiresNegativeTest: false }] };
+    withTmpPolicy(pol, (dir) => {
+      expect(applyPolicy(dir, plan(["infra/main.tf", "apps/gateway/src/foo.ts"]), { task: "x" }).requiresNegativeTest).toBe(true);
+      expect(applyPolicy(dir, plan(["infra/main.tf"]), { task: "x" }).requiresNegativeTest).toBe(false);
+    });
+  });
+
+  test("a plan the Tech Lead wants closed as already solved is never stopped as not viable", () => {
+    withTmpPolicy(sitePolicy, (dir) => {
+      const res = applyPolicy(dir, { ...plan(["apps/gateway/src/rpc.ts"]), veredicto: "yaResuelto" }, { task: "x" });
+      expect(res.viabilidad.ok).toBe(true);
+    });
+  });
+
+  test("rule flags must be real booleans", () => {
+    expect(() => validatePolicy({ riskRules: [{ match: ["a/**"], risk: 2, requiresNegativeTest: "false" }] })).toThrow(/true o false/);
   });
 
   test("a policy rule at risk 2 keeps the negative test even for content files, and says why it is not viable", () => {

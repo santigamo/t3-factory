@@ -62,7 +62,7 @@ const step = (name, result, o = {}) => ({
 });
 
 const preflightOk = [
-  step("cargar-politica", { ok: true, source: "/x/policies/eccos.json" }),
+  step("cargar-politica", { ok: true, source: "/x/policies/acme.json" }),
   step("tech-lead", { veredicto: "implementar", bloqueantes: [] }, { threadId: "workflow:abc" }),
   step("verificar-handoff", { ok: true, errores: [], avisos: [] }),
 ];

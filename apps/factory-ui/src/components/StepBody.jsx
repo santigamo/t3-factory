@@ -193,8 +193,13 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
           {list.map((a) => (
             <li key={a.blockerId}>
               <span className="font-mono text-foreground">{a.blockerId}</span>{" "}
-              {a.veredicto === "sobrebloqueo" ? "posible sobrebloqueo" : "bloqueante real"} · confianza {a.confianza}
-              <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>
+              {a.ok === false
+                ? "sin segunda opinión: el asesor no pudo revisarlo"
+                : a.sustituida
+                  ? "sin segunda opinión: propuso algo que no es ninguna de las opciones"
+                  : `${a.veredicto === "sobrebloqueo" ? "posible sobrebloqueo" : "bloqueante real"} · confianza ${a.confianza}`}
+              {a.ok !== false && !a.sustituida && <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>}
+              {a.sustituida && a.opcionPropuesta && <div>Propuso: «{a.opcionPropuesta}»</div>}
               {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
             </li>
           ))}

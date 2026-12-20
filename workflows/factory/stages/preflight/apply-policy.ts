@@ -7,29 +7,31 @@ import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 
-// Text and static content: nothing a negative test could assert on (legal pages, docs, images).
-const CONTENT_FILE_RE = /\.(?:md|mdx|markdown|txt|rst|html?|css|svg|png|jpe?g|gif|webp|ico|pdf)$/i;
+// Prose and static media: nothing a negative test could assert on (legal pages, docs, images).
+// Left out on purpose: .mdx (runs JSX), .txt (requirements.txt), .svg (can carry scripts), .css.
+// .html stays: static pages such as legal texts; a policy rule can still demand a test for them.
+const CONTENT_FILE_RE = /\.(?:md|markdown|rst|html?|png|jpe?g|gif|webp|ico|pdf)$/i;
 
 export function isContentPath(p) {
   return CONTENT_FILE_RE.test(String(p || ""));
 }
 
-// A path that could hold a test file: a test itself, or a folder/glob the worker may add one to.
+// allowedPaths are exact files (verifyScope) and verify-diff only counts a test file from that list.
 function canHoldTest(p) {
-  const s = String(p || "");
-  const last = s.split("/").pop() || "";
-  return TEST_FILE_RE.test(s) || s.endsWith("/") || s.includes("*") || !last.includes(".");
+  return TEST_FILE_RE.test(String(p || ""));
 }
 
 // Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.
-export function verifyFeasibility(politica) {
+export function verifyFeasibility(politica, validacion = {}) {
   const errores = [];
+  // A plan the Tech Lead wants closed as already solved is not going to the Taller.
+  if (validacion?.veredicto === "yaResuelto") return { ok: true, errores };
   const allowed = Array.isArray(politica?.allowedPaths) ? politica.allowedPaths : [];
   if (politica?.requiresNegativeTest && !allowed.some(canHoldTest)) {
     const why = (politica.riskReasons || []).length ? ` (${politica.riskReasons.join(", ")})` : "";
     errores.push(
-      `Se exige una prueba negativa por riesgo 2${why}, pero el plan no permite tocar ningún archivo de test. ` +
-        "Añade el test a allowedPaths o revisa el riesgo.",
+      `Se exige una prueba negativa por riesgo 2${why}, pero allowedPaths no incluye ningún archivo de test ` +
+        "(*.test.* / *.spec.* / test_*.py). Añade el test al plan o revisa el riesgo.",
     );
   }
   return { ok: errores.length === 0, errores };
@@ -197,6 +199,11 @@ export function validatePolicy(policy, source = "inline") {
           }
         }
       }
+      for (const flag of ["requiresNegativeTest", "requiresFullCheck"]) {
+        if (rule[flag] !== undefined && typeof rule[flag] !== "boolean") {
+          throw new Error(`Política inválida en ${source}: riskRule.${flag} debe ser true o false (recibido: ${JSON.stringify(rule[flag])}).`);
+        }
+      }
       if (rule.risk !== undefined && rule.risk !== 1 && rule.risk !== 2) {
         throw new Error(`Política inválida en ${source}: riskRule.risk debe ser el entero 1 o 2 (recibido: ${JSON.stringify(rule.risk)}).`);
       }
@@ -331,6 +338,8 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
   const checks = new Set(Array.isArray(policy.defaultChecks) ? policy.defaultChecks : []);
   const structuredChecks = [];
   const seenStructured = new Set();
+  // Paths a risk-2 rule already decided about (test or explicit opt-out).
+  const decidedByRule = new Set();
 
   for (const rule of Array.isArray(policy.riskRules) ? policy.riskRules : []) {
     const patterns = Array.isArray(rule.match) ? rule.match : [];
@@ -338,6 +347,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     if (!hit) continue;
     const rRisk = rule.risk === 2 ? 2 : 1;
     if (rRisk > riskFloor) riskFloor = rRisk;
+    if (rRisk === 2) for (const f of allowed) if (patterns.some((pat) => matchGlob(pat, f))) decidedByRule.add(f);
     if (rule.requiresNegativeTest === true || (rule.requiresNegativeTest !== false && rRisk === 2)) {
       requiresNegativeTest = true;
     }
@@ -354,9 +364,10 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
   }
 
   const riskLevel = Math.max(suggested, riskFloor);
-  // Policy rules already decided above. A risk 2 raised only by the Tech Lead asks for a negative
-  // test when the plan touches code; a content-only change (legal text, docs) has nothing to assert.
-  if (suggested === 2 && riskFloor < 2 && allowed.some((p) => !isContentPath(p))) requiresNegativeTest = true;
+  // Risk-2 rules decided for their own paths above. A risk 2 raised by the Tech Lead asks for a
+  // negative test when the plan touches code no such rule covers (an opt-out on infra/** must not
+  // silence it for apps/**); a content-only change (legal text, docs) has nothing to assert.
+  if (suggested === 2 && allowed.some((p) => !isContentPath(p) && !decidedByRule.has(p))) requiresNegativeTest = true;
 
   const fullCheck =
     typeof policy.fullCheck === "string" && policy.fullCheck.trim()
@@ -422,5 +433,5 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     worker,
   };
-  return { ...politica, viabilidad: verifyFeasibility(politica) };
+  return { ...politica, viabilidad: verifyFeasibility(politica, validacion) };
 }
