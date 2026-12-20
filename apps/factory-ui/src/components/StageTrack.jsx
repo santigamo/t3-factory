@@ -64,13 +64,19 @@ function StageTrack({ run, href, className }) {
     .join(", ");
   const open = (e) => {
     if (!href) return;
-    if (e.metaKey || e.ctrlKey || e.button === 1) window.open(href, "_blank", "noopener");
+    if (e.metaKey || e.ctrlKey) window.open(href, "_blank", "noopener");
     else window.location.hash = href.replace(/^#/, "");
+  };
+  // Only the middle button opens a new tab; right and side buttons keep their usual meaning.
+  const openAux = (e) => {
+    if (!href || e.button !== 1) return;
+    e.preventDefault();
+    window.open(href, "_blank", "noopener");
   };
   return (
     <>
       <span className="sr-only">Etapas: {summary}.</span>
-      <div aria-hidden="true" className={cn("relative z-10 cursor-pointer", className)} onClick={open} onAuxClick={open}>
+      <div aria-hidden="true" className={cn("relative z-10 cursor-pointer", className)} onClick={open} onAuxClick={openAux}>
         <Stepper value={current} role="presentation" aria-orientation={undefined} className="w-auto">
           <div data-orientation="horizontal" className="group/stepper-nav inline-flex flex-row gap-0.5">
             {track.map((s, i) => {

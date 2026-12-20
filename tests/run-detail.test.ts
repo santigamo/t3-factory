@@ -270,6 +270,23 @@ describe("buildRunTrace", () => {
     expect(queued.stages[0].status).toBe("queued");
   });
 
+  test("the human gate reads te espera even while the run is paused", () => {
+    const t = buildRunTrace(
+      { status: "paused", openWaits: [{ name: "revision-humana", group: "pre-check" }], childSteps: [...preflightOk, step("revision-humana", null, { status: "running", endedAt: null, durationMs: null })], children: [{ workflow: "pre-check", parentWait: "preflight", status: "paused" }] },
+      topology,
+    );
+    expect(t.stages[0].steps.at(-1)).toMatchObject({ id: "revision-humana", status: "waiting" });
+    expect(t.stages[0].status).toBe("waiting");
+  });
+
+  test("a queued stop with a step still open reads encolada, not failed", () => {
+    const t = buildRunTrace(
+      { status: "stopped", detail: "Encargo stopped: encolado tras revisión de conflictos PR", openWaits: [], childSteps: [step("cargar-politica", {}), step("tech-lead", null, { status: "running", endedAt: null, durationMs: null })], children: [{ workflow: "pre-check", parentWait: "preflight", status: "running" }] },
+      topology,
+    );
+    expect(t.stages[0].status).toBe("queued");
+  });
+
   test("old preflight-only runs: finished stage hides steps that did not exist, later stages were not needed", () => {
     const run = { status: "completed", openWaits: [], childSteps: preflightOk.slice(1) };
     const t = buildRunTrace(run, topology);

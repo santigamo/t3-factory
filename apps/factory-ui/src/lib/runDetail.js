@@ -71,9 +71,14 @@ function stepStatus(def, live, result, run, ctx) {
   if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
+    // The human gate waits on you even if the run is paused around it, as in the list.
+    if (isRunActive(run) && def.kind === "human") return "waiting";
     if (run?.status === "paused" || ctx.stagePaused) return "paused";
-    if (isRunActive(run)) return def.kind === "human" ? "waiting" : "running";
-    return cancelled ? "cancelled" : "failed";
+    if (isRunActive(run)) return "running";
+    if (cancelled) return "cancelled";
+    // A queued stop left this step open on purpose; the stage reads "encolada", not failed.
+    if (run?.status === "stopped" && QUEUED_RE.test(String(ctx.stageDetail || run?.detail || ""))) return "skipped";
+    return "failed";
   }
   // T3 marks the open wait (or the running step) as failed when the run is cancelled.
   if (live.status === "cancelled" || cancelled) return "cancelled";
@@ -195,7 +200,7 @@ export function buildRunTrace(run, topology) {
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
-      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused" });
+      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused", stageDetail: childByStage[stage.id]?.detail });
       steps.push({
         id: def.id,
         label: stepLabel(def.id),
