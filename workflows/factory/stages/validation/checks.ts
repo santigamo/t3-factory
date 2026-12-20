@@ -54,19 +54,7 @@ function appendTail(prev, chunk) {
   return combined.slice(combined.length - TAIL_BYTES);
 }
 
-function loadScripts(worktreePath, baseSha = null) {
-  // Prefer package.json from baseSha so a worker cannot rewrite scripts to bypass checks.
-  if (baseSha) {
-    const res = gitTry(worktreePath, ["show", `${baseSha}:package.json`], 5000);
-    if (res.ok && res.stdout) {
-      try {
-        const pkg = JSON.parse(res.stdout);
-        return pkg && typeof pkg.scripts === "object" && pkg.scripts ? pkg.scripts : {};
-      } catch {
-        return null;
-      }
-    }
-  }
+function readPackageScriptsFromFile(worktreePath) {
   const pkgPath = join(worktreePath, "package.json");
   if (!existsSync(pkgPath)) return null;
   try {
@@ -75,6 +63,23 @@ function loadScripts(worktreePath, baseSha = null) {
   } catch {
     return null;
   }
+}
+
+function loadScripts(worktreePath, baseSha = null) {
+  let baseScripts = null;
+  if (baseSha) {
+    const res = gitTry(worktreePath, ["show", `${baseSha}:package.json`], 5000);
+    if (res.ok && res.stdout) {
+      try {
+        const pkg = JSON.parse(res.stdout);
+        baseScripts = pkg && typeof pkg.scripts === "object" && pkg.scripts ? pkg.scripts : {};
+      } catch {
+        baseScripts = null;
+      }
+    }
+  }
+  const worktreeScripts = readPackageScriptsFromFile(worktreePath);
+  return { baseScripts, worktreeScripts };
 }
 
 function runSingleCommand(cwd, bin, args, timeoutMs, keepFull = false, extraEnv = null) {
@@ -192,7 +197,7 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
     };
   }
 
-  const scripts = loadScripts(worktreePath, overrides.baseSha || null);
+  const { baseScripts, worktreeScripts } = loadScripts(worktreePath, overrides.baseSha || null);
   const iteration = overrides.iteration ?? 1;
   const results = [];
 
@@ -205,7 +210,8 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
     if (runMatch) {
       bin = runMatch[1];
       const scriptName = runMatch[2];
-      if (scripts !== null && !(scriptName in scripts)) {
+      const allowedScripts = baseScripts !== null ? baseScripts : worktreeScripts;
+      if (allowedScripts !== null && !(scriptName in allowedScripts)) {
         results.push({
           command,
           exitCode: null,
@@ -213,7 +219,22 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
           timedOut: false,
           ok: false,
           stdoutTail: "",
-          stderrTail: `Script "${scriptName}" no existe en package.json del worktree.`,
+          stderrTail: `Script "${scriptName}" no existe en package.json${baseScripts !== null ? " de baseSha" : " del worktree"}.`,
+        });
+        return { ok: false, results };
+      }
+      if (
+        baseScripts !== null &&
+        (worktreeScripts === null || baseScripts[scriptName] !== worktreeScripts[scriptName])
+      ) {
+        results.push({
+          command,
+          exitCode: null,
+          durationMs: 0,
+          timedOut: false,
+          ok: false,
+          stdoutTail: "",
+          stderrTail: `La definición del script "${scriptName}" fue modificada en package.json del worktree respecto a baseSha.`,
         });
         return { ok: false, results };
       }

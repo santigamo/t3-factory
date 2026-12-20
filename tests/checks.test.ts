@@ -75,6 +75,16 @@ describe("checks runner", () => {
       const res = await runChecks(repo, { requiredChecks: ["pnpm run injected"] }, { baseSha });
       expect(res.ok).toBe(false);
       expect(res.results[0].stderrTail).toMatch(/no existe/);
+
+      fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "tmp", scripts: { test: "vitest run" } }));
+      git("add", "package.json");
+      git("commit", "-m", "add test script");
+      const baseSha2 = git("rev-parse", "HEAD");
+      fs.writeFileSync(path.join(repo, "package.json"), JSON.stringify({ name: "tmp", scripts: { test: "true" } }));
+
+      const tampered = await runChecks(repo, { requiredChecks: ["pnpm run test"] }, { baseSha: baseSha2 });
+      expect(tampered.ok).toBe(false);
+      expect(tampered.results[0].stderrTail).toMatch(/modificada/);
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

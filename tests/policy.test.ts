@@ -58,6 +58,21 @@ describe("applyPolicy & validatePolicy", () => {
     expect(picked.instanceId).toBe("antigravity");
   });
 
+  test("rejects unnormalized match pattern like './src/**' instead of silently dropping risk", () => {
+    expect(() =>
+      validatePolicy({ riskRules: [{ match: ["./src/**"], risk: 2 }] }),
+    ).toThrow(/patrón inválido/);
+  });
+
+  test("derives deterministic branch when taskId is absent (same rootRunId => same branch)", () => {
+    withTmpPolicy({ baseBranch: "main", defaultChecks: ["pnpm run check"] }, (dir) => {
+      const a = applyPolicy(dir, { allowedPaths: ["a.ts"], stayClearPaths: [], riskSuggested: 1 }, { task: "Fix button", rootRunId: "run-xyz" });
+      const b = applyPolicy(dir, { allowedPaths: ["a.ts"], stayClearPaths: [], riskSuggested: 1 }, { task: "Fix button", rootRunId: "run-xyz" });
+      expect(a.branch).toBe(b.branch);
+      expect(a.branch).toMatch(/^feat\/task-[0-9a-f]{8}$/);
+    });
+  });
+
   test("supports forge: none, contextHints, and heading taskId without leaking body paths", () => {
     withTmpPolicy(
       {

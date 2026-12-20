@@ -1,4 +1,6 @@
 // Tech Lead agent (read-only): reads raw context, validates task, proposes scope.
+import { resolveModel } from "./apply-policy.ts";
+
 function buildTechLeadPrompt(task, contextHints = []) {
   const extraHints = contextHints.length
     ? `\n\nPISTAS DEL PROYECTO:\n${contextHints.map((h) => `- ${h}`).join("\n")}`
@@ -29,18 +31,18 @@ function buildTechLeadPrompt(task, contextHints = []) {
 export function makeTechLeadNode({ T3, schemas, defaultModels }) {
   const { agent } = T3;
   const { ValidacionSchema } = schemas;
-  const fallback = defaultModels.techLead;
 
   return {
-    run: (payload) => {
-      const selectedModel = payload.techLeadModel ?? fallback;
+    run: (payload, policy = {}) => {
+      const selectedModel = resolveModel("techLead", 2, payload, policy, defaultModels);
       const tagModel = payload.label ?? selectedModel.model;
+      const hints = Array.isArray(policy?.contextHints) ? policy.contextHints : [];
       return agent("tech-lead", {
         project: payload.project,
         model: selectedModel,
         title: `pre-check [${tagModel}]: ${payload.task.slice(0, 44)}`,
         timeout: "10 minutes",
-        brief: buildTechLeadPrompt(payload.task),
+        brief: buildTechLeadPrompt(payload.task, hints),
         returns: ValidacionSchema,
       });
     },
@@ -54,6 +56,7 @@ export function makeTechLeadNode({ T3, schemas, defaultModels }) {
           "\n\nCorrige únicamente esos puntos verificándolos en el repo y devuelve el JSON completo actualizado.",
         returns: ValidacionSchema,
       }),
-    labelOf: (payload) => payload.label ?? (payload.techLeadModel ?? fallback).model,
+    labelOf: (payload, policy = {}) =>
+      payload.label ?? resolveModel("techLead", 2, payload, policy, defaultModels).model,
   };
 }

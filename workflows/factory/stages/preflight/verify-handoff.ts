@@ -110,7 +110,7 @@ export function verifyScope(validacion) {
   for (const raw of allowedRaw) {
     const n = normalizeRelPath(raw);
     if (!n.ok) {
-      errores.push(`Ruta inválida en allowedPaths: "${raw}" (${n.error}).`);
+      errores.push(`Ruta inválida en allowedPaths: "${raw}" (${n.reason}).`);
       continue;
     }
     if (isGlobPattern(n.path) || n.path.endsWith("/")) {
@@ -127,7 +127,7 @@ export function verifyScope(validacion) {
   for (const raw of stayClearRaw) {
     const n = normalizeRelPath(raw);
     if (!n.ok) {
-      errores.push(`Ruta inválida en stayClearPaths: "${raw}" (${n.error}).`);
+      errores.push(`Ruta inválida en stayClearPaths: "${raw}" (${n.reason}).`);
       continue;
     }
     if (n.path !== raw) {

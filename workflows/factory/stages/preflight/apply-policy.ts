@@ -1,4 +1,5 @@
 // Load, strictly validate, and apply repository policy deterministically (0 tokens).
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
@@ -106,8 +107,16 @@ export function validatePolicy(policy, source = "inline") {
       if (!rule || typeof rule !== "object" || Array.isArray(rule)) {
         throw new Error(`Política inválida en ${source}: cada riskRule debe ser un objeto.`);
       }
-      if (rule.match !== undefined && (!Array.isArray(rule.match) || rule.match.some((p) => typeof p !== "string"))) {
-        throw new Error(`Política inválida en ${source}: riskRule.match debe ser un array de strings.`);
+      if (rule.match !== undefined) {
+        if (!Array.isArray(rule.match) || rule.match.some((p) => typeof p !== "string")) {
+          throw new Error(`Política inválida en ${source}: riskRule.match debe ser un array de strings.`);
+        }
+        for (const pat of rule.match) {
+          const norm = normalizeRelPath(pat);
+          if (!norm.ok) {
+            throw new Error(`Política inválida en ${source}: patrón inválido en riskRule.match "${pat}" (${norm.reason}).`);
+          }
+        }
       }
       if (rule.risk !== undefined && rule.risk !== 1 && rule.risk !== 2) {
         throw new Error(`Política inválida en ${source}: riskRule.risk debe ser el entero 1 o 2 (recibido: ${JSON.stringify(rule.risk)}).`);
@@ -182,8 +191,9 @@ function deriveTaskId(payload) {
   return null;
 }
 
-function deriveBranch(taskId, kind) {
-  const base = (taskId || `task-${Date.now().toString(36)}`)
+function deriveBranch(taskId, kind, fallbackSeed = "") {
+  const seedHash = createHash("sha256").update(String(fallbackSeed || "task")).digest("hex").slice(0, 8);
+  const base = (taskId || `task-${seedHash}`)
     .replace(/[^a-z0-9]+/gi, "-")
     .replace(/^-|-$/g, "")
     .toLowerCase();
@@ -261,6 +271,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
 
   const kind = payload.kind === "review-fixes" ? "review-fixes" : "new";
   const taskId = deriveTaskId(payload);
+  const fallbackSeed = payload.rootRunId || payload.task || "task";
   const prNumber = typeof payload.prNumber === "number" ? payload.prNumber : null;
   const baseShaOverride =
     typeof payload.baseSha === "string" && /^[0-9a-f]{7,40}$/i.test(payload.baseSha.trim())
@@ -271,7 +282,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     policySource: source,
     kind,
     ...(taskId ? { taskId } : {}),
-    branch: deriveBranch(taskId, kind),
+    branch: deriveBranch(taskId, kind, fallbackSeed),
     prNumber,
     baseBranch: typeof policy.baseBranch === "string" ? policy.baseBranch : "main",
     baseShaOverride,

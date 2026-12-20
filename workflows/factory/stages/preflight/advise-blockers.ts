@@ -1,5 +1,7 @@
 // Parallel Neon blocker advisor (read-only): runs ONLY when pre-check has blockers
 // before presenting `revision-humana` to the reviewer. Never crashes the flow if one advisor fails.
+import { resolveModel } from "./apply-policy.ts";
+
 function buildAdvisorPrompt(payload, bloqueante, validacion) {
   const notas = (validacion.notas || []).map((n) => `- ${n}`).join("\n") || "- Ninguna.";
   return (
@@ -29,15 +31,10 @@ function buildAdvisorPrompt(payload, bloqueante, validacion) {
 export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
   const { agent, step } = T3;
   const { BlockerAdviceSchema, BlockerAdviceListSchema } = schemas;
-  const advisorModel = defaultModels.advisor || {
-    instanceId: "antigravity",
-    model: "gemini-4-neon",
-    options: [{ id: "thought_level", value: "high" }],
-  };
 
-  return Effect.fn(function* (payload, bloqueantes, validacion) {
+  return Effect.fn(function* (payload, bloqueantes, validacion, policy = {}) {
     if (!Array.isArray(bloqueantes) || bloqueantes.length === 0) return [];
-    const modelToUse = payload.advisorModel ?? advisorModel;
+    const modelToUse = resolveModel("advisor", 2, payload, policy, defaultModels);
 
     // Fan out in parallel — 1 independent read-only Neon check per blocker
     const results = yield* Effect.all(

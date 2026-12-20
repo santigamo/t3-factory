@@ -44,5 +44,12 @@ describe("forge & conflict decisions", () => {
       { status: "unknown", conflicts: [] },
     );
     expect(retry.accionFinal).toBe("encolar");
+
+    const badOptId = applyConflictDecisions(
+      base,
+      { accion: "implementar", decisiones: [{ id: "pr-conflict", optionId: "bogus", pregunta: "q", respuesta: PR_CONFLICT_OPTIONS[0].label, nota: "" }] },
+      conflicts,
+    );
+    expect(badOptId.politica.baseBranch).toBe("main");
   });
 });

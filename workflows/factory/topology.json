@@ -228,11 +228,11 @@
     }
   ],
   "stageEdges": [
-    { "from": "preflight", "to": "implementation" },
-    { "from": "implementation", "to": "validation" },
-    { "from": "validation", "to": "review" },
-    { "from": "review", "to": "staging" },
-    { "from": "staging", "to": "release" },
-    { "from": "review", "to": "implementation", "conditional": true, "label": "1 arreglo" }
+    { "from": "preflight", "to": "implementation", "fromStep": "detectar-conflictos", "toStep": "prepare-worktree" },
+    { "from": "implementation", "to": "validation", "fromStep": "implement", "toStep": "verify-diff" },
+    { "from": "validation", "to": "review", "fromStep": "wait-ci", "toStep": "review-panel", "dim": true },
+    { "from": "review", "to": "staging", "fromStep": "filter-findings", "toStep": "merge-staging", "dim": true },
+    { "from": "staging", "to": "release", "fromStep": "merge-staging", "toStep": "manual-release", "dim": true },
+    { "from": "review", "to": "implementation", "fromStep": "filter-findings", "toStep": "implement", "conditional": true, "label": "1 arreglo" }
   ]
 }

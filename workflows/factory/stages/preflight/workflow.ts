@@ -1,7 +1,7 @@
 // Stage 1 (preflight): registered as child workflow "pre-check".
 import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
-import { applyPolicy } from "./apply-policy.ts";
+import { applyPolicy, loadRepoPolicy } from "./apply-policy.ts";
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
@@ -20,7 +20,10 @@ export const PR_UNKNOWN_OPTIONS = [
 
 function resolveOptionId(decision, options) {
   if (!decision) return null;
-  if (decision.optionId) return decision.optionId;
+  if (decision.optionId) {
+    const valid = options.find((o) => o.id === decision.optionId);
+    return valid ? valid.id : null;
+  }
   const hit = options.find((o) => o.label === decision.respuesta);
   return hit ? hit.id : null;
 }
@@ -81,12 +84,18 @@ export function definePreflightWorkflow(ctx) {
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
-      const tagModel = techLead.labelOf(payload);
+      let repoPolicy = {};
+      try {
+        repoPolicy = loadRepoPolicy(payload.project).policy || {};
+      } catch {
+        repoPolicy = {};
+      }
+      const tagModel = techLead.labelOf(payload, repoPolicy);
       yield* title(`pre-check [${tagModel}]: ${payload.task.slice(0, 62)}`);
       yield* tags(["factory", "pre-check", tagModel]);
 
       // 1a. Tech Lead (solo lectura)
-      let validacion = yield* techLead.run(payload);
+      let validacion = yield* techLead.run(payload, repoPolicy);
 
       // 1b. Lint determinista (0 tokens) + 1 autocorrección fail-closed
       let verificacion = yield* step(
@@ -180,7 +189,7 @@ export function definePreflightWorkflow(ctx) {
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
       const asesorias =
         requiereRevision && bloqueantes.length > 0
-          ? yield* adviseBlockers(payload, bloqueantes, validacion.value)
+          ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy)
           : [];
       yield* Effect.sync(() => {
         if (asesorias.length > 0) writeArtifact(rootRunId, "advice.json", asesorias);

@@ -298,17 +298,22 @@ export default function WorkflowGraph({
     );
 
     const crossEdges = Array.isArray(topology?.stageEdges) && topology.stageEdges.length > 0
-      ? topology.stageEdges.map((se) => ({
-          id: `cross-${se.from}-${se.to}`,
-          source: se.from,
-          target: se.to,
-          label: se.label,
-          conditional: Boolean(se.conditional),
-          sourceHandle: se.conditional ? "bottom" : undefined,
-          targetHandle: se.conditional ? "bottom-target" : undefined,
-          active: se.conditional ? reworkRan : false,
-          dim: Boolean(se.dim) || (se.from === "detectar-conflictos" && revActive),
-        }))
+      ? [
+          ...topology.stageEdges
+            .filter((se) => se.fromStep && se.toStep)
+            .map((se) => ({
+              id: `cross-${se.fromStep}-${se.toStep}${se.conditional ? "-cond" : ""}`,
+              source: se.fromStep,
+              target: se.toStep,
+              label: se.label,
+              conditional: Boolean(se.conditional),
+              sourceHandle: se.conditional ? "bottom" : undefined,
+              targetHandle: se.conditional ? "bottom-target" : undefined,
+              active: se.conditional ? reworkRan : false,
+              dim: Boolean(se.dim) || (se.fromStep === "detectar-conflictos" && revActive),
+            })),
+          ...(revActive ? [{ id: "cross-01b-02", source: "revision-humana", target: "prepare-worktree", dim: false }] : []),
+        ]
       : [
           { id: "cross-01-02", source: "detectar-conflictos", target: "prepare-worktree", dim: revActive },
           ...(revActive ? [{ id: "cross-01b-02", source: "revision-humana", target: "prepare-worktree", dim: false }] : []),

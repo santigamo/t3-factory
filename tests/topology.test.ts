@@ -50,4 +50,17 @@ describe("topology coherence", () => {
       }
     }
   });
+
+  test("every stageEdge references valid stage IDs and step IDs", () => {
+    const stageIds = new Set((TOPOLOGY.stages || []).map((s) => s.id));
+    const stepIds = collectStepIdsFromTopology();
+    expect(Array.isArray(TOPOLOGY.stageEdges)).toBe(true);
+    expect(TOPOLOGY.stageEdges.length).toBeGreaterThan(0);
+    for (const se of TOPOLOGY.stageEdges) {
+      expect(stageIds.has(se.from)).toBe(true);
+      expect(stageIds.has(se.to)).toBe(true);
+      expect(stepIds.has(se.fromStep)).toBe(true);
+      expect(stepIds.has(se.toStep)).toBe(true);
+    }
+  });
 });
