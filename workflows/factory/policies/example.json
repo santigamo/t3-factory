@@ -1,7 +1,25 @@
 {
   "baseBranch": "main",
+  "forge": "github",
+  "allowNoChecks": false,
   "defaultChecks": ["pnpm run check:fast"],
   "fullCheck": "pnpm run check",
+  "contextHints": [
+    "Read AGENTS.md and existing tests in the touched module before proposing scope.",
+    "Check any project docs or wiki pages referenced by the ticket for architecture invariants."
+  ],
+  "models": {
+    "techLead": {
+      "instanceId": "antigravity",
+      "model": "gemini-helium",
+      "options": [{ "id": "thought_level", "value": "high" }]
+    },
+    "advisor": {
+      "instanceId": "antigravity",
+      "model": "gemini-4-neon",
+      "options": [{ "id": "thought_level", "value": "high" }]
+    }
+  },
   "workerByRisk": {
     "1": {
       "instanceId": "opencode",

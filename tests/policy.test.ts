@@ -16,6 +16,17 @@ function withTmpPolicy(policyObj, fn) {
 }
 
 describe("applyPolicy & validatePolicy", () => {
+  test("example.json template passes strict validatePolicy", () => {
+    const examplePath = path.resolve(import.meta.dir, "../workflows/factory/policies/example.json");
+    const parsed = JSON.parse(fs.readFileSync(examplePath, "utf8"));
+    expect(() => validatePolicy(parsed, examplePath)).not.toThrow();
+    expect(parsed.forge).toBe("github");
+    expect(parsed.allowNoChecks).toBe(false);
+    expect(parsed.models?.techLead).toBeDefined();
+    expect(parsed.models?.advisor).toBeDefined();
+    expect(Array.isArray(parsed.contextHints)).toBe(true);
+  });
+
   test("rejects string risk '2' instead of silently downgrading to 1", () => {
     expect(() =>
       validatePolicy({ riskRules: [{ match: ["src/**"], risk: "2" }] }),

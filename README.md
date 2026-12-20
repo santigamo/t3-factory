@@ -70,6 +70,19 @@ Policy lookup order:
 3. `$T3_HOME/workflows/factory/policies/<repo-name>.json`
 4. Safe defaults (`allowNoChecks: false`, so runs without configured checks fail closed)
 
+## Repository Policies
+
+See [`workflows/factory/policies/example.json`](workflows/factory/policies/example.json) for a complete, test-validated template covering every supported field.
+
+- **Why it is needed:** the factory itself is repo-agnostic. Without a policy, it does not know your base branch, forge (`github` vs `none`), test commands, high-risk directories, or which models to assign per role/risk — and it intentionally fails closed (`allowNoChecks: false`) instead of reporting a green run with zero checks.
+- **What it provides:**
+  - Deterministic risk floor (`riskRules[].risk`: `1 | 2` — can raise the Tech Lead's suggestion, never lower it).
+  - Required checks (`defaultChecks`, `fullCheck`, per-rule `checks`, and shell-free `structuredChecks` with `argv` only).
+  - Guardrails (`requiresNegativeTest`, `requiresFullCheck`).
+  - Role & risk model routing (`models.techLead`, `models.advisor`, `workerByRisk["1" | "2"]`).
+  - Repo-specific Tech Lead guidance (`contextHints`) without hardcoding trackers, wikis, or conventions into the factory.
+- **How to configure a repo:** copy `workflows/factory/policies/example.json` to `<repo>/.t3/factory.policy.json` (versioned with the repo) or `$T3_HOME/factory/policies/<repo-name>.json` (local/private), adjust `baseBranch`, `forge`, `defaultChecks`, `fullCheck`, `riskRules`, and models, then verify with `bun test` (or `validatePolicy` in `workflows/factory/stages/preflight/apply-policy.ts`).
+
 ## Build & Run UI
 
 ```bash
