@@ -225,6 +225,9 @@ export function validatePolicy(policy, source = "inline") {
           throw new Error(`Política inválida en ${source}: riskRule.${flag} debe ser true o false (recibido: ${JSON.stringify(rule[flag])}).`);
         }
       }
+      if (rule.requiresHumanApproval === true && (!Array.isArray(rule.match) || rule.match.length === 0)) {
+        throw new Error(`Política inválida en ${source}: una riskRule con requiresHumanApproval necesita rutas en match.`);
+      }
       if (rule.risk !== undefined && rule.risk !== 1 && rule.risk !== 2) {
         throw new Error(`Política inválida en ${source}: riskRule.risk debe ser el entero 1 o 2 (recibido: ${JSON.stringify(rule.risk)}).`);
       }
@@ -460,7 +463,8 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
-    ...(approvalRules.length > 0 ? { approvalRules } : {}),
+    // Always present (even empty): its absence means "a run from before approvals" and blocks merge.
+    approvalRules,
     ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),
   };
   return { ...politica, viabilidad: verifyFeasibility(politica, validacion) };

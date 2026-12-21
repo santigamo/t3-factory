@@ -31,16 +31,22 @@ export function approvalsFor(rules, changedPaths) {
   return out;
 }
 
-// Why the supervisor may not merge yet. Empty means it may.
-export function mergeBlockers({ estado, approvals }) {
+// Why the supervisor may not merge yet. Empty means it may. Fail-closed: anything the report cannot
+// vouch for (no PR, no green reading, a policy from before approval rules existed) blocks.
+export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null }) {
   const out = [];
   if (estado === "pr_ready") out.push("el repo no corre CI en este PR: revisarlo a mano");
   else if (estado !== "ci_passed") out.push(`la factory no terminó en CI verde (${estado})`);
+  else {
+    if (!pr?.number || !pr?.commitSha) out.push("sin PR ni commit publicados en el informe");
+    if (ci?.verdict !== "passing") out.push(`sin lectura de CI en verde (${ci?.verdict ?? "ninguna"})`);
+    if (!Array.isArray(politica?.approvalRules)) out.push("la política de este run no evaluó las aprobaciones humanas (run anterior al contrato)");
+  }
   for (const a of approvals) out.push(`requiere aprobación humana: ${a.motivo} (${a.rutas.slice(0, 5).join(", ")}${a.rutas.length > 5 ? ", …" : ""})`);
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, manifest = null, completedAt = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null }) {
   const politica = preflight?.politica || null;
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
     id: d.id,
@@ -51,16 +57,23 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
   }));
   const publish = validation?.publish || pr;
   const ciResult = validation?.ci || ci;
-  const changedPaths = validation?.diff?.changedPaths || diff?.changedPaths || [];
+  const diffResult = validation?.diff || diff;
+  const changedPaths = diffResult?.changedPaths || [];
   const approvals = approvalsFor(politica?.approvalRules, changedPaths);
-  const blockers = mergeBlockers({ estado, approvals });
-  const checksOk = validation?.checks?.ok ?? null;
+  const blockers = mergeBlockers({ estado, approvals, politica, pr: publish ? { number: publish.prNumber, commitSha: publish.commitSha } : null, ci: ciResult });
+  const checksOk = (validation?.checks || checks)?.ok ?? null;
+  const startedAt = manifest?.startedAt || null;
+  const durationMs = startedAt && completedAt ? Date.parse(completedAt) - Date.parse(startedAt) : null;
   return {
     schemaVersion: FINAL_SCHEMA_VERSION,
     rootRunId,
     iteration,
     ticketId: politica?.taskId || null,
+    project: manifest?.project || null,
+    kind: politica?.kind || null,
+    startedAt,
     completedAt,
+    durationMs: Number.isFinite(durationMs) ? durationMs : null,
     estado,
     listoParaMerge: blockers.length === 0,
     bloqueosMerge: blockers,
@@ -69,6 +82,9 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     stopStage,
     stopReason,
     riesgo: politica?.riskLevel ?? null,
+    riesgoSugerido: politica?.riskSuggested ?? null,
+    riesgoSuelo: politica?.riskFloor ?? null,
+    techLead: preflight?.model || null,
     worker: politica?.worker ? { instanceId: politica.worker.instanceId, model: politica.worker.model } : null,
     factory: manifest
       ? { commit: manifest.factoryCommit || null, workflowHash: manifest.workflowHash || null, policyHash: manifest.policyHash || null }
@@ -85,34 +101,39 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       : null,
     // Deterministic signals for measuring the factory later (no judge needed).
     senales: {
-      planCorregido: preflight ? Boolean(preflight.planCorregido) : null,
+      // null, not false, for runs from before the field existed.
+      planCorregido: typeof preflight?.planCorregido === "boolean" ? preflight.planCorregido : null,
       revisionHumana: preflight ? Boolean(preflight.revision) : null,
       bloqueantes: preflight ? (preflight.validacion?.bloqueantes || []).length : null,
       respuestasPropias: decisiones.filter((d) => d.propia).length,
       checksLocalesOk: checksOk,
+      pruebaNegativa: diffResult?.negativeTestStatus ?? null,
       ciVeredicto: ciResult?.verdict ?? null,
       ciRondas: ciResult?.rounds ?? null,
-      ciVerdeALaPrimera: ciResult ? iteration === 1 && ciResult.verdict === "passing" : null,
+      ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? iteration === 1 && ciResult.verdict === "passing" : null,
     },
     decisiones,
     avisos: validation?.avisos || [],
   };
 }
 
-// On a stop the child's result is gone: read what draft-pr and wait-ci left on disk. A replay that
-// reaches the same exit keeps the first completedAt, so the report does not drift.
+// On a stop the child's result is gone: read what checks, draft-pr and wait-ci left on disk. A replay
+// that reaches the same exit keeps the first completedAt, so the report does not drift; a different
+// exit is a different report.
 export function writeFinalReport(args) {
   const iteration = args.iteration ?? 1;
   const read = (name) => readArtifactJson(args.rootRunId, scopedArtifactPath(name, { iteration }));
   const previous = read("final.json");
+  const sameExit = previous && previous.estado === args.estado && (previous.stopStage ?? null) === (args.stopStage ?? null);
   const report = buildFinalReport({
     ...args,
     pr: args.pr ?? read("pr.json"),
     ci: args.ci ?? read("ci.json"),
     diff: args.diff ?? read("diff.json"),
+    checks: args.checks ?? read("checks.json"),
     checkout: args.checkout ?? read("checkout.json"),
     manifest: args.manifest ?? readRunJson(args.rootRunId, "manifest.json"),
-    completedAt: previous?.completedAt || new Date().toISOString(),
+    completedAt: (sameExit && previous.completedAt) || new Date().toISOString(),
   });
   writeArtifact(args.rootRunId, scopedArtifactPath("final.json", { iteration }), report);
   return report;

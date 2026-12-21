@@ -121,6 +121,11 @@ export function defineValidationWorkflow(ctx) {
         ),
       );
       yield* Effect.sync(() => {
+        // Compact copy for final.json, which cannot see this result if the stage stops.
+        writeArtifact(rootRunId, scopedArtifactPath("checks.json", { iteration }), {
+          ok: checks.ok,
+          results: checks.results.map((r) => ({ command: r.command, ok: r.ok, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs })),
+        });
         appendEventOnce(rootRunId, `${run.id}:validation.checks`, "validation.checks", {
           iteration,
           ok: checks.ok,

@@ -9,6 +9,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   statSync,
   writeFileSync,
 } from "node:fs";
@@ -247,7 +248,10 @@ export function writeArtifact(rootRunId, relPath, content, runsRoot = getRunsRoo
       typeof content === "string"
         ? redactSecrets(content)
         : JSON.stringify(redactValue(content), null, 2);
-    writeFileSync(target, raw, { mode: 0o600 });
+    // Atomic: a reader (the supervisor) never sees a half-written artifact.
+    const tmp = `${target}.${process.pid}.tmp`;
+    writeFileSync(tmp, raw, { mode: 0o600 });
+    renameSync(tmp, target);
     return target;
   } catch {
     return null;
