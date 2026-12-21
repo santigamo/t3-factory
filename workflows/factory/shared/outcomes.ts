@@ -470,7 +470,10 @@ export function runFinals(rootRunId, runsRoot = undefined) {
   const iters = readdirSync(art).map((d) => /^iter-(\d+)$/.exec(d)?.[1]).filter(Boolean).map(Number).sort((a, b) => a - b);
   for (const n of iters) {
     const f = readJsonFile(join(art, `iter-${n}`, "final.json"));
-    if (f) out.push(f);
+    if (!f) continue;
+    // The report of a round back is also at the root: the same one, not another iteration.
+    if (first && out[0] === first && f.iteration === first.iteration) out.shift();
+    out.push(f);
   }
   return out;
 }

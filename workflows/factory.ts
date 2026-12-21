@@ -238,20 +238,21 @@ T3.workflow(
           politica: ronda.politica,
           previa: ronda.impl,
           implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha)] },
-          valExtra: { diffBase: ronda.impl.checkout.baseSha, expectedHead: anterior.commitSha, prPrevio: { number: anterior.prNumber, ...(anterior.bodySha ? { bodySha: anterior.bodySha } : {}) } },
+          valExtra: { diffBase: ronda.impl.checkout.baseSha, expectedHead: anterior.commitSha, prPrevio: { number: anterior.prNumber, url: anterior.prUrl, ...(anterior.bodySha ? { bodySha: anterior.bodySha } : {}) } },
         });
+        // A check fixed in the first round is still something this run did.
+        const arregloChecks = nueva.arregloChecks || ronda.arregloChecks;
         if (!nueva.ok) {
           // Whether the fix reached the PR decides what the run is about: the delivery that was reviewed,
           // still there with its findings open, or a new commit that did not pass.
           const publicado = yield* T3.step("vuelta-publicada", { returns: Schema.Boolean }, Effect.sync(() => wasPublished(rootRunId, iteration + 1)));
           vuelta = { ...vuelta, estado: "fallida", motivo: `${nueva.stage}: ${nueva.reason}` };
-          if (publicado) return yield* stopWith(nueva.stage, nueva.reason, { ...partes(nueva, iteration + 1), vuelta });
+          if (publicado) return yield* stopWith(nueva.stage, nueva.reason, { ...partes({ ...nueva, arregloChecks }, iteration + 1), vuelta });
         } else {
           it = iteration + 1;
           vuelta = { ...vuelta, estado: "hecha" };
           const primera = inspeccion;
-          // A check fixed in the first round is still something this run did.
-          ronda = { ...nueva, arregloChecks: nueva.arregloChecks || ronda.arregloChecks };
+          ronda = { ...nueva, arregloChecks };
           const rev2 = yield* inspeccionar(ronda, it, "-r2", {
             commitAnterior: anterior.commitSha,
             nivel: primera.nivel,

@@ -5,6 +5,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { StrictSchema, undeclared } from "./schema-double.ts";
+import { runFinals } from "../workflows/factory/shared/outcomes.ts";
+import { wasPublished } from "../workflows/factory/shared/final.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { scopedArtifactPath, writeArtifact } from "../workflows/factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "../workflows/factory/stages/implementation/workflow.ts";
@@ -286,7 +289,7 @@ describe("a fix round lands on the PR that is already open", () => {
     const bin = tmp("t3f-bin-");
     const state = path.join(bin, "pr.json");
     const calls = path.join(bin, "calls.txt");
-    fs.writeFileSync(state, JSON.stringify(prState({ state: "OPEN", headRefOid: first, body: "OLD BODY" })));
+    fs.writeFileSync(state, JSON.stringify(prState({ state: "OPEN", headRefOid: first, headRefName: "feat/x", baseRefName: "main", body: "OLD BODY" })));
     fs.writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node
 const fs = require("fs"); const cp = require("child_process");
 const a = process.argv.slice(2); const f = ${JSON.stringify(state)};
@@ -294,7 +297,8 @@ fs.appendFileSync(${JSON.stringify(calls)}, a.slice(0, 2).join(" ") + "\\n");
 const pr = JSON.parse(fs.readFileSync(f, "utf8"));
 const head = () => cp.execFileSync("git", ["ls-remote", "origin", "refs/heads/feat/x"]).toString().split("\\t")[0];
 if (a[1] === "view") console.log(JSON.stringify(pr));
-else if (a[1] === "list") console.log(JSON.stringify(pr.state === "OPEN" && !pr.gone ? [{ number: 5, url: "https://github.com/o/r/pull/5", headRefOid: head(), isDraft: true }] : []));
+else if (a[1] === "list" && pr.down) { console.error("HTTP 502"); process.exit(1); }
+else if (a[1] === "list") console.log(JSON.stringify(pr.state === "OPEN" && !pr.gone ? [...(pr.other ? [{ number: 9, url: "https://github.com/o/r/pull/9", headRefOid: head(), isDraft: true }] : []), { number: 5, url: "https://github.com/o/r/pull/5", headRefOid: head(), isDraft: true }] : []));
 else if (a[1] === "edit") fs.writeFileSync(f, JSON.stringify({ ...pr, body: fs.readFileSync(0, "utf8") }));
 else { console.error("unexpected " + a.join(" ")); process.exit(1); }
 `, { mode: 0o755 });
@@ -304,13 +308,13 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
       project: r.dir, task: "abc-1: x", rootRunId: "root1", iteration: 2, politica,
       implementation: { checkout: { path: r.dir, branch: "feat/x", baseBranch: "main", baseSha: r.baseSha, reused: true, depsInstalled: false }, worker: DONE, workerThread: { threadId: "th" } },
       pr: { titulo: "Update the list", resumen: "Adjust the list of ids." },
-      diffBase: r.baseSha, expectedHead: first, prPrevio: { number: 5, bodySha: bodyHash("OLD BODY") },
+      diffBase: r.baseSha, expectedHead: first, prPrevio: { number: 5, url: "https://github.com/o/r/pull/5", bodySha: bodyHash("OLD BODY") },
     };
     const journaled = new Map<string, any>();
     const { T3, defined } = makeT3({ journaled });
     defineValidationWorkflow({ T3, Effect, Option, Schema, schemas: makeSchemas(Schema), defaultModels: {} });
     return {
-      ...r, first, payload, journaled, state,
+      ...r, first, payload, journaled, state, origin,
       go: (p: any = payload) => run(defined.validation(p, { id: "run1" })),
       pr: () => JSON.parse(fs.readFileSync(state, "utf8")),
       calls: () => fs.readFileSync(calls, "utf8").trim().split("\n"),
@@ -335,7 +339,7 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     fs.writeFileSync(p.state, JSON.stringify({ ...p.pr(), headRefOid: commit }));
     p.journaled.delete("draft-pr");
     await expect(p.go()).rejects.toThrow("HALT");
-    expect(p.journaled.get("draft-pr")).toMatchObject({ ok: true, publish: { commitSha: commit, commitReused: true } });
+    expect(p.journaled.get("draft-pr")).toMatchObject({ ok: true, publish: { commitSha: commit, commitReused: true, bodySha: bodyHash(p.pr().body) } });
   });
   test("a description somebody edited is left as it is", async () => {
     const p = published((s) => ({ ...s, body: "OLD BODY, reviewed by hand" }));
@@ -347,11 +351,40 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
   test.each([
     ["merged meanwhile", (s: any) => ({ ...s, state: "MERGED" }), /ya no está abierto \(merged\)/],
     ["continued by somebody else", (s: any) => ({ ...s, headRefOid: "f".repeat(40) }), /Alguien empujó al PR #5/],
+    ["pointed at another base", (s: any) => ({ ...s, baseRefName: "release" }), /ya no va de feat\/x a main/],
   ])("a PR %s gets nothing pushed", async (_n, change, why) => {
     const p = published(change as any);
     p.write("src/other.ts", "export const o = 2;\n");
     await expect(p.go()).rejects.toThrow(why as RegExp);
     expect([p.remote(), p.g("rev-parse", "HEAD")]).toEqual([p.first, p.first]);
+  });
+  test("a failure after the push never passes for a fix that did not get there", async () => {
+    const p = published((s) => ({ ...s, down: true }));
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow(/STOP draft-pr: .*502/s);
+    expect(p.remote()).not.toBe(p.first);
+    expect(wasPublished("root1", 2)).toBe(true);
+    expect(p.json("iter-2/pr.json")).toMatchObject({ commitSha: p.remote(), prNumber: 5, prUrl: "https://github.com/o/r/pull/5" });
+  });
+  test("a rejected push did not get there; one nobody can check counts as if it had", async () => {
+    const hook = (p: any, body: string) => fs.writeFileSync(path.join(p.origin, "hooks/pre-receive"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+    const no = published();
+    no.write("src/other.ts", "export const o = 2;\n");
+    hook(no, "exit 1");
+    await expect(no.go()).rejects.toThrow(/git push falló/);
+    expect([no.remote(), wasPublished("root1", 2)]).toEqual([no.first, false]);
+    const lost = published();
+    lost.write("src/other.ts", "export const o = 2;\n");
+    // The remote goes away during the push: neither the push nor the reading afterwards answers.
+    hook(lost, `mv "${"$"}(pwd)/HEAD" "${"$"}(pwd)/HEAD.gone"; exit 1`);
+    await expect(lost.go()).rejects.toThrow(/STOP draft-pr/);
+    expect(wasPublished("root1", 2)).toBe(true);
+  });
+  test("another PR on the same branch is not mistaken for ours", async () => {
+    const p = published((s) => ({ ...s, other: true }));
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow("HALT");
+    expect(p.json("iter-2/pr.json").prNumber).toBe(5);
   });
   test("a PR closed at the last moment is not replaced with another", async () => {
     const p = published((s) => ({ ...s, gone: true }));
@@ -538,16 +571,23 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(i2).toMatchObject({ iteration: 2, resumeWorktree: true, politica: PI, advisorModel: ADVISOR });
     for (const s of ["ESC-H1", "ESC-H3", "NOTA", C1]) expect(i2.findings[0]).toContain(s);
     expect(i2.findings[0]).not.toContain("ESC-H2");
-    expect(payloadOf("validation-r2")).toMatchObject({ iteration: 2, diffBase: checkout.baseSha, expectedHead: C1, prPrevio: { number: 5, bodySha: "hash1" }, politica: widen(PI, LIST) });
+    expect(payloadOf("validation-r2")).toMatchObject({ iteration: 2, diffBase: checkout.baseSha, expectedHead: C1, prPrevio: { number: 5, url: "https://github.com/o/r/pull/5", bodySha: "hash1" }, politica: widen(PI, LIST) });
     const r2 = payloadOf("review-r2");
     expect(r2).toMatchObject({ iteration: 2, publish: { commitSha: C2 }, segunda: { commitAnterior: C1, nivel: 1, confirmados: [{ id: "H2" }], sinComprobar: [], aceptados: [{ id: "H4" }] } });
     expect(r2.segunda.arreglados.map((h: any) => [h.id, h.nota])).toEqual([["H1", undefined], ["H3", "NOTA"]]);
+    // Nothing of what crosses is dropped on the way.
+    const s = makeSchemas(StrictSchema) as any;
+    expect(undeclared(s.ImplementationPayloadSchema, i2)).toEqual([]);
+    expect(undeclared(s.ValidationPayloadSchema, payloadOf("validation-r2"))).toEqual([]);
+    expect(undeclared(s.ReviewPayloadSchema, r2)).toEqual([]);
     expect("segunda" in payloadOf("review")).toBe(false);
     expect("prPrevio" in payloadOf("validation")).toBe(false);
     // The report is about the fixed commit, and it is also where it always is.
     const f = JSON.parse(fs.readFileSync(root(home, "iter-2/final.json"), "utf8"));
     expect(f).toMatchObject({ iteration: 2, estado: "ci_passed", listoParaMerge: true, pr: { commitSha: C2 }, vuelta: { estado: "hecha", hallazgos: ["H1", "H3"], commitAnterior: C1 }, inspeccion: { veredicto: "limpia", resueltos: [{ id: "H1" }] } });
     expect(finalOf(home)).toEqual(f);
+    // One report in two places: one iteration.
+    expect(runFinals("run-root").map((x: any) => x.iteration)).toEqual([2]);
   });
   test("one round at most, whatever the second pass says", async () => {
     const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": green2, "review-r2": rev({ commitSha: C2, iteration: 2 }) });
@@ -575,6 +615,9 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     const { home, out } = await go({ ...upTo04, validation: checksFailed, "implementation-fix": impl(), "validation-fix": green1, "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
     await out;
     expect(finalOf(home).arregloChecks).toMatchObject({ command: "bun test" });
+    const red = await go({ ...upTo04, validation: checksFailed, "implementation-fix": impl(), "validation-fix": green1, "implementation-r2": impl(), "validation-r2": (p: any) => (pushed(p), { outcome: "stopped", reason: "CI" }) });
+    await expect(red.out).rejects.toThrow(/STOP/);
+    expect(finalOf(red.home).arregloChecks).toMatchObject({ command: "bun test" });
   });
   test("a round that fails before publishing leaves the reviewed delivery, with its findings open", async () => {
     const { home, out } = await go({ ...upTo04, "implementation-r2": { outcome: "stopped", reason: "BLOCKED" } });

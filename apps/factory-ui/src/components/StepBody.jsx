@@ -336,6 +336,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
             </p>
           ))}
           <Findings title="Arreglados" items={r.resueltos} />
+          <Findings title="Aceptados" items={r.aceptados} />
           <Findings title="Graves confirmados" items={r.confirmados} />
           <Findings title="Graves sin comprobar" items={r.sinComprobar} />
           {Array.isArray(r.menores) ? (

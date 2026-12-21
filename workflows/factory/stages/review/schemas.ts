@@ -35,12 +35,13 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     seats: Schema.Array(SeatSchema),
     verifier: shared.ModelChoiceSchema,
     timeout: Schema.String,
+    // From here to `rutas`, absent in runs planned before the round back existed.
     // Rounds back to the Taller the policy allows (0: only report).
-    fixRounds: Schema.Number,
+    fixRounds: Schema.optional(Schema.Number),
     // Second pass on the fix alone: the commit it starts from. null: the whole change.
-    desde: Schema.NullOr(Schema.String),
+    desde: Schema.optional(Schema.NullOr(Schema.String)),
     // Files the reviewers look at: the whole change's, or the fix's.
-    rutas: Schema.Array(Schema.String),
+    rutas: Schema.optional(Schema.Array(Schema.String)),
     // Where the reviewers read the facts and their lenses.
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
@@ -77,12 +78,13 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     menores: Schema.Number,
     descartados: Schema.Number,
     arbolIntacto: Schema.Boolean,
-    iteration: Schema.Number,
+    // The rest is absent in runs from before the round back existed.
+    iteration: Schema.optional(Schema.Number),
     // Findings a person left as they are, with the reason, and the ones a fix round closed.
-    aceptados: Schema.Array(FindingSchema),
-    resueltos: Schema.Array(FindingSchema),
+    aceptados: Schema.optional(Schema.Array(FindingSchema)),
+    resueltos: Schema.optional(Schema.Array(FindingSchema)),
     // What goes back to the Taller now.
-    arreglar: Schema.Array(Schema.Struct({ id: Schema.String, nota: Schema.String })),
+    arreglar: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, nota: Schema.String }))),
   });
   const FixCheckSchema = Schema.Struct({
     arreglos: Schema.Array(Schema.Struct({ id: Schema.String, estado: Schema.Literals(["resuelto", "no_resuelto", "no_comprobable"]), motivo: Schema.String })),

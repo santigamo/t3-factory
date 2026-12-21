@@ -262,10 +262,10 @@ export function defineValidationWorkflow(ctx) {
             });
             const onTop = expectedHead || diffBase;
             const previo = payload.prPrevio?.number || null;
-            if (forge === "github" && previo) assertSamePr({ gh: ghRunner(cwd), prNumber: previo, shas: [onTop, git(cwd, ["rev-parse", "HEAD"])] });
+            if (forge === "github" && previo) assertSamePr({ gh: ghRunner(cwd), prNumber: previo, branch, base: baseBranch, shas: [onTop, git(cwd, ["rev-parse", "HEAD"])] });
             // On a fix round the diff is checked whole against the base, and only the fix is committed.
             const toCommit = onTop === diffBase ? diff.changedPaths : changedSince(cwd, onTop);
-            if (onTop !== diffBase && !toCommit.length) throw new Error("el Taller no cambió nada en la vuelta (sus razones, en worker.json)");
+            if (onTop !== diffBase && !toCommit.length) throw new Error(`el Taller no cambió nada en la vuelta (sus razones, en artifacts/${scopedArtifactPath("worker.json", { iteration })})`);
             const commit = commitVerifiedChange({
               cwd,
               expectedHead: onTop,
@@ -293,7 +293,22 @@ export function defineValidationWorkflow(ctx) {
               bodySha: bodyHash(body),
             };
             if (forge === "github") {
-              const push = pushBranch({ cwd, branch, commitSha: commit.commitSha });
+              // On an open PR the push is the delivery: written down at once, so a failure after it (or not
+              // knowing whether it landed) never passes for "the fix did not get there".
+              const landed = () => {
+                if (!previo) return;
+                const there = { ...publish, pushed: true, prNumber: previo, prUrl: payload.prPrevio.url || null, prReused: true };
+                writeArtifact(rootRunId, scopedArtifactPath("pr.json", { iteration }), there);
+                updateManifest(rootRunId, { pr: { number: there.prNumber, url: there.prUrl, commitSha: there.commitSha, branch } });
+              };
+              let push;
+              try {
+                push = pushBranch({ cwd, branch, commitSha: commit.commitSha });
+              } catch (err) {
+                if (!err?.notPushed) landed();
+                throw err;
+              }
+              landed();
               const pr = ensureDraftPr({
                 branch,
                 base: baseBranch,

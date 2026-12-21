@@ -6,7 +6,7 @@ import { applyPolicy, validateCheckWrapper } from "../workflows/factory/stages/p
 import { checksFixFinding, classifyFailure, failureOf, keepNegativeTest, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
 import { pauseReason, writeChecksSummary } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
-import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, reworkOf } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, countingArtifacts, reworkOf, reworkReason } from "../apps/factory-ui/src/lib/runDetail.js";
 import { effectiveStatus } from "../apps/factory-ui/src/lib/format.js";
 import { buildListModel, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 
@@ -259,6 +259,13 @@ describe("the UI with two passes and a paused check", () => {
     // Told apart by run, or the steps of the round would show under them.
     expect(seen.__scoped).toEqual({ implementation: "i1", validation: "v1", review: "r1" });
     expect(reworkOf({ status: "completed", children: [...first, ...back] })).toBe("fallida");
+    // Nor do its files: a green step must not open the red log of a round that was left out.
+    const arts = ["checks/1-t.log", "iter-2/checks/1-t.log", "changes.patch", "iter-2/changes.patch"].map((p) => ({ path: `artifacts/${p}` }));
+    const ended = { status: "completed", children: [...first, { ...back[0] }, { ...back[1], detail: "WHY" }] };
+    expect(checkLogPath(0, countingArtifacts(ended, arts))).toBe("artifacts/checks/1-t.log");
+    expect(countingArtifacts({ ...ended, status: "stopped" }, arts)).toHaveLength(4);
+    expect(reworkReason(ended)).toBe("WHY");
+    expect(reworkOf({ status: "cancelled", children: [...first, back[0]] })).toBe("cancelada");
     // It did reach the PR: the run stopped there and that is what it shows.
     expect(latestChildByStage({ status: "stopped", children: [...first, ...back] }).validation.runId).toBe("v2");
   });

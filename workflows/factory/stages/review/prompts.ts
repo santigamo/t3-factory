@@ -33,7 +33,7 @@ export function buildSeatPrompt(plan, seat, change) {
   return (
     "Eres un revisor independiente de un cambio ya implementado. Busca lo que haría daño si se fusiona.\n\n" +
     (plan.desde
-      ? `SEGUNDA PASADA: el cambio ya se revisó y se corrigió. Revisa solo la corrección, \`git -C '${change.checkout.path}' diff ${plan.desde} ${change.publish.commitSha}\`: qué rompe, qué introduce y qué deja a medias. Donde estas reglas dicen «el diff» o «el commit base», son esa corrección y \`${plan.desde}\`. Lee lo de alrededor que haga falta, sin volver a revisar el resto.\n\n`
+      ? `SEGUNDA PASADA: el cambio ya se revisó y se corrigió. Revisa solo la corrección, \`git -C '${change.checkout.path}' diff ${plan.desde} ${change.publish.commitSha}\`: qué rompe, qué introduce y qué deja a medias. Donde estas reglas dicen «el diff», es esa corrección. El commit base sigue siendo el de antes de todo el cambio: un fallo grave que ya estaba en \`${plan.desde}\` pero no en la base no es \`heredado\`. Lee lo de alrededor que haga falta, sin volver a revisar el resto.\n\n`
       : "") +
     where(change) +
     `Lee primero \`${plan.factsPath}\`. Después, tus lentes, cada una entera:\n${seat.lenses.map((l) => `- \`${plan.lensPaths[l]}\``).join("\n")}\n\n` +

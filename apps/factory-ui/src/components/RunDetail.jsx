@@ -54,7 +54,9 @@ import {
   isRunActive,
   runLevelArtifacts,
   stageElapsedMs,
+  countingArtifacts,
   reworkOf,
+  reworkReason,
 } from "@/lib/runDetail.js";
 import { StateIcon } from "./RunList.jsx";
 import StepBody, { ArtifactSheet } from "./StepBody.jsx";
@@ -404,7 +406,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   const chips = [];
   if (ficha?.tipo) chips.push(TIPO_LABEL[ficha.tipo] || ficha.tipo);
   const rework = reworkOf(run);
-  if (rework) chips.push({ "en curso": "Arreglando la inspección", hecha: "Arreglado tras la inspección", fallida: "El arreglo de la inspección falló" }[rework]);
+  if (rework) chips.push({ "en curso": "Arreglando la inspección", hecha: "Arreglado tras la inspección", fallida: "El arreglo de la inspección falló", cancelada: "Cancelado al arreglar la inspección" }[rework]);
   const warnChip = ficha?.impacto === "cliente" ? "Cliente" : pol?.riskLevel >= 2 && state !== "returned" ? `Riesgo ${pol.riskLevel}` : null;
 
   return (
@@ -459,6 +461,9 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
         <h1 className="text-[15px] leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
         <Encargo key={run.runId} run={run} />
         <Ficha run={run} />
+        {!reason && reworkReason(run) && (
+          <p className="mt-1 border-l-2 border-amber-500/50 pl-3 text-[13px] text-muted-foreground">El arreglo de la inspección no llegó al PR: {shortReason(reworkReason(run))}</p>
+        )}
         {reason && (
           <p
             className={cn(
@@ -484,7 +489,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
             trace={trace}
             nowMs={nowMs}
             initialStep={initialStep}
-            artifacts={artifacts}
+            artifacts={countingArtifacts(run, artifacts)}
             onOpenArtifact={setArtifactPath}
             onSubmitted={(accion) => {
               onToast(accion === "cerrar" ? "Cerrado como ya resuelto" : accion === "parar" ? "Run detenido" : "Respuestas enviadas");

@@ -32,7 +32,10 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   if (!review) throw new Error("La política del repo ya no tiene `review`: restáurala y reanuda el run.");
   const files = numstat(checkout.path, checkout.baseSha, publish.commitSha);
   const changedLines = files.reduce((n, f) => n + f.added + f.removed, 0);
-  const { nivel, motivos } = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines, ampliados: (politica.scopeExpansions || []).length });
+  const chosen = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines, ampliados: (politica.scopeExpansions || []).length });
+  // A fix never earns a lighter look than the one that found the failures.
+  const nivel = Math.max(chosen.nivel, segunda?.nivel ?? 0);
+  const motivos = nivel > chosen.nivel ? [...chosen.motivos, `el de la primera pasada: ${nivel}`] : chosen.motivos;
   const all = review.levels[String(nivel)].seats;
   // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
   // only if the fix raised the level.
@@ -116,9 +119,10 @@ export function defineReviewWorkflow(ctx) {
             hallazgos: items.length,
             descartados: dropReasons(items, {
               read: commitReader(payload.project),
-              baseSha: plan.desde || checkout.baseSha,
+              baseSha: checkout.baseSha,
+              previo: plan.desde || null,
               commitSha: publish.commitSha,
-              changedPaths: plan.rutas,
+              changedPaths: [...new Set([...payload.changedPaths, ...(plan.rutas || [])])],
               worktree: checkout.path,
             }),
           }),
@@ -214,7 +218,7 @@ export function defineReviewWorkflow(ctx) {
       );
 
       // 4d. What goes back to the Taller. A review with a hole is completed first, not fixed upon.
-      if (plan.fixRounds < 1 || filtrado.veredicto !== "con_hallazgos") return filtrado;
+      if ((plan.fixRounds ?? 0) < 1 || filtrado.veredicto !== "con_hallazgos") return filtrado;
       const preguntas = forPerson(filtrado);
       let decisiones = [];
       if (preguntas.length) {

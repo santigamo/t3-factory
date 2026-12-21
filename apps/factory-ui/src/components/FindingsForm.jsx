@@ -41,7 +41,7 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
     setSubmitting(true);
     setError("");
     try {
-      const decisiones = items.map((h) => ({ id: h.id, accion: choice[h.id].accion, nota: (choice[h.id].nota || "").trim() }));
+      const decisiones = items.map((h) => ({ id: h.id, accion: choice[h.id].accion, nota: choice[h.id].accion === "dejar" ? "" : (choice[h.id].nota || "").trim() }));
       const res = await fetch("/api/signal-raw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },

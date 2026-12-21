@@ -36,12 +36,13 @@ export function repoPath(raw, { read, commitSha, baseSha, worktree = "" }) {
 }
 
 // A finding that cites code that is not there is dropped: the reviewer did not read what it says it read.
-// Code the change removed counts too, in the files it touched: what is missing can be the failure.
+// Code the change removed counts too, in the files it touched: what is missing can be the failure. On a
+// second pass, also what the fix removed from the commit reviewed first (`previo`).
 export function citationProblem(h, ctx) {
-  const { read, baseSha, commitSha, changedPaths } = ctx;
+  const { read, baseSha, commitSha, changedPaths, previo = null } = ctx;
   const path = repoPath(h.archivo, ctx);
   if (!path) return "ruta inválida";
-  const sources = [read(commitSha, path), changedPaths.includes(path) ? read(baseSha, path) : null].filter((t) => t !== null);
+  const sources = [read(commitSha, path), ...(changedPaths.includes(path) ? [baseSha, previo].filter(Boolean).map((sha) => read(sha, path)) : [])].filter((t) => t !== null);
   if (!sources.length) return "el archivo no existe";
   const cita = squash(h.cita);
   if (cita.length < 8) return "sin cita del código";
@@ -165,7 +166,9 @@ export const forPerson = (r) => [...r.confirmados.filter((h) => h.tocaDiseno), .
 // The person's word on each finding. Without one (nobody answered, a missing id, an acceptance without a
 // reason) it stays open: silence never closes a finding.
 export function applyDecisions(result, decisiones) {
-  const byId = new Map((decisiones || []).map((d) => [d.id, { accion: d.accion, nota: String(d.nota || "").trim() }]));
+  // Two answers for one finding contradict each other: as none.
+  const byId = new Map();
+  for (const d of decisiones || []) byId.set(d.id, byId.has(d.id) ? null : { accion: d.accion, nota: String(d.nota || "").trim() });
   const arreglar = forTaller(result).map((h) => ({ id: h.id, nota: "" }));
   const aceptados = [];
   for (const h of forPerson(result)) {
@@ -178,7 +181,7 @@ export function applyDecisions(result, decisiones) {
     ...result,
     confirmados: result.confirmados.filter((h) => !gone.has(h.id)),
     sinComprobar: result.sinComprobar.filter((h) => !gone.has(h.id)),
-    aceptados: [...result.aceptados, ...aceptados],
+    aceptados: [...(result.aceptados || []), ...aceptados],
     arreglar,
   };
   return { ...next, veredicto: reviewVerdict(next) };

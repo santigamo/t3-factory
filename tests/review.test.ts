@@ -11,6 +11,8 @@ import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/st
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
 import { makeReviewSchemas } from "../workflows/factory/stages/review/schemas.ts";
+import { makeSchemas } from "../workflows/factory/schemas.ts";
+import { decode, StrictSchema, undeclared } from "./schema-double.ts";
 import { buildFinalReport, mergeBlockers } from "../workflows/factory/shared/final.ts";
 import { findStep } from "../apps/factory-ui/src/lib/format.js";
 import { stageTrack } from "../apps/factory-ui/src/lib/runList.js";
@@ -255,7 +257,10 @@ describe("the filter", () => {
 });
 
 // The real workflow with fakes: agents answer from `reply(name, spec)`, steps run for real.
-function drive(payload: any, reply: (name: string, spec: any) => any, steps: any[] = [], answer: any = null) {
+function drive(payload: any, reply: (name: string, spec: any) => any, steps: any[] = [], answer: any = null, saved: Record<string, any> = {}) {
+  const schemas = makeSchemas(StrictSchema) as any;
+  // Nothing the caller sends may be lost at the door.
+  expect(undeclared(schemas.ReviewPayloadSchema, payload)).toEqual([]);
   const log: { name: string; spec: any }[] = [];
   const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
   const run = (g: any): any => g[Symbol.iterator]().next().value;
@@ -269,8 +274,10 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
   };
   const T3 = {
     workflow: (_n: string, _o: any, body: any) => body,
-    step: (n: string, _o: any, eff: any) => op(() => {
-      const value = JSON.parse(JSON.stringify(eff.run()));
+    // `saved`: written down before a restart; read back with today's schema, not run again.
+    step: (n: string, o: any, eff: any) => op(() => {
+      if (n in saved) return decode(o.returns, saved[n], n);
+      const value = decode(o.returns, eff.run(), n);
       steps.push([n, value]);
       return value;
     }),
@@ -278,10 +285,14 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     tags: () => op(() => null),
     // Asked and frozen before it waits: `answer` sees what the person would.
     wait: (name: string, spec: any) => op(() => (steps.push([`wait:${name}`, spec.timeout]), { value: typeof answer === "function" ? answer() : answer })),
-    agent: { try: (name: string, spec: any) => op(() => (log.push({ name, spec }), reply(name, spec))) },
+    agent: { try: (name: string, spec: any) => op(() => {
+      log.push({ name, spec });
+      const r = reply(name, spec);
+      return r.outcome === "done" ? { ...r, value: decode(spec.returns, r.value, name) } : r;
+    }) },
   };
-  const body = defineReviewWorkflow({ T3, Effect, Schema: {}, Option: { isNone: (x: any) => x.value === null }, schemas: {} }) as any;
-  return { log, out: run(body(payload, { id: "child" })) };
+  const body = defineReviewWorkflow({ T3, Effect, Schema: StrictSchema, Option: { isNone: (x: any) => x.value === null }, schemas }) as any;
+  return { log, out: decode(schemas.ReviewResultSchema, run(body(payload, { id: "child" })), "result") };
 }
 const done = (value: any) => ({ outcome: "done", value });
 const clean = done({ hallazgos: [], sinRevisar: [] });
@@ -371,6 +382,13 @@ describe("what goes back to the Taller", () => {
   const h = (id: string, over = {}) => ({ ...finding(), id, asiento: "uno", tocaDiseno: false, ...over });
   const base = { asientos: [{ ok: true, sinRevisar: [] }], arbolIntacto: true, aceptados: [], confirmados: [h("H1"), h("H2", { tocaDiseno: true })], sinComprobar: [h("H3")] };
 
+  test("two answers for one finding are none", () => {
+    const only = { ...base, confirmados: [h("H2", { tocaDiseno: true })], sinComprobar: [] };
+    for (const first of ["dejar", "arreglar", "aceptar"]) {
+      const r = applyDecisions(only, [{ id: "H2", accion: first, nota: "x" }, { id: "H2", accion: "aceptar", nota: "ok" }]);
+      expect([r.veredicto, r.aceptados, r.arreglar]).toEqual(["con_hallazgos", [], []]);
+    }
+  });
   test("local fixes go alone; the rest only with a person's word, and silence closes nothing", () => {
     const ids = (r: any) => ({ arreglar: r.arreglar.map((a: any) => a.id), aceptados: r.aceptados.map((a: any) => a.id), abiertos: [...r.confirmados, ...r.sinComprobar].map((a: any) => a.id) });
     expect(ids(applyDecisions(base, []))).toEqual({ arreglar: ["H1"], aceptados: [], abiertos: ["H1", "H2", "H3"] });
@@ -443,6 +461,27 @@ describe("the stage with a round back", () => {
     expect(r.out.arreglar.map((a: any) => a.id)).toEqual(["H1"]);
     expect(r.out.confirmados.map((a: any) => a.id)).toEqual(["H1", "H2"]);
   });
+  test("a run planned before the round back existed ends as it would have then", () => {
+    const s = setup();
+    const steps: any[] = [];
+    const reply = (name: string) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [verdict("H1")] }) : clean);
+    drive(s.payload, reply, steps);
+    const old = (name: string, ...keys: string[]) => Object.fromEntries(Object.entries(steps.find(([n]) => n === name)[1]).filter(([k]) => !keys.includes(k)));
+    const plan = old("preparar-inspeccion", "fixRounds", "desde", "rutas");
+    const result = old("filter-findings", "iteration", "aceptados", "resueltos", "arreglar");
+    // Even if the policy asks for a round by the time it resumes: its plan did not.
+    roundPolicy(s, 1);
+    s.payload.publish.commitSha = (result as any).commitSha;
+    const names = (saved: any) => {
+      const again: any[] = [];
+      const { out } = drive(s.payload, reply, again, null, saved);
+      expect(out.confirmados.map((h: any) => h.id)).toEqual(["H1"]);
+      expect(out.arreglar || []).toEqual([]);
+      return again.map(([n]) => n);
+    };
+    expect(names({ "preparar-inspeccion": plan })).toEqual(["review-panel", "filter-findings"]);
+    expect(names({ "preparar-inspeccion": plan, "review-panel": old("review-panel"), "filter-findings": result })).toEqual([]);
+  });
   test("a review with a hole does not go back", () => {
     const s = setup();
     roundPolicy(s, 1);
@@ -497,6 +536,20 @@ describe("the stage with a round back", () => {
     const s = second({ confirmados: [] });
     const { out } = drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 1;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("resuelto")));
     expect([out.confirmados.map((h: any) => h.id), out.descartados]).toEqual([["S1"], 0]);
+    // And what the change had removed from the base, too, though the fix did not touch that file.
+    const lens = finding({ archivo: "docs/lens.md", cita: "BASE LENS" });
+    const again = drive(second({ confirmados: [] }).payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [lens], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("resuelto")));
+    expect(again.out.descartados).toBe(0);
+  });
+  test("a fix that makes the change lighter does not get a lighter look", () => {
+    const s = second({ nivel: 2, arreglados: [{ ...finding(), id: "H1", asiento: "tres" }] });
+    const steps: any[] = [];
+    const { log } = drive(s.payload, (name) => (name.includes("arreglos") ? fixed("resuelto") : clean), steps);
+    expect(log[0].name).toBe("revisor-tres");
+    expect(steps[0][1]).toMatchObject({ nivel: 2, desde: s.commitAnterior });
+    expect(steps[0][1].motivos.at(-1)).toContain("primera pasada");
+    // What the first pass missed is not "from before": only what the base already had is.
+    expect(log[0].spec.brief).toContain("no en la base no es `heredado`");
   });
   test("a fix that raises the level gets the whole panel on the whole change", () => {
     const s = second({}, (x) => x.write("infra/main.tf", "resource {}\n"));

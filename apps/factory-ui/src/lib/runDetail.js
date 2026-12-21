@@ -261,12 +261,24 @@ const REWORK_RE = /-r\d+$/;
 const isCheckFix = (c) => /-fix(?:-|$)/.test(c?.parentWait || "");
 const isRework = (c) => REWORK_RE.test(c?.parentWait || "");
 
-// The round back to the Taller after 04: null (none), "en curso", "hecha" or "fallida".
+// The round back to the Taller after 04: null (none), "en curso", "hecha", "fallida" or "cancelada".
 export function reworkOf(run) {
   const back = (run?.children || []).filter(isRework);
   if (!back.length) return null;
   if (back.some((c) => ["stopped", "failed", "cancelled"].includes(c.status))) return "fallida";
-  return run.status === "completed" ? "hecha" : "en curso";
+  return run.status === "completed" ? "hecha" : run.status === "cancelled" ? "cancelada" : "en curso";
+}
+
+// Why it failed, in the words of the stage where it did.
+export function reworkReason(run) {
+  return reworkOf(run) === "fallida" ? (run.children || []).filter(isRework).findLast((c) => c.status !== "completed")?.detail || "" : "";
+}
+
+// The artifacts of the round the steps shown belong to: without the ones of a round back left out.
+export function countingArtifacts(run, artifacts) {
+  if (run?.status !== "completed" || reworkOf(run) !== "fallida") return artifacts;
+  const last = run.input?.iteration || 1;
+  return (artifacts || []).filter((a) => splitArtifact(a.path).iteration <= last);
 }
 
 function countingChildren(run) {

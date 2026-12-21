@@ -69,16 +69,20 @@ const bodyHash = (text) => createHash("sha256").update(String(text || "").replac
 
 // A fix round goes to the PR the run already opened: it must still be open and carry only our commits.
 // Read before pushing, so nothing lands on a branch somebody merged, closed or continued.
-export function assertSamePr({ gh, prNumber, shas }) {
-  const pr = JSON.parse(gh(["pr", "view", String(prNumber), "--json", "state,headRefOid"]));
+export function assertSamePr({ gh, prNumber, branch, base, shas }) {
+  const pr = JSON.parse(gh(["pr", "view", String(prNumber), "--json", "state,headRefOid,headRefName,baseRefName"]));
   if (String(pr.state).toUpperCase() !== "OPEN") throw new Error(`El PR #${prNumber} ya no está abierto (${String(pr.state).toLowerCase()}): no se publica el arreglo.`);
+  if (pr.headRefName !== branch || pr.baseRefName !== base) throw new Error(`El PR #${prNumber} ya no va de ${branch} a ${base} (${pr.headRefName} a ${pr.baseRefName}): no se publica el arreglo.`);
   if (!shas.includes(pr.headRefOid)) throw new Error(`Alguien empujó al PR #${prNumber} (${String(pr.headRefOid).slice(0, 12)}): no se publica el arreglo.`);
 }
 
 // The description of a fix round replaces the previous one only if nobody edited it since. Best effort.
 export function refreshPrBody({ gh, prNumber, previousHash, body }) {
   try {
-    if (!previousHash || bodyHash(JSON.parse(gh(["pr", "view", String(prNumber), "--json", "body"])).body) !== previousHash) return false;
+    const now = bodyHash(JSON.parse(gh(["pr", "view", String(prNumber), "--json", "body"])).body);
+    // A replay after the edit: it already says this.
+    if (now === bodyHash(body)) return true;
+    if (!previousHash || now !== previousHash) return false;
     gh(["pr", "edit", String(prNumber), "--body-file", "-"], body);
     return true;
   } catch {
@@ -169,7 +173,8 @@ export function pushBranch({ cwd, branch, commitSha }) {
   } catch (err) {
     const remote = remoteBranchSha(cwd, branch);
     if (remote === commitSha) return { pushed: false };
-    throw new Error(`git push falló (origin/${branch} en ${remote ? remote.slice(0, 12) : "nada"}): ${errText(err)}`);
+    // Read afterwards: it is certain that nothing got there.
+    throw Object.assign(new Error(`git push falló (origin/${branch} en ${remote ? remote.slice(0, 12) : "nada"}): ${errText(err)}`), { notPushed: true });
   }
 }
 
@@ -200,7 +205,8 @@ function prNumberOf(url) {
 export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remoteSha, wait = sleepMs, mustExist = null }) {
   const findOpen = () => {
     const list = JSON.parse(gh(["pr", "list", "--head", branch, "--base", base, "--state", "open", "--json", "number,url,headRefOid,isDraft"]) || "[]");
-    return Array.isArray(list) && list.length ? list[0] : null;
+    if (!Array.isArray(list)) return null;
+    return (mustExist ? list.find((p) => p.number === mustExist) : list[0]) || null;
   };
   const leaks = publishedTextFindings({ title, body, branch });
   if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
