@@ -70,13 +70,11 @@ export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, s
     // Replay after a crash: HEAD is already this run's commit for this iteration, on top of expectedHead.
     const parent = gitTry(cwd, ["rev-parse", "HEAD^"]).stdout;
     const t = trailersOf(git(cwd, ["log", "-1", "--format=%B", "HEAD"]));
-    if (parent === expectedHead && t["Factory-Run"] === rootRunId && t["Factory-Iteration"] === String(iteration)) {
+    if (parent === expectedHead && t["Factory-Run"] === rootRunId && t["Factory-Iteration"] === String(iteration)
+      && sameSet(splitNullPaths(gitBuf(cwd, ["diff", "--name-only", "-z", "--no-renames", expectedHead, "HEAD"], 30000)), changedPaths)) {
       // A crash right after the commit leaves the worktree's index behind it: catch it up.
       gitIn(cwd, ["reset", "-q"]);
-      const clean = git(cwd, ["status", "--porcelain"]) === "";
-      if (clean && sameSet(splitNullPaths(gitBuf(cwd, ["diff", "--name-only", "-z", "--no-renames", expectedHead, "HEAD"], 30000)), changedPaths)) {
-        return { commitSha: head, reused: true };
-      }
+      if (git(cwd, ["status", "--porcelain"]) === "") return { commitSha: head, reused: true };
     }
     throw new Error(`HEAD se movió (${head.slice(0, 12)}, se esperaba ${expectedHead.slice(0, 12)}): no se publica nada.`);
   }
@@ -87,7 +85,8 @@ export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, s
   const sensitive = sensitivePathFindings(changedPaths);
   if (sensitive.length) throw new Error(`No se publica: ${describeFindings(sensitive)}.`);
 
-  const indexFile = resolve(cwd, git(cwd, ["rev-parse", "--git-path", `factory-index-${rootRunId}-${iteration}`]));
+  // One name per attempt: a process killed mid-way (no finally) leaves a .lock that must not block the replay.
+  const indexFile = resolve(cwd, git(cwd, ["rev-parse", "--git-path", `factory-index-${rootRunId}-${iteration}-${process.pid}-${Date.now()}`]));
   const env = { ...GIT_ENV, GIT_INDEX_FILE: indexFile };
   const out = (args, timeout = 30000) => gitIn(cwd, args, { env, timeout });
   try {

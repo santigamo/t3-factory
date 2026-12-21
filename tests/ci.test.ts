@@ -82,6 +82,12 @@ describe("CI reading", () => {
       throw Object.assign(new Error("gh"), { stderr: "HTTP 502" });
     };
     expect(() => requiredChecksOf(rulesDown, "main")).toThrow();
+    const protectionDown = (a: string[]) => {
+      if (a[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r" });
+      if (a[1].includes("/rules/")) return "[]";
+      throw Object.assign(new Error("gh"), { stderr: "HTTP 502" });
+    };
+    expect(() => requiredChecksOf(protectionDown, "main")).toThrow();
   });
 });
 

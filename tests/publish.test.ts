@@ -76,12 +76,12 @@ describe("publish guard", () => {
     expect(textFindings("token: abcdefgh1234", "x", { prose: true })).toHaveLength(1);
   });
   test("only added lines of a diff are scanned", () => {
-    const diff = "--- a/src/a.ts\n+++ b/src/a.ts\n-const k = 'sk_live_" + "a".repeat(20) + "';\n+const k = process.env.K;\n--- /dev/null\n+++ b/src/b.ts\n+const t = 'sk_live_" + "b".repeat(20) + "';\n";
+    const diff = "diff --git a/src/a.ts b/src/a.ts\n--- a/src/a.ts\n+++ b/src/a.ts\n@@ -1 +1 @@\n-const k = 'sk_live_" + "a".repeat(20) + "';\n+const k = process.env.K;\ndiff --git a/src/b.ts b/src/b.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.ts\n@@ -0,0 +1 @@\n+const t = 'sk_live_" + "b".repeat(20) + "';\n";
     const f = diffFindings(diff);
     expect(f).toEqual([{ where: "src/b.ts", kind: "clave live de pagos" }]);
     expect(describeFindings(f)).toBe("clave live de pagos en src/b.ts");
     // Inside a hunk, an added line that starts with "++" is content, not a file header.
-    expect(diffFindings("--- a/x.md\n+++ b/x.md\n+++ token ghp_" + "c".repeat(30) + "\n")).toEqual([{ where: "x.md", kind: "token de GitHub" }]);
+    expect(diffFindings("diff --git a/x.md b/x.md\n--- a/x.md\n+++ b/x.md\n@@ -1 +1 @@\n--- old\n+++ token ghp_" + "c".repeat(30) + "\n")).toEqual([{ where: "x.md", kind: "token de GitHub" }]);
   });
   test("env templates are publishable, real env files are not", () => {
     expect(sensitivePathFindings([".env.example", "apps/mcp/.dev.vars.example", "a/.env.sample"])).toEqual([]);
@@ -160,6 +160,13 @@ describe("draft-pr: commit", () => {
     expect(git("status", "--porcelain")).toBe(before);
     const indexFiles = fs.readdirSync(path.join(repo, ".git")).filter((f) => f.startsWith("factory-index"));
     expect(indexFiles).toEqual([]);
+  });
+  test("a lock left by a killed attempt does not block the next one", () => {
+    const { repo, git, base } = repoWithOrigin();
+    const paths = change(repo);
+    fs.writeFileSync(path.join(repo, ".git", "factory-index-run-1-1.lock"), "");
+    commitVerifiedChange(args(repo, base, paths));
+    expect(git("rev-list", "--count", `${base}..HEAD`)).toBe("1");
   });
   test("a crash right after the commit (index left behind) is reused on replay", () => {
     const { repo, git, base } = repoWithOrigin();

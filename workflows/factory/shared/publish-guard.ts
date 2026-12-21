@@ -57,15 +57,13 @@ export function textFindings(text, where, { prose = false } = {}) {
 export function addedLines(unifiedDiff) {
   const out = [];
   let file = null;
-  let prev = "";
+  let inHunk = false;
   for (const line of String(unifiedDiff || "").split("\n")) {
-    // A file header is "+++ b/path" right after "--- a/path"; inside a hunk "+++" is an added "++".
-    if (line.startsWith("+++ ") && prev.startsWith("--- ")) {
-      file = line.slice(4).replace(/^b\//, "");
-    } else if (line.startsWith("+")) {
-      out.push({ file, text: line.slice(1) });
-    }
-    prev = line;
+    // Headers live between "diff --git" and the first "@@"; inside a hunk "+++" is an added "++".
+    if (line.startsWith("diff --git ")) inHunk = false;
+    else if (line.startsWith("@@")) inHunk = true;
+    else if (!inHunk && line.startsWith("+++ ")) file = line.slice(4).replace(/^b\//, "");
+    else if (inHunk && line.startsWith("+")) out.push({ file, text: line.slice(1) });
   }
   return out;
 }

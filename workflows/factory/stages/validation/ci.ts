@@ -73,8 +73,10 @@ export function requiredChecksOf(gh, base) {
     const prot = JSON.parse(gh(["api", `repos/${repo}/branches/${encodeURIComponent(base)}/protection/required_status_checks`]) || "{}");
     for (const c of prot?.contexts || []) out.add(c);
     for (const c of prot?.checks || []) if (c?.context) out.add(c.context);
-  } catch {
+  } catch (err) {
     // 404 when the branch is not protected; 403 without admin rights (rulesets above still count).
+    // Anything else (5xx, network) is unknown, not "nothing required".
+    if (!/40[34]/.test(String(err?.stderr || err?.message || err))) throw err;
   }
   return [...out];
 }
