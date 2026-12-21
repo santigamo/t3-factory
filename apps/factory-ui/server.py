@@ -1098,6 +1098,87 @@ def _stop_reason(run: dict[str, Any]) -> str:
     return ""
 
 
+def _usage_bucket() -> dict[str, Any]:
+    return {"turns": 0, "turnsWithUsage": 0, "inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0,
+            "reasoningTokens": 0, "toolCalls": 0, "_speedOut": 0, "_speedSec": 0.0}
+
+
+def _usage_close(b: dict[str, Any]) -> dict[str, Any]:
+    """Ratios from sums. Speed is total output over total generation time of the turns that have one
+    (tokens / Σ tokens÷speed), so a long turn weighs what it produced, not one vote per turn."""
+    out = {k: v for k, v in b.items() if not k.startswith("_")}
+    has = b["turnsWithUsage"] > 0
+    for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens"):
+        out[k] = b[k] if has else None
+    out["cacheHitRatio"] = (b["cachedInputTokens"] / b["inputTokens"]) if has and b["inputTokens"] else None
+    out["speedTps"] = round(b["_speedOut"] / b["_speedSec"], 1) if b["_speedSec"] > 0 else None
+    return out
+
+
+def usage_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """A run's token use for the task list: totals and by model, from every agent turn of its steps."""
+    total = _usage_bucket()
+    by_model: dict[str, dict[str, Any]] = {}
+    incomplete = False
+    for s in steps or []:
+        m = s.get("metrics") if isinstance(s.get("metrics"), dict) else None
+        if not m:
+            continue
+        if m.get("usageStatus") in ("unavailable", "partial"):
+            incomplete = True
+        for t in m.get("turnsDetail") or []:
+            name = t.get("model") or "?"
+            for b in (total, by_model.setdefault(name, _usage_bucket())):
+                b["turns"] += 1
+                b["toolCalls"] += t.get("toolCalls") or 0
+                if t.get("inputTokens") is not None:
+                    b["turnsWithUsage"] += 1
+                    b["inputTokens"] += t.get("inputTokens") or 0
+                    b["cachedInputTokens"] += t.get("cachedInputTokens") or 0
+                    b["outputTokens"] += t.get("outputTokens") or 0
+                    b["reasoningTokens"] += t.get("reasoningTokens") or 0
+                speed, tok = t.get("speedTps"), t.get("outputTokens") or 0
+                if speed and speed > 0 and tok > 0:
+                    b["_speedOut"] += tok
+                    b["_speedSec"] += tok / speed
+    if total["turns"] == 0:
+        return None
+    return {**_usage_close(total), "usageIncomplete": incomplete,
+            "byModel": {k: _usage_close(v) for k, v in by_model.items()}, "source": "live"}
+
+
+def frozen_usage(root_run_id: str | None) -> dict[str, Any] | None:
+    """Fallback when T3 no longer has the turns (thread deleted): the totals frozen in metrics.json."""
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id):
+        return None
+    try:
+        totals = json.loads((FACTORY_RUNS_DIR / root_run_id / "artifacts" / "metrics.json").read_text("utf-8")).get("totals") or {}
+    except (OSError, ValueError):
+        return None
+    if not totals.get("turnsWithUsage"):
+        return None
+    inp, cached = totals.get("inputTokens") or 0, totals.get("cachedInputTokens") or 0
+    return {
+        "turns": totals.get("turns"), "turnsWithUsage": totals.get("turnsWithUsage"),
+        "inputTokens": inp, "cachedInputTokens": cached, "outputTokens": totals.get("outputTokens"),
+        "reasoningTokens": totals.get("reasoningTokens"), "toolCalls": totals.get("toolCalls"),
+        "cacheHitRatio": (cached / inp) if inp else None, "speedTps": None,
+        "usageIncomplete": totals.get("usageStatus") != "complete",
+        "byModel": {k: {"turns": v.get("turns"), "inputTokens": v.get("inputTokens"), "cachedInputTokens": v.get("cachedInputTokens"),
+                        "outputTokens": v.get("outputTokens"), "speedTps": None,
+                        "cacheHitRatio": (v.get("cachedInputTokens") or 0) / v["inputTokens"] if v.get("inputTokens") else None}
+                    for k, v in (totals.get("byModel") or {}).items() if isinstance(v, dict)},
+        "source": "frozen",
+    }
+
+
+def _run_usage(run: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, Any] | None:
+    live = usage_from_steps(steps)
+    if live and live.get("turnsWithUsage"):
+        return live
+    return frozen_usage(run.get("runId")) or live
+
+
 def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
     task_id = _task_id(run)
     inp = run.get("input") if isinstance(run.get("input"), dict) else {}
@@ -1212,6 +1293,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         "waits": waits,
         "ficha": {"tipo": ficha.get("tipo"), "impacto": ficha.get("impacto"), "objetivo": ficha.get("objetivo")} if ficha else None,
         "riskLevel": politica.get("riskLevel"),
+        "usage": _run_usage(run, steps),
         "bead": {"issueType": meta.get("issueType"), "priority": meta.get("priority"), "parentTitle": (meta.get("parent") or {}).get("title")} if meta else None,
         "outcome": {
             "estado": result.get("estado"),
@@ -1223,7 +1305,8 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 
 
 def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
-    data = load_runs(workflow_filter, include_metrics=False)
+    # Metrics are cheap here (one pass over T3's turn tables) and the list shows each run's token use.
+    data = load_runs(workflow_filter, include_metrics=True)
     out: dict[str, Any] = {"runs": redact_value([summarize_run(r) for r in data.get("runs", [])]), "projects": data.get("projects", [])}
     if data.get("error"):
         out["error"] = data["error"]

@@ -282,5 +282,76 @@ class Robustness(unittest.TestCase):
         self.assertEqual(m[("wf", "a")]["usageStatus"], "complete")
 
 
+def turn_d(model, inp, cached, out, speed=None, tools=0):
+    return {"model": model, "inputTokens": inp, "cachedInputTokens": cached, "outputTokens": out,
+            "reasoningTokens": 0, "toolCalls": tools, "speedTps": speed}
+
+
+class RunUsage(unittest.TestCase):
+    """usage_from_steps / frozen_usage: the token line of the task list."""
+
+    def test_totals_cache_and_by_model(self):
+        steps = [
+            {"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("opus", 1000, 900, 100, tools=3)]}},
+            {"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("sonnet", 3000, 2100, 200, tools=1), turn_d("opus", 1000, 0, 50)]}},
+            {"metrics": None},
+        ]
+        u = server.usage_from_steps(steps)
+        self.assertEqual((u["inputTokens"], u["cachedInputTokens"], u["outputTokens"], u["turns"], u["toolCalls"]), (5000, 3000, 350, 3, 4))
+        self.assertAlmostEqual(u["cacheHitRatio"], 0.6)
+        self.assertEqual(u["byModel"]["opus"]["inputTokens"], 2000)
+        self.assertAlmostEqual(u["byModel"]["opus"]["cacheHitRatio"], 0.45)
+        self.assertEqual(u["byModel"]["sonnet"]["turns"], 1)
+        self.assertFalse(u["usageIncomplete"])
+
+    def test_speed_is_total_output_over_total_time(self):
+        # 100 tok at 100 tok/s (1 s) and 300 tok at 10 tok/s (30 s): 400 / 31 s, not the mean of 100 and 10.
+        u = server.usage_from_steps([{"metrics": {"turnsDetail": [turn_d("a", 10, 0, 100, speed=100), turn_d("a", 10, 0, 300, speed=10), turn_d("a", 10, 0, 50)]}}])
+        self.assertEqual(u["speedTps"], 12.9)
+
+    def test_no_speed_and_no_usage_stay_unknown(self):
+        u = server.usage_from_steps([{"metrics": {"usageStatus": "unavailable", "turnsDetail": [
+            {"model": "g", "inputTokens": None, "cachedInputTokens": None, "outputTokens": None, "speedTps": None}]}}])
+        self.assertIsNone(u["inputTokens"])
+        self.assertIsNone(u["cacheHitRatio"])
+        self.assertIsNone(u["speedTps"])
+        self.assertTrue(u["usageIncomplete"])
+        self.assertIsNone(server.usage_from_steps([{"metrics": None}]))
+
+    def test_frozen_fallback_when_live_has_no_usage(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old = server.FACTORY_RUNS_DIR
+            server.FACTORY_RUNS_DIR = pathlib.Path(tmp)
+            try:
+                d = pathlib.Path(tmp) / "abc123" / "artifacts"
+                d.mkdir(parents=True)
+                (d / "metrics.json").write_text(json.dumps({"totals": {"turns": 2, "turnsWithUsage": 2, "usageStatus": "complete",
+                    "inputTokens": 1000, "cachedInputTokens": 250, "outputTokens": 40,
+                    "byModel": {"m": {"turns": 2, "inputTokens": 1000, "cachedInputTokens": 250, "outputTokens": 40}}}}))
+                u = server._run_usage({"runId": "abc123"}, [{"metrics": None}])
+                self.assertEqual((u["source"], u["inputTokens"], u["cacheHitRatio"]), ("frozen", 1000, 0.25))
+                self.assertIsNone(u["speedTps"])
+                live = server._run_usage({"runId": "abc123"}, [{"metrics": {"turnsDetail": [turn_d("x", 7, 0, 1)]}}])
+                self.assertEqual((live["source"], live["inputTokens"]), ("live", 7))
+                # A run id that climbs out of the runs folder never reads, even when the file exists there.
+                evil = pathlib.Path(tmp).parent / f"{pathlib.Path(tmp).name}-evil" / "artifacts"
+                evil.mkdir(parents=True)
+                (evil / "metrics.json").write_text((d / "metrics.json").read_text())
+                try:
+                    self.assertIsNone(server.frozen_usage(f"../{pathlib.Path(tmp).name}-evil"))
+                finally:
+                    import shutil
+                    shutil.rmtree(evil.parent)
+            finally:
+                server.FACTORY_RUNS_DIR = old
+
+    def test_summaries_load_metrics(self):
+        src = (ROOT / "apps/factory-ui/server.py").read_text()
+        body = src[src.index("def load_run_summaries"):src.index("def read_run_artifact")]
+        self.assertIn("include_metrics=True", body)
+        self.assertIn('"usage": _run_usage(run, steps)', src)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

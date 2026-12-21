@@ -36,6 +36,7 @@ import {
   stepLabel,
   timeOfDay,
   dayLabel,
+  usageLine,
 } from "@/lib/runList.js";
 
 const PAGE = 25;
@@ -50,6 +51,16 @@ export function StateIcon({ state, className }) {
   if (state === "queued") return <CircleDashed aria-label="Encolado" className={cn(cls, "text-muted-foreground")} />;
   if (state === "returned") return <Undo2 aria-label="Devuelto" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
   return <Ban aria-label="Cancelado" className={cn(cls, "text-muted-foreground")} />;
+}
+
+function UsageLine({ usage }) {
+  const u = usageLine(usage);
+  if (!u) return null;
+  return (
+    <p className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums" title={u.title || undefined}>
+      {u.text}
+    </p>
+  );
 }
 
 function Chips({ run }) {
@@ -90,6 +101,7 @@ function WaitingRow({ run, nowMs, attempt, total, showRepo }) {
             {total > 1 ? ` · intento ${attempt} de ${total}` : ""}
           </span>
         </div>
+        <UsageLine usage={run.usage} />
         {blockers[0]?.pregunta && (
           <p className="mt-1.5 line-clamp-2 text-xs leading-relaxed text-foreground/80">
             {blockers[0].pregunta}
@@ -141,6 +153,7 @@ function GroupRow({ group, attempt, total, hiddenCancelled, nowMs, showRepo }) {
               </span>
             )}
           </div>
+          <UsageLine usage={head.usage} />
         </div>
         <StageTrack run={head} href={routeHash({ view: "run", runId: head.runId })} className="mt-0.5 hidden shrink-0 sm:block" />
         <div className="flex w-16 shrink-0 flex-col items-end gap-1 text-xs text-muted-foreground">

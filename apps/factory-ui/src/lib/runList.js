@@ -1,5 +1,5 @@
 // Pure helpers for the run list (level 1). Input: summaries from GET /api/runs-summary.
-import { CI_STEP_RE } from "./format.js";
+import { CI_STEP_RE, fmtNum, fmtPct, shortModelName } from "./format.js";
 
 export const STAGE_LABEL = {
   preflight: "01 Encargo",
@@ -363,4 +363,31 @@ export function stageTrack(run) {
       title: `${STAGE_LABEL[st.id]} · ${word}${dur ? ` ${dur}` : ""}`,
     };
   });
+}
+
+// A run's token use in one line for the task list, and the split by model for its tooltip.
+// Input is the total sent (cache included) so the cache share reads against it.
+function usageParts(u) {
+  const parts = [];
+  if (u.inputTokens != null) parts.push(`entrada ${fmtNum(u.inputTokens)}${u.cacheHitRatio != null ? ` (${fmtPct(u.cacheHitRatio)} caché)` : ""}`);
+  if (u.outputTokens != null) parts.push(`salida ${fmtNum(u.outputTokens)}`);
+  if (u.speedTps != null) parts.push(`${Math.round(u.speedTps)} tok/s`);
+  return parts;
+}
+
+export function usageLine(usage) {
+  if (!usage || usage.inputTokens == null) return null;
+  const parts = usageParts(usage);
+  const text = `${usage.usageIncomplete ? "≥ " : ""}${parts.join(" · ")}`;
+  const models = Object.entries(usage.byModel || {})
+    .filter(([, m]) => m && m.inputTokens != null)
+    .sort(([, a], [, b]) => (b.inputTokens || 0) - (a.inputTokens || 0))
+    .map(([name, m]) => `${shortModelName(name)}: ${usageParts(m).join(" · ")} · ${m.turns} ${m.turns === 1 ? "turno" : "turnos"}`);
+  const extra = [
+    usage.reasoningTokens ? `razonamiento ${fmtNum(usage.reasoningTokens)}` : null,
+    usage.toolCalls ? `${usage.toolCalls} llamadas a herramientas` : null,
+    usage.usageIncomplete ? "algún turno no registró su uso: los totales son un mínimo" : null,
+    usage.source === "frozen" ? "datos congelados del run (sin velocidad)" : null,
+  ].filter(Boolean);
+  return { text, title: [...models, ...extra].join("\n") };
 }
