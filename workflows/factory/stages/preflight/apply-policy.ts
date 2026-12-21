@@ -87,6 +87,7 @@ const ALLOWED_MODEL_ROLES = new Set(["techLead", "advisor"]);
 const ALLOWED_RISK_RULE_KEYS = new Set([
   "match",
   "risk",
+  "requiresHumanApproval",
   "requiresNegativeTest",
   "requiresFullCheck",
   "reason",
@@ -219,7 +220,7 @@ export function validatePolicy(policy, source = "inline") {
           }
         }
       }
-      for (const flag of ["requiresNegativeTest", "requiresFullCheck"]) {
+      for (const flag of ["requiresNegativeTest", "requiresFullCheck", "requiresHumanApproval"]) {
         if (rule[flag] !== undefined && typeof rule[flag] !== "boolean") {
           throw new Error(`Política inválida en ${source}: riskRule.${flag} debe ser true o false (recibido: ${JSON.stringify(rule[flag])}).`);
         }
@@ -383,6 +384,12 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     }
   }
 
+  // Human approval is decided at the end, on the files that really changed (the plan's paths can
+  // miss one): carry every rule that asks for it, whether or not the plan touches it today.
+  const approvalRules = (Array.isArray(policy.riskRules) ? policy.riskRules : [])
+    .filter((r) => r.requiresHumanApproval === true && Array.isArray(r.match) && r.match.length > 0)
+    .map((r) => ({ match: [...r.match], reason: typeof r.reason === "string" && r.reason.trim() ? r.reason.trim() : null }));
+
   const riskLevel = Math.max(suggested, riskFloor);
   // Risk-2 rules decided for their own paths above. A risk 2 raised by the Tech Lead asks for a
   // negative test when the plan touches code no such rule covers (an opt-out on infra/** must not
@@ -453,6 +460,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
+    ...(approvalRules.length > 0 ? { approvalRules } : {}),
     ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),
   };
   return { ...politica, viabilidad: verifyFeasibility(politica, validacion) };

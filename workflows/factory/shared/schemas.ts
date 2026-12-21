@@ -76,6 +76,8 @@ export function makeSharedSchemas(Schema) {
     // How long wait-ci waits for CI, and checks it requires besides the base branch's required ones.
     ciTimeout: Schema.optional(Schema.String),
     ciRequiredChecks: Schema.optional(Schema.Array(Schema.String)),
+    // Rules that ask for a human approval before merge, matched later on the real diff.
+    approvalRules: Schema.optional(Schema.Array(Schema.Struct({ match: Schema.Array(Schema.String), reason: Schema.NullOr(Schema.String) }))),
   });
 
   const CheckoutSchema = Schema.Struct({

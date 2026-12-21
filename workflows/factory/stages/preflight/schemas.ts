@@ -142,6 +142,8 @@ export function makePreflightSchemas(Schema, shared) {
     asesorias: BlockerAdviceListSchema,
     validacion: HandoffContextSchema,
     revision: Schema.NullOr(RevisionSchema),
+    // The first plan failed the lint and the Tech Lead fixed it (absent in older runs).
+    planCorregido: Schema.optional(Schema.Boolean),
   });
 
   return {

@@ -45,7 +45,17 @@ Implemented (Stages 01–03):
 2. **`implementation`** — Isolated git worktree owned by `rootRunId + branch` (supports `resumeWorktree` for rework loops) and scoped worker execution (`implement`).
 3. **`validation` (local)** — Deterministic diff & scope verifier (`verify-diff`, separates `diffBase` and `expectedHead`), complete review patch capture (`changes.patch`, including untracked files), non-shell check runner (`checks`: scripts validated against `baseSha:package.json`, `pnpm --filter <pkg> <action>`, and structured `argv` checks with canonical symlink/dangling-ancestor containment), and post-check fingerprint re-verification. Then **`draft-pr`** commits exactly the verified paths (repo hooks off: the repo's checks already ran), pushes without force and opens a draft PR with the Tech Lead's title and summary; **`wait-ci`** lets T3 watch the PR (no tokens while waiting) and reads the checks on that exact commit, requiring the base branch's required checks (rulesets and branch protection) and counting any red check. Every part is idempotent, so a replay after a crash reuses the commit, the push or the open PR.
 
-The run ends with `artifacts/final.json`, written on every way out (finished or stopped): the PR and its commit, the CI verdict with failing checks, risk, your decisions and warnings. It is the contract for whoever supervises runs; merging, staging and production stay with that supervisor, not the factory.
+The run ends with `artifacts/final.json`, written by the factory on every way out (finished or stopped) and never rewritten: the PR and its commit, the CI verdict with failing checks, risk, decisions, warnings, the factory and policy versions, and deterministic signals for measuring runs later (plan fixed by the lint, human review, CI green on the first try). `listoParaMerge` is true only with green CI and no rule asking for a human approval on the files that really changed; `bloqueosMerge` says why not. It is the contract for whoever supervises runs (an agent outside the factory); merging, staging and production stay with that supervisor.
+
+What happens to the PR afterwards goes to `outcomes.jsonl` in the run's folder, append-only:
+
+```bash
+bun run outcomes sync [rootRunId…]   # read each PR on GitHub (0 tokens): merged as delivered or with extra commits, closed, reverted
+bun run outcomes record <rootRunId> --decision approve|request_changes|close|defer [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"] [--actor supervisor|human]
+bun run outcomes show <rootRunId>
+```
+
+"Merged as delivered" comes from GitHub, never from the supervisor's word: the PR's head right before the merge must be the factory's commit.
 
 Planned stations declared in `workflows/factory/topology.json`:
 - `cleanup` in `validation`
@@ -124,6 +134,7 @@ See [`workflows/factory/policies/example.json`](workflows/factory/policies/examp
   - Guardrails (`requiresNegativeTest`, `requiresFullCheck`). A risk-2 rule asks for a negative test unless it sets `requiresNegativeTest: false`; a risk 2 raised only by the Tech Lead asks for one only when the plan touches code (content such as `.md` or `.html` is exempt). A plan that requires a negative test but allows no test file stops in Encargo (`viabilidad`), before the Taller runs. When a rule requires the full check, checks the full check provably runs (followed through `package.json` script references, stopping at any `cd`) are dropped so nothing runs twice.
   - Role & risk model routing (`models.techLead`, `models.advisor`, `workerByRisk["1" | "2"]`).
   - Repo-specific Tech Lead guidance (`contextHints`) without hardcoding trackers, wikis, or conventions into the factory.
+  - Human approval before merge: a risk rule with `requiresHumanApproval: true` (its `reason` is the motive) blocks `listoParaMerge` when the real diff touches its paths, not only when the plan did.
   - Pull requests: `prTitlePattern` (regex the PR title must match, checked before the worker runs), `ciTimeout` (`"45 minutes"` by default) and `ciRequiredChecks` (checks to wait for besides the base branch's required ones).
 - **How to configure a repo:** copy `workflows/factory/policies/example.json` to `<repo>/.t3/factory.policy.json` (versioned with the repo) or `$T3_HOME/factory/policies/<repo-name>.json` (local/private), adjust `baseBranch`, `forge`, `defaultChecks`, `fullCheck`, `riskRules`, and models, then verify with `bun test` (or `validatePolicy` in `workflows/factory/stages/preflight/apply-policy.ts`).
 

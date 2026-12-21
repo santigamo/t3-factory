@@ -167,6 +167,7 @@ export function definePreflightWorkflow(ctx) {
         { returns: schemas.VerifyResultSchema },
         Effect.sync(() => verifyHandoff(payload.project, validacion.value, repoPolicy)),
       );
+      const planCorregido = !verificacion.ok;
       if (!verificacion.ok) {
         validacion = yield* techLead.fix(validacion.thread, verificacion.errores);
         verificacion = yield* step(
@@ -336,6 +337,7 @@ export function definePreflightWorkflow(ctx) {
           ...(validacion.value.pr ? { pr: validacion.value.pr } : {}),
         },
         revision,
+        planCorregido,
       };
     }),
   );
