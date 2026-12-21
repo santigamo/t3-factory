@@ -191,8 +191,9 @@ export function extractEncargo(run) {
     .filter((l) => l.trim())
     .map((l) => l.replace(/^#{1,6}\s+/, ""));
   let preview = lines.slice(0, ENCARGO_PREVIEW_LINES).join("\n");
-  if (preview.length > ENCARGO_PREVIEW_CHARS) preview = `${preview.slice(0, ENCARGO_PREVIEW_CHARS).trimEnd()}…`;
-  const cut = lines.length > ENCARGO_PREVIEW_LINES || preview.endsWith("…");
+  const tooLong = preview.length > ENCARGO_PREVIEW_CHARS;
+  if (tooLong) preview = `${preview.slice(0, ENCARGO_PREVIEW_CHARS).trimEnd()}…`;
+  const cut = lines.length > ENCARGO_PREVIEW_LINES || tooLong;
   return { text, launchedBy, preview, cut, lineCount: text.split("\n").length };
 }
 

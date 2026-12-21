@@ -114,7 +114,8 @@ function Encargo({ run }) {
           </>
         )}
       </div>
-      <p className="line-clamp-6 text-[13px] leading-relaxed whitespace-pre-line text-foreground/90">{enc.preview}</p>
+      {/* The preview is already bounded (6 lines, 600 characters): shown whole, never clipped by CSS. */}
+      <p className="text-[13px] leading-relaxed whitespace-pre-line text-foreground/90">{enc.preview}</p>
       {enc.cut && (
         <Button variant="ghost" size="xs" className="-ml-2 w-fit text-muted-foreground" onClick={() => setOpen(true)}>
           Ver el encargo entero
@@ -126,11 +127,11 @@ function Encargo({ run }) {
             <SheetTitle>Encargo</SheetTitle>
             <SheetDescription>
               {meta ? `${meta} · ` : ""}
-              {fmtNum(enc.lineCount)} líneas ·{" "}
-              <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setRaw((r) => !r)}>
-                {raw ? "ver con formato" : "ver el texto tal cual"}
-              </button>
+              {enc.lineCount} {enc.lineCount === 1 ? "línea" : "líneas"}
             </SheetDescription>
+            <Button variant="ghost" size="xs" className="-ml-2 w-fit text-muted-foreground" onClick={() => setRaw((r) => !r)}>
+              {raw ? "Ver con formato" : "Ver el texto tal cual"}
+            </Button>
           </SheetHeader>
           <div className="min-h-0 flex-1 overflow-auto p-4 text-[13px] leading-relaxed">
             {raw ? (
@@ -452,7 +453,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
           )}
         </div>
         <h1 className="text-[15px] leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
-        <Encargo run={run} />
+        <Encargo key={run.runId} run={run} />
         <Ficha run={run} />
         {reason && (
           <p

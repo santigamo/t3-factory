@@ -66,7 +66,7 @@ export function MiniMarkdown({ text }) {
       if (bullet) {
         const ordered = bullet[2] !== undefined;
         if (!list || list.ordered !== ordered) {
-          list = { ordered, items: [] };
+          list = { ordered, start: ordered ? Number(bullet[2]) : 1, items: [] };
           blocks.push({ type: "list", list });
         }
         list.items.push({ depth: bullet[1].length >= 2 ? 1 : 0, text: bullet[3], key: i });
@@ -85,7 +85,12 @@ export function MiniMarkdown({ text }) {
         ) : b.type === "list" ? (
           React.createElement(
             b.list.ordered ? "ol" : "ul",
-            { key: bi, className: cn("flex flex-col gap-1 pl-4", b.list.ordered ? "list-decimal" : "list-disc") },
+            {
+              key: bi,
+              className: cn("flex flex-col gap-1 pl-4", b.list.ordered ? "list-decimal" : "list-disc"),
+              // A numbered list split by a blank line or a nested bullet keeps counting from where it was.
+              ...(b.list.ordered && b.list.start !== 1 ? { start: b.list.start } : {}),
+            },
             b.list.items.map((it) => (
               <li key={it.key} className={it.depth ? cn("ml-4", !b.list.ordered && "list-[circle]") : undefined}>
                 {inline(it.text, it.key)}

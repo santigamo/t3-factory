@@ -38,6 +38,14 @@ describe("extractEncargo: the brief as it was sent", () => {
     expect(enc.cut).toBe(true);
   });
 
+  test("a short brief that ends in an ellipsis is not taken as cut", () => {
+    expect(extractEncargo({ input: { task: "Revisa esto…" } }).cut).toBe(false);
+  });
+
+  test("a long launchedBy is capped", () => {
+    expect(extractEncargo({ input: { task: "a", launchedBy: "x".repeat(200) } }).launchedBy).toHaveLength(80);
+  });
+
   test("launchedBy is shown only when it is a non-empty string", () => {
     expect(extractEncargo({ input: { task: "a", launchedBy: "  supervisor " } }).launchedBy).toBe("supervisor");
     expect(extractEncargo({ input: { task: "a", launchedBy: "" } }).launchedBy).toBeNull();
@@ -48,14 +56,21 @@ describe("extractEncargo: the brief as it was sent", () => {
 describe("the run detail shows the brief before the Tech Lead's reading", () => {
   test("Encargo renders above Ficha, and the Ficha no longer hides a copy of the task", () => {
     const src = read("apps/factory-ui/src/components/RunDetail.jsx");
-    expect(src.indexOf("<Encargo run={run} />")).toBeGreaterThan(0);
-    expect(src.indexOf("<Encargo run={run} />")).toBeLessThan(src.indexOf("<Ficha run={run} />"));
+    expect(src.indexOf("<Encargo key={run.runId} run={run} />")).toBeGreaterThan(0);
+    expect(src.indexOf("<Encargo key={run.runId} run={run} />")).toBeLessThan(src.indexOf("<Ficha run={run} />"));
     const ficha = src.slice(src.indexOf("function Ficha("), src.indexOf("function StepLine("));
     expect(ficha).not.toContain("input?.task");
     // Encargo does not wait for the ficha: its only guard is having a task.
     const encargo = src.slice(src.indexOf("function Encargo("), src.indexOf("function Ficha("));
     expect(encargo).toContain("if (!enc) return null;");
     expect(encargo).not.toContain("extractFicha");
+    // Nothing clips the preview behind the button's back, and the format toggle is not part of the
+    // dialog's accessible description.
+    expect(encargo).not.toContain("line-clamp");
+    expect(encargo).toContain("{enc.cut && (");
+    const desc = encargo.slice(encargo.indexOf("<SheetDescription>"), encargo.indexOf("</SheetDescription>"));
+    expect(desc).not.toContain("<button");
+    expect(desc).not.toContain("<Button");
   });
 
   test("UI launches say who launched them, and the payload accepts it", () => {
@@ -78,5 +93,18 @@ describe("MiniMarkdown for briefs", () => {
     const out = html("1. uno\n2. dos\n- viñeta");
     expect(out).toContain('<ol class="flex flex-col gap-1 pl-4 list-decimal"><li>uno</li><li>dos</li></ol>');
     expect(out).toContain('<ul class="flex flex-col gap-1 pl-4 list-disc"><li>viñeta</li></ul>');
+  });
+
+  test("a numbered list split by a blank line or a nested bullet keeps its numbers", () => {
+    const out = html("1. uno\n\n2. dos\n  - detalle\n3) tres");
+    expect(out).toContain('<ol class="flex flex-col gap-1 pl-4 list-decimal"><li>uno</li></ol>');
+    expect(out).toContain('<ol class="flex flex-col gap-1 pl-4 list-decimal" start="2"><li>dos</li></ol>');
+    expect(out).toContain('start="3"><li>tres</li></ol>');
+  });
+
+  test("a # inside a fenced block stays code", () => {
+    const out = html("```\n# no es título\n```");
+    expect(out).toContain("# no es título</pre>");
+    expect(out).not.toContain("font-semibold");
   });
 });
