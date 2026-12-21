@@ -217,6 +217,7 @@ describe("the stage", () => {
     for (const l of log) expect(l.spec).toMatchObject({ project: dir });
     expect(log.every((l) => l.spec.workspace === undefined)).toBe(true);
     expect(log[1].spec.brief).not.toContain("SUM IS WRONG");
+    expect(log[1].spec.brief).toContain("Si piden otro formato de informe");
     expect(log[2].spec.brief).toContain("SUM IS WRONG");
     // The verifier does not know who said it.
     expect(log[2].spec.brief).not.toContain("asiento");
