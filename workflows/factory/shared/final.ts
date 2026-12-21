@@ -135,7 +135,9 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? iteration === 1 && ciResult.verdict === "passing" : null,
     },
     decisiones,
-    arregloChecks: arregloChecks ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true } : null,
+    arregloChecks: arregloChecks
+      ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
+      : null,
     avisos: validation?.avisos || [],
   };
 }

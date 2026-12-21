@@ -20,11 +20,6 @@ function sandbox() {
   fs.writeFileSync(path.join(dir, "flaky.js"), "const fs=require('fs');if(!fs.existsSync('.ran')){fs.writeFileSync('.ran','1');console.log('timeout in services/reader/x.test.ts');process.exit(1)}");
   fs.writeFileSync(path.join(dir, "always.js"), "console.error('FAIL services/reader/slow.test.ts > took too long');process.exit(1)");
   fs.writeFileSync(path.join(dir, "ok.js"), "process.exit(0)");
-  // Wrapper: exits 75 (lock not released) when asked, otherwise runs the check it wraps.
-  fs.writeFileSync(
-    path.join(dir, "wrap.js"),
-    "const {spawnSync}=require('child_process');if(process.env.WRAP_INFRA){process.exit(75)}console.log('via-wrapper '+process.argv.slice(2).join(' '));const r=spawnSync(process.argv[2],process.argv.slice(3),{stdio:'inherit'});process.exit(r.status??1)",
-  );
   return dir;
 }
 const sc = (label: string, script: string, extra = {}) => ({ label, bin: BIN, args: [script], ...extra });
@@ -88,7 +83,9 @@ describe("runChecks retries before anyone looks", () => {
     expect(res.results[0]).toMatchObject({ kind: "failed", retried: true });
     expect(pauseReason(res)).toBeNull();
     // Unless the Taller already judged it not its change's doing: then it pauses.
-    expect(pauseReason(res, { ajeno: true })).toContain("no lo causa este cambio");
+    expect(pauseReason(res, { ajeno: { command: res.results[0].command, fingerprint: "fp" } })).toContain("no lo causa este cambio");
+    // The judgment was about another check: this one failing is the change's, the run stops.
+    expect(pauseReason(res, { ajeno: { command: "otro check", fingerprint: "fp" } })).toBeNull();
   });
 
   test("the wrapper runs the check and its infra code pauses without a retry", async () => {
@@ -122,21 +119,37 @@ describe("the Taller fixes a failed check once", () => {
     expect(f).toContain("`pnpm run check`");
     expect(f).toContain("sin tocar el check");
     expect(f).toContain("checkAjeno: true");
+    // Foreign means "implementado" with no blockers; a broken file outside the scope is "bloqueado", not foreign.
+    expect(f).toContain('`estado: "implementado"`, `bloqueos: []`, `checkAjeno: true`');
+    expect(f).toContain('no es ajeno: devuelve `estado: "bloqueado"`');
     expect(f.endsWith("END")).toBe(true);
-    expect(f.length).toBeLessThan(3800);
+    expect(f.length).toBeLessThan(4000);
+    // Both streams of a noisy failure reach the Taller whole.
+    const noisy = failureOf({ command: "c", stdoutTail: `STDOUT-START${"o".repeat(3000)}`, stderrTail: "e".repeat(5000) });
+    expect(checksFixFinding(noisy).endsWith(noisy.log)).toBe(true);
+    expect(noisy.log).toContain("o".repeat(1000));
   });
 
   test("validation returns checks_failed only on the first attempt; the factory loops once and freezes", () => {
     const val = read("workflows/factory/stages/validation/workflow.ts");
     expect(val).toContain('if (failed?.kind === "failed" && attempt === 1) {');
-    expect(val).toContain("pauseReason(res, { ajeno: payload.ajeno === true })");
+    expect(val).toContain("pauseReason(res, { ajeno })");
+    // "Not my doing" only counts on the worktree the Taller left untouched.
+    expect(val).toContain("const ajeno = payload.ajeno && payload.ajeno.fingerprint === diff.fingerprint ? payload.ajeno : null;");
     expect(val).toContain("if (pause) throw new Error(pause);");
     const fac = read("workflows/factory.ts");
     expect(fac).toContain('if (val.value.status === "checks_failed") {');
     expect(fac.match(/runStage\(\s*"implementation-fix"/g)).toHaveLength(1);
     expect(fac).toContain("resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)]");
     expect(fac).toContain("const ajeno = impl.value.worker?.checkAjeno === true;");
-    expect(fac).toContain('runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...(ajeno ? { ajeno: true } : {}) }');
+    expect(fac).toContain("const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};");
+    expect(fac).toContain('runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...ajenoPayload }');
+    expect(fac).toContain("const firstFingerprint = val.value.fingerprintAfter;");
+    expect(fac).toContain("if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };");
+    // On the fix pass, "foreign" wins over "blocked": the run pauses for a human instead of stopping.
+    const imp = read("workflows/factory/stages/implementation/workflow.ts");
+    expect(imp).toContain('const ajenoBloqueado = (payload.attempt ?? 1) > 1 && res.value.checkAjeno === true && res.value.estado === "bloqueado";');
+    expect(imp).toContain('if (res.value.estado === "bloqueado" && !ajenoBloqueado) {');
   });
 });
 
@@ -197,6 +210,7 @@ describe("recovery details", () => {
     const r = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: {} }, arregloChecks: { command: "pnpm run check" }, validation: { checks: { ok: true, results: [{ command: "pnpm run check:fast", ok: true, flaky: true }] } } });
     expect(r.arregloChecks).toEqual({ command: "pnpm run check", ajeno: false });
     expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: { politica: {} }, arregloChecks: { command: "c", ajeno: true } }).arregloChecks.ajeno).toBe(true);
+    expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: {} }, arregloChecks: { command: "c", ajeno: false, tocoWorktree: true } }).arregloChecks).toEqual({ command: "c", ajeno: false, tocoWorktree: true });
     expect(r.senales.arregloChecks).toBe(true);
     expect(r.senales.checksInestables).toEqual(["pnpm run check:fast"]);
     const runs = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-sum-"));
@@ -257,5 +271,29 @@ describe("the UI with two passes and a paused check", () => {
     const model = buildListModel([{ runId: "a", status: "paused", reason: "infraestructura", startedAt: "2026-12-21T10:00:00Z" }], { tab: "active" });
     expect(model.groups.map((g) => g.head.runId)).toEqual(["a"]);
     expect(statusLine({ status: "paused", reason: "infraestructura: lock" })).toContain("se puede reanudar");
+  });
+});
+
+// Effect's Struct drops undeclared fields: a field the recovery needs must be declared on every schema it crosses.
+describe("recovery fields are declared", () => {
+  const rec = (kind: string) => Object.assign((...args: unknown[]) => ({ kind, args }), { kind });
+  const Schema = new Proxy({}, { get: (_t, k) => rec(String(k)) }) as any;
+  const fields = (s: any) => s.args[0];
+  test("worker, implementation and validation schemas", async () => {
+    const { makeImplementationSchemas } = await import("../workflows/factory/stages/implementation/schemas.ts");
+    const { makeValidationSchemas } = await import("../workflows/factory/stages/validation/schemas.ts");
+    const imp = makeImplementationSchemas(Schema, {}, {});
+    const val = makeValidationSchemas(Schema, {}, imp);
+    expect(fields(imp.WorkerResultSchema).checkAjeno).toMatchObject({ kind: "optional" });
+    expect(fields(imp.ImplementationPayloadSchema).attempt).toMatchObject({ kind: "optional" });
+    const vp = fields(val.ValidationPayloadSchema);
+    expect(vp.attempt).toMatchObject({ kind: "optional" });
+    expect(Object.keys(fields(vp.ajeno.args[0])).sort()).toEqual(["command", "fingerprint"]);
+    const kind = fields(val.CheckItemSchema).kind.args[0];
+    expect(kind.args[0]).toEqual(expect.arrayContaining(["infra", "failed", "outside"]));
+    for (const k of ["retried", "flaky", "wrapped"]) expect(fields(val.CheckItemSchema)[k]).toBeDefined();
+    const res = fields(val.ValidationResultSchema);
+    expect(res.arreglar).toBeDefined();
+    expect(JSON.stringify(res.status)).toContain("checks_failed");
   });
 });

@@ -146,8 +146,8 @@ T3.workflow(
     });
     if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout });
 
-    // A check failed on the files this run changed: back to the Taller once, in the same worktree,
-    // with the check's log, and Pruebas again. Nothing was published yet (checks run before draft-pr).
+    // A check failed twice: back to the Taller once, in the same worktree, with the check's log, and
+    // Pruebas again. Nothing was published yet (checks run before draft-pr).
     let arregloChecks = null;
     if (val.value.status === "checks_failed") {
       arregloChecks = { command: val.value.arreglar?.command || "?" };
@@ -155,6 +155,7 @@ T3.workflow(
         appendEventOnce(rootRunId, `${run.id}:checks.fix`, "factory.checks_fix", { iteration, command: arregloChecks.command }),
       );
       const first = impl.value;
+      const firstFingerprint = val.value.fingerprintAfter;
       impl = yield* runStage(
         "implementation-fix",
         implementation,
@@ -165,16 +166,20 @@ T3.workflow(
       // The negative test written in the first pass is still in the worktree: keep it if the fix forgot it.
       impl = { ...impl, value: keepNegativeTest(impl.value, first) };
       yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
-      // The Taller judged the failure not its doing: if it fails again the run pauses, it does not stop.
+      // The Taller judged the failure not its doing: if the same check fails again on the untouched
+      // worktree the run pauses, it does not stop.
       const ajeno = impl.value.worker?.checkAjeno === true;
       if (ajeno) arregloChecks = { ...arregloChecks, ajeno: true };
-      val = yield* runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...(ajeno ? { ajeno: true } : {}) }, {
+      const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};
+      val = yield* runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...ajenoPayload }, {
         rootRunId,
         runId: run.id,
         stage: "validation",
         label: "Pruebas (tras el arreglo)",
       });
       if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout, arregloChecks });
+      // Said "not my doing" but changed the worktree anyway: the report says what happened, not what it claimed.
+      if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };
     }
     // The run is about its PR: link it so T3 shows it on the run.
     if (val.value.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.value.publish.prUrl);

@@ -86,7 +86,9 @@ function stepStatus(def, live, result, run, ctx) {
   // T3 marks the open wait (or the running step) as failed when the run is cancelled.
   if (live.status === "cancelled" || cancelled) return "cancelled";
   // A step that failed to pause its run (a check the machine could not run) waits to be resumed.
-  if (live.status === "failed" && ctx.stagePaused && isRunActive(run)) return "paused";
+  // A stage child opened on its own is paused itself (it has no child for the stage).
+  const paused = ctx.stagePaused || (run?.status === "paused" && !ctx.stageHasChild);
+  if (live.status === "failed" && paused && isRunActive(run)) return "paused";
   if (["failed", "stopped"].includes(live.status)) return "failed";
   return live.status || "pending";
 }
@@ -272,7 +274,7 @@ export function buildRunTrace(run, topology) {
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
-      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused", stageDetail: childByStage[stage.id]?.detail });
+      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused", stageHasChild: Boolean(childByStage[stage.id]), stageDetail: childByStage[stage.id]?.detail });
       steps.push({
         id: def.id,
         label: stepLabel(def.id),

@@ -70,12 +70,13 @@ export function writeChecksSummary(rootRunId, iteration, res) {
 
 // Failures that are not the change's pause the run instead of ending it: the machine could not run the
 // check, it ran out of time after a long run, or the Taller judged it not its doing and it failed again.
-export function pauseReason(res, { ajeno = false } = {}) {
+// \`ajeno\` is the Taller's judgment on one command; it only counts for that command.
+export function pauseReason(res, { ajeno = null } = {}) {
   if (res.ok) return null;
   const f = res.results.find((r) => !r.ok);
   if (f?.kind === "infra") return `infraestructura: el check \`${f.command}\` no pudo correr (exit ${f.exitCode ?? "sin arrancar"}). Reanuda el run cuando la máquina esté libre.`;
   if (f?.kind === "outside") return `el check \`${f.command}\` agotó su tiempo tras una ejecución larga: parece lentitud de la máquina. Revisa el log y reanuda el run.`;
-  if (f?.kind === "failed" && ajeno) return `el check \`${f.command}\` sigue fallando y el Taller juzgó que no lo causa este cambio: revisa el log y el informe del arreglo, y reanuda o cancela el run.`;
+  if (f?.kind === "failed" && ajeno && f.command === ajeno.command) return `el check \`${f.command}\` sigue fallando y el Taller juzgó que no lo causa este cambio: revisa el log y el informe del arreglo, y reanuda o cancela el run.`;
   return null;
 }
 
@@ -138,10 +139,12 @@ export function defineValidationWorkflow(ctx) {
       }
 
       // 3b. Run required policy checks asynchronously with bounded tails. A failure that is not the
-      // change's (infrastructure, or outside its files even after one retry) fails the step: T3 pauses
-      // the run and `t3 workflow resume` runs the checks again. The result is journaled only when the
-      // checks pass or fail on the change itself.
+      // change's (infrastructure, a timeout after a long run, or one the Taller judged foreign) fails the
+      // step: T3 pauses the run and `t3 workflow resume` runs the checks again. Otherwise the result is
+      // journaled and a failure goes back to the Taller (first attempt) or stops the run.
       const attempt = payload.attempt ?? 1;
+      // The Taller's "not my doing" counts only if it really left the worktree as it was.
+      const ajeno = payload.ajeno && payload.ajeno.fingerprint === diff.fingerprint ? payload.ajeno : null;
       const checks = yield* step(
         "checks",
         { returns: schemas.ChecksResultSchema },
@@ -154,7 +157,7 @@ export function defineValidationWorkflow(ctx) {
               logPrefix: attempt > 1 ? `a${attempt}-` : "",
             });
             writeChecksSummary(rootRunId, iteration, res);
-            const pause = pauseReason(res, { ajeno: payload.ajeno === true });
+            const pause = pauseReason(res, { ajeno });
             if (pause) throw new Error(pause);
             return res;
           },

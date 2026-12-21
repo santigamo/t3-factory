@@ -65,16 +65,21 @@ export function defineImplementationWorkflow(ctx) {
           threadId: res.thread?.threadId || null,
         });
       });
-      if (res.value.estado === "bloqueado") {
+      // On a check-fix pass, "not my doing" wins over "blocked": the run pauses for a human instead of stopping.
+      const ajenoBloqueado = (payload.attempt ?? 1) > 1 && res.value.checkAjeno === true && res.value.estado === "bloqueado";
+      if (res.value.estado === "bloqueado" && !ajenoBloqueado) {
         return yield* stop(
           `Worker bloqueado: ${(res.value.bloqueos || []).join(" | ") || res.value.resumen}`,
         );
       }
+      const worker = ajenoBloqueado
+        ? { ...res.value, estado: "implementado", bloqueos: [], resumen: `${res.value.resumen} (bloqueos: ${(res.value.bloqueos || []).join(" | ")})` }
+        : res.value;
 
       return {
         checkout,
         workerThread: res.thread,
-        worker: res.value,
+        worker,
       };
     }),
   );

@@ -1314,7 +1314,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         current = {"stage": stage_id, "step": waits[0]["name"]}
 
     # A run waiting on a child that paused (a check the machine could not run) is paused itself.
-    paused_child = next((c for c in run.get("children") or [] if c.get("status") == "paused"), None)
+    paused_child = next((c for c in children if c.get("status") == "paused"), None)
     status = "paused" if paused_child and run.get("status") in ("running", "waiting") else run.get("status")
     result = run.get("result") if isinstance(run.get("result"), dict) else {}
     changed = (((result.get("validation") or {}).get("diff") or {}).get("changedPaths")) or []

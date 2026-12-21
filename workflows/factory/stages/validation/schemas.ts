@@ -43,8 +43,9 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     pr: Schema.optional(shared.PrTextSchema),
     // 2 for the run of Pruebas after the Taller fixed a failed check (artifacts of the first stay).
     attempt: Schema.optional(Schema.Number),
-    // The Taller judged the failed check not to be its change's doing: failing again pauses instead of stopping.
-    ajeno: Schema.optional(Schema.Boolean),
+    // The Taller judged this failed check not its change's doing, on this worktree: if the same check
+    // fails again on an unchanged worktree the run pauses instead of stopping.
+    ajeno: Schema.optional(Schema.Struct({ command: Schema.String, fingerprint: Schema.String })),
   });
 
   const PublishResultSchema = Schema.Struct({

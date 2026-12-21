@@ -2,7 +2,7 @@
 // (<runs>/<rootRunId>/outcomes.jsonl) that final.json never absorbs. Three writers:
 // - "forge": a deterministic read of the PR on GitHub (scripts/outcomes.ts sync, 0 tokens);
 // - "supervisor": the agent that runs the factory, when it acts on the PR;
-// - "human": Santi, when he wants to leave his own verdict.
+// - "human": the person who owns the repo, leaving their own verdict.
 // "Merged as is" is never taken from the supervisor's word: the forge record compares the PR's head
 // right before the merge with the commit the factory delivered (the merge commit would mislead
 // with squash or rebase).
@@ -46,7 +46,7 @@ export function appendOutcome(rootRunId, record, runsRoot = undefined) {
   return line;
 }
 
-// A supervisor's or Santi's decision on the PR. Validated so the log stays analysable.
+// A supervisor's or the human's decision on the PR. Validated so the log stays analysable.
 export function decisionRecord({ actor, actorId = null, decision, reasonCode = null, note = null, final }) {
   if (!ACTORS.includes(actor)) throw new Error(`actor debe ser ${ACTORS.join(" | ")}`);
   if (!DECISIONS.includes(decision)) throw new Error(`decision debe ser ${DECISIONS.join(" | ")}`);

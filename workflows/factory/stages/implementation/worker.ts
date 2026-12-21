@@ -5,7 +5,7 @@ function buildWorkerPrompt(payload, checkout) {
     ? revision.decisiones
         .map(
           (d) =>
-            `- [${d.id}] ${d.pregunta} -> **${d.respuesta}**${d.personalizada ? " (respuesta propia de Santi, no era una de las opciones)" : ""}${d.nota ? ` (nota: ${d.nota})` : ""}`,
+            `- [${d.id}] ${d.pregunta} -> **${d.respuesta}**${d.personalizada ? " (respuesta propia del humano, no era una de las opciones)" : ""}${d.nota ? ` (nota: ${d.nota})` : ""}`,
         )
         .join("\n")
     : "- Ninguna decisión humana adicional.";

@@ -420,8 +420,8 @@ export function classifyFailure(outcome, { infraExitCodes = [], noRetryAfterMs =
 
 // What the Taller sees: the end of each stream, so a noisy stderr cannot hide stdout's errors.
 export function failureOf(item) {
-  const out = String(item.stdoutTail || "").trim().slice(-2000);
-  const err = String(item.stderrTail || "").trim().slice(-2000);
+  const out = String(item.stdoutTail || "").trim().slice(-1500);
+  const err = String(item.stderrTail || "").trim().slice(-1500);
   const log = [out, err].filter(Boolean).join("\n--- stderr ---\n");
   return { kind: item.kind || "config", command: item.command, log };
 }
@@ -473,14 +473,15 @@ async function execCheck({ politica, overrides, command, cwd, bin, args, timeout
   return toItem(second, { retried: true, kind: classifyFailure(second, ctx), durationMs: first.durationMs + second.durationMs });
 }
 
-// What the Taller gets when a check failed on its change: the command and the end of its log.
+// What the Taller gets when a check failed twice: the command and the end of its log (both streams fit).
 export function checksFixFinding(arreglar) {
   return (
     `El check \`${arreglar?.command || "?"}\` falló dos veces seguidas tras tu cambio. El worktree ya tiene tu cambio de la pasada anterior. ` +
     `Lee el log y decide si lo causa tu cambio. Si lo causa, arréglalo ahí dentro de allowedPaths, sin tocar el check, su configuración ni debilitar tests, ` +
     `vuelve a correrlo si puedes y, si ya habías escrito la prueba negativa, mantenla y vuelve a declararla en \`pruebaNegativa\`. ` +
-    `Si no tiene que ver con tu cambio (un test ajeno lento o roto, un fallo de la máquina), no toques nada, devuelve \`checkAjeno: true\` y explica en \`resumen\` por qué. ` +
-    `Final del log:\n${String(arreglar?.log || "").slice(-3000)}`
+    `Si tu cambio rompe algo fuera de allowedPaths (un test o un llamador que habría que actualizar), no es ajeno: devuelve \`estado: "bloqueado"\` con el archivo y el motivo en \`bloqueos\`, sin \`checkAjeno\`. ` +
+    `Solo si no tiene que ver con tu cambio (un test ajeno lento o roto, un fallo de la máquina), no toques nada y devuelve \`estado: "implementado"\`, \`bloqueos: []\`, \`checkAjeno: true\` y en \`resumen\` por qué. ` +
+    `Final del log:\n${String(arreglar?.log || "").slice(-3100)}`
   );
 }
 

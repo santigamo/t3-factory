@@ -441,6 +441,18 @@ class PausedSummary(unittest.TestCase):
         self.assertEqual(ids, [("pre-check", "1"), ("implementation", "4")])
         kids.append({"workflow": "validation", "startedAt": "5", "status": "running"})
         self.assertEqual([c["startedAt"] for c in server._current_children(kids)], ["1", "4", "5"])
+        # Through the summary: the stage track has one validation, and the paused one counts only if current.
+        kids[2]["status"] = "paused"
+        run = {"runId": "r", "status": "waiting", "input": {"project": "/x/repo", "task": "t"}, "steps": [], "children": kids}
+        s = server.summarize_run(run)
+        self.assertEqual([(st["id"], st["startedAt"]) for st in s["stages"]], [("preflight", "1"), ("implementation", "4"), ("validation", "5")])
+        self.assertEqual(s["status"], "waiting")
+
+    def test_running_child_points_at_its_running_step_not_an_old_failure(self):
+        run = {"runId": "r", "status": "running", "input": {"project": "/x/repo", "task": "t"}, "steps": [],
+               "children": [{"workflow": "validation", "status": "running", "steps": [
+                   {"name": "checks", "status": "running"}, {"name": "draft-pr", "status": "failed"}]}]}
+        self.assertEqual(server.summarize_run(run)["current"], {"stage": "validation", "step": "checks"})
 
     def test_rebuilt_checks_read_the_pass_and_retry_logs(self):
         import tempfile
@@ -455,10 +467,16 @@ class PausedSummary(unittest.TestCase):
                 (d / "events.jsonl").write_text(json.dumps(ev) + "\n")
                 for name, body in [("1-check.log", "FIRST PASS"), ("a2-1-check.log", "SECOND"), ("a2-1-check-retry.log", "SECOND RETRY")]:
                     (d / "artifacts" / "checks" / name).write_text(f"COMMAND: x\n\n--- STDOUT ---\n{body}\n\n--- STDERR ---\n{body}\n")
-                got = server._checks_from_events("root1", "child2")
-                tail = got["results"][0].get("stderrTail", "") + got["results"][0].get("stdoutTail", "")
-                self.assertIn("SECOND RETRY", tail)
-                self.assertNotIn("FIRST PASS", tail)
+                for order in (lambda xs: xs, lambda xs: list(reversed(xs))):
+                    real = server.list_run_artifacts
+                    server.list_run_artifacts = lambda rid, real=real, order=order: order(real(rid))
+                    try:
+                        got = server._checks_from_events("root1", "child2")
+                    finally:
+                        server.list_run_artifacts = real
+                    tail = got["results"][0].get("stderrTail", "") + got["results"][0].get("stdoutTail", "")
+                    self.assertIn("SECOND RETRY", tail)
+                    self.assertNotIn("FIRST PASS", tail)
             finally:
                 server.FACTORY_RUNS_DIR = old
 

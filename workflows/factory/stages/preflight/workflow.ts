@@ -279,7 +279,7 @@ export function definePreflightWorkflow(ctx) {
         });
       });
       // 1c'. Fuera de alcance: nobody is asked here. The run ends in Encargo and the reason goes to the
-      // supervisor (final.json), who decides whether to ask Santi, split it, answer it or drop it.
+      // supervisor (final.json), who decides whether to ask the human, split it, answer it or drop it.
       if (devuelta && validacion.value.fueraDeAlcance) {
         const { partes, ...rest } = validacion.value.fueraDeAlcance;
         const fuera = Array.isArray(partes) && partes.length ? { ...rest, partes } : rest;
