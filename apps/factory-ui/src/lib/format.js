@@ -88,7 +88,17 @@ function ciStep(steps) {
   const last = readings[readings.length - 1] || null;
   const verdict = asParsed(last?.result)?.verdict;
   const running = subs.some((s) => s.status === "running");
-  const status = running ? "running" : CI_BAD_VERDICTS.has(verdict) ? "failed" : last ? "completed" : subs[subs.length - 1].status;
+  const lastSub = subs[subs.length - 1];
+  // Green only with a final good reading; a wait that ended without one (cancelled, failed) is not done.
+  const status = running
+    ? "running"
+    : CI_BAD_VERDICTS.has(verdict)
+      ? "failed"
+      : verdict === "passing" || verdict === "none"
+        ? "completed"
+        : ["failed", "cancelled"].includes(lastSub.status)
+          ? lastSub.status
+          : "stopped";
   const starts = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
   const ends = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
   const startMs = starts.length ? Math.min(...starts) : NaN;

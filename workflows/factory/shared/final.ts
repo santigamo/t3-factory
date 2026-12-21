@@ -17,7 +17,7 @@ function readArtifactJson(rootRunId, relPath) {
   }
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null }) {
   const politica = preflight?.politica || null;
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
     id: d.id,
@@ -28,6 +28,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
   }));
   const publish = validation?.publish || pr;
   const ciResult = validation?.ci || ci;
+  const changedPaths = validation?.diff?.changedPaths || diff?.changedPaths || [];
   return {
     schemaVersion: FINAL_SCHEMA_VERSION,
     rootRunId,
@@ -40,7 +41,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     baseBranch: checkout?.baseBranch || politica?.baseBranch || null,
     baseSha: checkout?.baseSha || null,
     worktreePath: checkout?.path || null,
-    changedPaths: validation?.diff?.changedPaths || [],
+    changedPaths,
     pr: publish
       ? { number: publish.prNumber, url: publish.prUrl, draft: publish.draft, branch: publish.branch, commitSha: publish.commitSha, title: publish.title }
       : null,
@@ -55,10 +56,13 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
 // On a stop the child's result is gone: read what draft-pr and wait-ci left on disk.
 export function writeFinalReport(args) {
   const iteration = args.iteration ?? 1;
+  const read = (name) => readArtifactJson(args.rootRunId, scopedArtifactPath(name, { iteration }));
   const report = buildFinalReport({
     ...args,
-    pr: args.pr ?? readArtifactJson(args.rootRunId, scopedArtifactPath("pr.json", { iteration })),
-    ci: args.ci ?? readArtifactJson(args.rootRunId, scopedArtifactPath("ci.json", { iteration })),
+    pr: args.pr ?? read("pr.json"),
+    ci: args.ci ?? read("ci.json"),
+    diff: args.diff ?? read("diff.json"),
+    checkout: args.checkout ?? read("checkout.json"),
   });
   writeArtifact(args.rootRunId, scopedArtifactPath("final.json", { iteration }), report);
   return report;

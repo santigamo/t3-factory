@@ -4,19 +4,21 @@
 // are reused. Repo hooks never run here: the repo's own checks already ran in `checks`, and hooks
 // (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
 import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
 import { git, gitBuf, gitTry, splitNullPaths } from "../../shared/git.ts";
 import { describeFindings, diffFindings, sensitivePathFindings, textFindings } from "../../shared/publish-guard.ts";
 
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
 
-function gitIn(cwd, args, { input, timeout = 30000 } = {}) {
+function gitIn(cwd, args, { input, timeout = 30000, env = GIT_ENV } = {}) {
   return execFileSync("git", [...NO_HOOKS, ...args], {
     cwd,
     input,
     timeout,
-    env: GIT_ENV,
-    maxBuffer: 20 * 1024 * 1024,
+    env,
+    maxBuffer: 50 * 1024 * 1024,
     stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
   });
 }
@@ -45,25 +47,36 @@ function sameSet(a, b) {
   return sa.size === sb.size && [...sa].every((x) => sb.has(x));
 }
 
-function changedSince(cwd, from, to = null) {
-  const args = ["diff", "--name-only", "-z", "--no-renames", from];
-  if (to) args.push(to);
-  else args.splice(1, 0, "--cached");
-  return splitNullPaths(gitBuf(cwd, args, 30000));
+// Everything that leaves the machine as text: checked before the first commit, so a leak never
+// reaches a commit message, a pushed branch or a PR.
+export function publishedTextFindings({ title, summary, branch, body }) {
+  return [
+    ...textFindings(title, "título del PR", { prose: true }),
+    ...textFindings(summary, "resumen del PR", { prose: true }),
+    ...textFindings(body, "cuerpo del PR", { prose: true }),
+    ...textFindings(branch, "nombre de la rama"),
+  ];
 }
 
-// Commit this iteration's verified change on top of `expectedHead`.
+// Commit this iteration's verified change on top of `expectedHead`. Staging happens in a private
+// index, so a failure or a crash before the commit leaves the worktree's own index as it was (the
+// replay then sees the same fingerprint the checks saw).
 // `currentFingerprint()` recomputes the workspace fingerprint (only meaningful before committing).
-export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, summary, rootRunId, iteration, fingerprint, currentFingerprint }) {
+export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, summary, branch = "", body = "", rootRunId, iteration, fingerprint, currentFingerprint }) {
+  const textLeaks = publishedTextFindings({ title, summary, branch, body });
+  if (textLeaks.length) throw new Error(`No se publica: ${describeFindings(textLeaks)}.`);
   const head = git(cwd, ["rev-parse", "HEAD"]);
   if (head !== expectedHead) {
     // Replay after a crash: HEAD is already this run's commit for this iteration, on top of expectedHead.
     const parent = gitTry(cwd, ["rev-parse", "HEAD^"]).stdout;
     const t = trailersOf(git(cwd, ["log", "-1", "--format=%B", "HEAD"]));
-    const clean = git(cwd, ["status", "--porcelain"]) === "";
-    if (parent === expectedHead && t["Factory-Run"] === rootRunId && t["Factory-Iteration"] === String(iteration) && clean
-      && sameSet(changedSince(cwd, expectedHead, "HEAD"), changedPaths)) {
-      return { commitSha: head, reused: true };
+    if (parent === expectedHead && t["Factory-Run"] === rootRunId && t["Factory-Iteration"] === String(iteration)) {
+      // A crash right after the commit leaves the worktree's index behind it: catch it up.
+      gitIn(cwd, ["reset", "-q"]);
+      const clean = git(cwd, ["status", "--porcelain"]) === "";
+      if (clean && sameSet(splitNullPaths(gitBuf(cwd, ["diff", "--name-only", "-z", "--no-renames", expectedHead, "HEAD"], 30000)), changedPaths)) {
+        return { commitSha: head, reused: true };
+      }
     }
     throw new Error(`HEAD se movió (${head.slice(0, 12)}, se esperaba ${expectedHead.slice(0, 12)}): no se publica nada.`);
   }
@@ -74,32 +87,39 @@ export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, s
   const sensitive = sensitivePathFindings(changedPaths);
   if (sensitive.length) throw new Error(`No se publica: ${describeFindings(sensitive)}.`);
 
+  const indexFile = resolve(cwd, git(cwd, ["rev-parse", "--git-path", `factory-index-${rootRunId}-${iteration}`]));
+  const env = { ...GIT_ENV, GIT_INDEX_FILE: indexFile };
+  const out = (args, timeout = 30000) => gitIn(cwd, args, { env, timeout });
   try {
-    gitIn(cwd, ["add", "-A", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], {
-      input: changedPaths.join("\0") + "\0",
-    });
-  } catch (err) {
-    throw new Error(`git add falló: ${errText(err)}`);
+    try {
+      out(["read-tree", expectedHead]);
+      gitIn(cwd, ["add", "-A", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], { env, input: changedPaths.join("\0") + "\0" });
+    } catch (err) {
+      throw new Error(`git add falló: ${errText(err)}`);
+    }
+    const staged = splitNullPaths(out(["diff", "--cached", "--name-only", "-z", "--no-renames", expectedHead]));
+    if (!sameSet(staged, changedPaths)) {
+      throw new Error(`Lo preparado para commit no coincide con lo verificado (${staged.length} frente a ${changedPaths.length} rutas).`);
+    }
+    // Anything not staged (an unverified new file, an edit outside the plan) would stay out: stop first.
+    const loose = splitNullPaths(out(["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"]))
+      .filter((e) => /^(\?\?|.[^ ])/.test(e))
+      .map((e) => e.slice(3));
+    if (loose.length) throw new Error(`Hay cambios fuera de lo verificado: ${loose.slice(0, 5).join(", ")}`);
+    const raw = out(["diff", "--cached", "--raw", "--no-renames", expectedHead]).toString("utf8");
+    if (/^:\d{6} 160000 |^:160000 /m.test(raw)) throw new Error("El cambio toca un submódulo: no se publica.");
+    const leaks = diffFindings(out(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", expectedHead], 60000).toString("utf8"));
+    if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
+    try {
+      gitIn(cwd, ["commit", "--no-verify", "-F", "-"], { env, input: commitMessage({ title, summary, rootRunId, iteration }) });
+    } catch (err) {
+      throw new Error(`git commit falló: ${errText(err)}`);
+    }
+  } finally {
+    rmSync(indexFile, { force: true });
   }
-  const staged = changedSince(cwd, expectedHead);
-  if (!sameSet(staged, changedPaths)) {
-    throw new Error(`Lo preparado para commit no coincide con lo verificado (${staged.length} frente a ${changedPaths.length} rutas).`);
-  }
-  // Anything not staged (an unverified new file, an edit after staging) would stay out: stop first.
-  const loose = splitNullPaths(gitBuf(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 30000))
-    .filter((e) => /^(\?\?|.[^ ])/.test(e))
-    .map((e) => e.slice(3));
-  if (loose.length) throw new Error(`Hay cambios fuera de lo verificado: ${loose.slice(0, 5).join(", ")}`);
-  const raw = gitBuf(cwd, ["diff", "--cached", "--raw", "--no-renames", expectedHead], 30000).toString("utf8");
-  if (/^:\d{6} 160000 |^:160000 /m.test(raw)) throw new Error("El cambio toca un submódulo: no se publica.");
-  const leaks = diffFindings(gitBuf(cwd, ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", expectedHead], 60000, 50 * 1024 * 1024).toString("utf8"));
-  if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
-
-  try {
-    gitIn(cwd, ["commit", "--no-verify", "-F", "-"], { input: commitMessage({ title, summary, rootRunId, iteration }) });
-  } catch (err) {
-    throw new Error(`git commit falló: ${errText(err)}`);
-  }
+  // The worktree's own index still describes the base: bring it to the new commit (files untouched).
+  gitIn(cwd, ["reset", "-q"]);
   const commitSha = git(cwd, ["rev-parse", "HEAD"]);
   const left = git(cwd, ["status", "--porcelain"]);
   if (left) throw new Error(`Quedaron cambios fuera del commit: ${left.split("\n").slice(0, 5).join(", ")}`);
@@ -151,6 +171,8 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
     const list = JSON.parse(gh(["pr", "list", "--head", branch, "--base", base, "--state", "open", "--json", "number,url,headRefOid,isDraft"]) || "[]");
     return Array.isArray(list) && list.length ? list[0] : null;
   };
+  const leaks = publishedTextFindings({ title, body, branch });
+  if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
   let pr = findOpen();
   if (pr) {
     // GitHub can take a moment to see a fresh push.
@@ -163,8 +185,6 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
     }
     return { number: pr.number, url: pr.url, draft: Boolean(pr.isDraft), reused: true };
   }
-  const leaks = [...textFindings(title, "título del PR", { prose: true }), ...textFindings(body, "cuerpo del PR", { prose: true }), ...textFindings(branch, "nombre de la rama")];
-  if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
   const url = gh(["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", "-"], body).trim().split("\n").pop();
   const number = prNumberOf(url);
   if (!number) throw new Error(`gh pr create no devolvió la URL del PR: ${url.slice(0, 200)}`);

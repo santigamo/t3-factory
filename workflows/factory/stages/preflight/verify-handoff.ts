@@ -177,8 +177,8 @@ export function verifyFicha(validacion) {
 export function verifyPr(validacion, policy = {}) {
   const errores = [];
   const avisos = [];
-  if (validacion?.veredicto === "yaResuelto" || policy?.forge === "none") return { errores, avisos };
   const pr = validacion?.pr;
+  if (!pr && validacion?.veredicto === "yaResuelto") return { errores, avisos };
   if (!pr) return { errores: ["Falta `pr` (titulo y resumen del PR que se abrirá)."], avisos };
   const titulo = typeof pr.titulo === "string" ? pr.titulo.trim() : "";
   const resumen = typeof pr.resumen === "string" ? pr.resumen.trim() : "";

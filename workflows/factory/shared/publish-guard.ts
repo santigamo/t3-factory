@@ -4,8 +4,9 @@
 
 // Files that never leave the machine, even if the plan allowed them.
 const SENSITIVE_PATH_RES = [
-  [/(^|\/)\.env($|\.)/i, "fichero .env"],
-  [/(^|\/)\.dev\.vars($|\.)/i, "fichero .dev.vars"],
+  // Templates (.env.example, .dev.vars.sample…) are meant to be committed; their added lines are still scanned.
+  [/(^|\/)\.env($|\.(?!(example|sample|template)$))/i, "fichero .env"],
+  [/(^|\/)\.dev\.vars($|\.(?!(example|sample|template)$))/i, "fichero .dev.vars"],
   [/\.(pem|key|p12|pfx|keystore|jks)$/i, "clave o certificado"],
   [/(^|\/)id_(rsa|ed25519|ecdsa|dsa)(\.pub)?$/i, "clave SSH"],
   [/(^|\/)\.beads\//, "tracker local .beads"],
@@ -56,12 +57,15 @@ export function textFindings(text, where, { prose = false } = {}) {
 export function addedLines(unifiedDiff) {
   const out = [];
   let file = null;
+  let prev = "";
   for (const line of String(unifiedDiff || "").split("\n")) {
-    if (line.startsWith("+++ ")) {
+    // A file header is "+++ b/path" right after "--- a/path"; inside a hunk "+++" is an added "++".
+    if (line.startsWith("+++ ") && prev.startsWith("--- ")) {
       file = line.slice(4).replace(/^b\//, "");
-      continue;
+    } else if (line.startsWith("+")) {
+      out.push({ file, text: line.slice(1) });
     }
-    if (line.startsWith("+") && !line.startsWith("+++")) out.push({ file, text: line.slice(1) });
+    prev = line;
   }
   return out;
 }

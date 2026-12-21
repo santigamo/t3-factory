@@ -1,11 +1,15 @@
 // Shared deterministic git helpers (0 tokens, shell-free).
 import { execFileSync } from "node:child_process";
 
+// Never wait on a credential prompt: the factory runs unattended.
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+
 export function gitBuf(cwd, args, timeout = 15000, maxBuffer = 10 * 1024 * 1024) {
   return execFileSync("git", args, {
     cwd,
     timeout,
     maxBuffer,
+    env: GIT_ENV,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }

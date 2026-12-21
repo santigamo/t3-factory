@@ -3,7 +3,7 @@ import { validatePolicy } from "../workflows/factory/stages/preflight/apply-poli
 import { prSection } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { verifyPr } from "../workflows/factory/stages/preflight/verify-handoff.ts";
 import { findStep } from "../apps/factory-ui/src/lib/format.js";
-import { stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
+import { runLevelArtifacts, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
 import { statusLine, stepLabel } from "../apps/factory-ui/src/lib/runList.js";
 
 const CONVENTIONAL = "^(feat|fix|docs|refactor|chore|test|ci|build|perf|style|revert)\\([a-z0-9-]+\\)!?: \\S.*$";
@@ -13,7 +13,9 @@ describe("PR title and summary from the Tech Lead", () => {
   test("required to open a PR, not for an already-solved task or a repo without forge", () => {
     expect(verifyPr(v(undefined)).errores).toEqual(["Falta `pr` (titulo y resumen del PR que se abrirá)."]);
     expect(verifyPr(v(undefined, { veredicto: "yaResuelto" })).errores).toEqual([]);
-    expect(verifyPr(v(undefined), { forge: "none" }).errores).toEqual([]);
+    // Without a forge the texts still become the local commit, and are checked the same way.
+    expect(verifyPr(v(undefined), { forge: "none" }).errores).toHaveLength(1);
+    expect(verifyPr(v({ titulo: "fix: /Users/alice/x", resumen: "r" }, { veredicto: "yaResuelto" })).errores[0]).toMatch(/no es publicable/);
   });
   test("follows the repo's title pattern when it has one", () => {
     const policy = { prTitlePattern: CONVENTIONAL };
@@ -34,7 +36,7 @@ describe("PR title and summary from the Tech Lead", () => {
   test("the prompt passes the repo's pattern, and asks for public-safe texts", () => {
     expect(prSection({ prTitlePattern: CONVENTIONAL })).toContain(CONVENTIONAL);
     expect(prSection({})).toContain("Aptos para público");
-    expect(prSection({ forge: "none" })).toBe("");
+    expect(prSection({ forge: "none" })).toContain("commit local");
   });
   test("policy keys are validated", () => {
     expect(() => validatePolicy({ prTitlePattern: "(" })).toThrow(/prTitlePattern/);
@@ -59,6 +61,18 @@ describe("UI: draft PR and CI", () => {
     expect(stepSummary("wait-ci", s.result, "failed")).toBe("CI en rojo: tests");
     expect(stepSummary("wait-ci", null, "running")).toBe("esperando a la CI");
     expect(findStep({ steps: [] }, "wait-ci")).toBeNull();
+  });
+  test("a CI wait that ended without a good reading is never shown green", () => {
+    const run: any = { steps: [step("wait-ci", "completed"), step("ci-result", "completed", { verdict: "pending" }), step("ci-pausa", "cancelled")] };
+    expect(findStep(run, "wait-ci").status).toBe("cancelled");
+    run.steps[2] = step("ci-pausa", "completed");
+    expect(findStep(run, "wait-ci").status).toBe("stopped");
+    run.steps.push(step("ci-result-2", "completed", { verdict: "none" }));
+    expect(findStep(run, "wait-ci").status).toBe("completed");
+  });
+  test("the run's final report is offered, newest iteration first", () => {
+    const arts = ["artifacts/final.json", "artifacts/iter-2/final.json", "manifest.json", "artifacts/pr.json"].map((p) => ({ path: p }));
+    expect(runLevelArtifacts(arts)).toEqual(["artifacts/iter-2/final.json", "manifest.json"]);
   });
   test("draft-pr says which PR, or why nothing was published", () => {
     expect(stepSummary("draft-pr", { ok: true, publish: { prNumber: 12 } }, "completed")).toBe("PR #12 en borrador");

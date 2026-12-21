@@ -21,6 +21,21 @@ describe("CI reading", () => {
     expect(checks).toEqual([{ name: "lint", workflow: "CI", state: "passing", url: null }]);
     expect(latestChecks(ROLLUP).filter((c) => c.name === "type(scope) subject")).toHaveLength(1);
   });
+  test("a re-run queued after a failure is pending, not red", () => {
+    const checks = latestChecks([
+      { __typename: "CheckRun", name: "tests", workflowName: "CI", status: "COMPLETED", conclusion: "FAILURE", startedAt: "2026-01-01T00:00:00Z", completedAt: "2026-01-01T00:02:00Z" },
+      { __typename: "CheckRun", name: "tests", workflowName: "CI", status: "QUEUED", conclusion: "" },
+    ]);
+    expect(checks.map((c) => c.state)).toEqual(["pending"]);
+  });
+  test("an unknown conclusion is not green, and statuses order by createdAt", () => {
+    expect(latestChecks([{ __typename: "CheckRun", name: "x", workflowName: "W", status: "COMPLETED", conclusion: "" }])[0].state).toBe("failing");
+    const ctx = latestChecks([
+      { __typename: "StatusContext", context: "ci/legacy", state: "SUCCESS", createdAt: "2026-01-01T00:05:00Z" },
+      { __typename: "StatusContext", context: "ci/legacy", state: "FAILURE", createdAt: "2026-01-01T00:00:00Z" },
+    ]);
+    expect(ctx.map((c) => c.state)).toEqual(["passing"]);
+  });
   test("the real finished PR reads green", () => {
     expect(evaluateCi({ pr: open(ROLLUP), expectedSha: SHA, required: REQUIRED }).verdict).toBe("passing");
   });
@@ -55,7 +70,18 @@ describe("CI reading", () => {
       throw new Error("404");
     };
     expect(requiredChecksOf(gh, "main").sort()).toEqual(["legacy", "typecheck & test"]);
-    expect(requiredChecksOf(() => { throw new Error("no gh"); }, "main")).toEqual([]);
+    // Not being able to read them is not "nothing required".
+    expect(() => requiredChecksOf(() => { throw new Error("no gh"); }, "main")).toThrow();
+    const noRules = (a: string[]) => {
+      if (a[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r" });
+      throw Object.assign(new Error("gh"), { stderr: a[1].includes("/rules/") ? "HTTP 404" : "HTTP 403" });
+    };
+    expect(requiredChecksOf(noRules, "main")).toEqual([]);
+    const rulesDown = (a: string[]) => {
+      if (a[0] === "repo") return JSON.stringify({ nameWithOwner: "o/r" });
+      throw Object.assign(new Error("gh"), { stderr: "HTTP 502" });
+    };
+    expect(() => requiredChecksOf(rulesDown, "main")).toThrow();
   });
 });
 

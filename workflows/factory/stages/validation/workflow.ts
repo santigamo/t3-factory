@@ -1,4 +1,6 @@
 // Stage 03 · Pruebas (`validation`): deterministic diff verification + local checks.
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import { gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
@@ -25,6 +27,12 @@ export function capturePatch(worktreePath, diffBase, untrackedPaths = []) {
     }
   }
   return { patch, warnings };
+}
+
+// T3 finds the project by its absolute workspace root.
+export function projectPath(p) {
+  const raw = String(p || "");
+  return resolve(raw === "~" || raw.startsWith("~/") ? join(homedir(), raw.slice(1)) : raw).replace(/\/+$/, "") || "/";
 }
 
 // Rounds of "wait for CI, then read it": a round ends early when only some checks exist yet.
@@ -180,19 +188,30 @@ export function defineValidationWorkflow(ctx) {
         },
         Effect.sync(() => {
           try {
+            const branch = implementation.checkout.branch;
+            const baseBranch = implementation.checkout.baseBranch;
+            const body = buildPrBody({
+              summary: prText.resumen,
+              changedPaths: diff.changedPaths,
+              checks,
+              negativeTestStatus: diff.negativeTestStatus,
+              riskLevel: politica.riskLevel,
+              rootRunId,
+              iteration,
+            });
             const commit = commitVerifiedChange({
               cwd,
               expectedHead: expectedHead || diffBase,
               changedPaths: diff.changedPaths,
               title: prText.titulo,
               summary: prText.resumen,
+              branch,
+              body,
               rootRunId,
               iteration,
               fingerprint: fpCheck.fingerprint,
               currentFingerprint: () => computeWorkspaceFingerprint(cwd, diffBase, listUntrackedPaths(cwd)),
             });
-            const branch = implementation.checkout.branch;
-            const baseBranch = implementation.checkout.baseBranch;
             let publish = {
               commitSha: commit.commitSha,
               commitReused: commit.reused,
@@ -212,15 +231,7 @@ export function defineValidationWorkflow(ctx) {
                 base: baseBranch,
                 commitSha: commit.commitSha,
                 title: prText.titulo,
-                body: buildPrBody({
-                  summary: prText.resumen,
-                  changedPaths: diff.changedPaths,
-                  checks,
-                  negativeTestStatus: diff.negativeTestStatus,
-                  riskLevel: politica.riskLevel,
-                  rootRunId,
-                  iteration,
-                }),
+                body,
                 gh: ghRunner(cwd),
                 remoteSha: () => remoteBranchSha(cwd, branch),
               });
@@ -247,21 +258,13 @@ export function defineValidationWorkflow(ctx) {
       // 3d. wait-ci: T3 watches the PR (0 tokens) until no check is pending; then GitHub is read on
       // the exact commit. A round that finds required checks still missing waits again.
       const timeout = politica.ciTimeout || "45 minutes";
-      const requiredFor = (gh) => {
-        let fromRepo = [];
-        try {
-          fromRepo = requiredChecksOf(gh, publish.baseBranch);
-        } catch {
-          fromRepo = [];
-        }
-        return [...new Set([...fromRepo, ...(politica.ciRequiredChecks || [])])];
-      };
+      const requiredFor = (gh) => [...new Set([...requiredChecksOf(gh, publish.baseBranch), ...(politica.ciRequiredChecks || [])])];
       let ci = null;
       for (let round = 1; round <= CI_MAX_ROUNDS; round++) {
         const sfx = round === 1 ? "" : `-${round}`;
         let timedOut = false;
         if (T3.pullRequests?.wait) {
-          const standing = yield* T3.pullRequests.wait(`wait-ci${sfx}`, { project: payload.project, url: publish.prUrl }, { until: "checks", timeout });
+          const standing = yield* T3.pullRequests.wait(`wait-ci${sfx}`, { project: projectPath(payload.project), url: publish.prUrl }, { until: "checks", timeout });
           timedOut = Option.isOption(standing) ? Option.isNone(standing) : standing == null;
         } else {
           yield* T3.sleep(`wait-ci${sfx}`, "2 minutes");
@@ -271,9 +274,11 @@ export function defineValidationWorkflow(ctx) {
           { returns: schemas.CiResultSchema },
           Effect.sync(() => {
             const gh = ghRunner(cwd);
-            const required = requiredFor(gh);
+            let required = [];
             let ev;
             try {
+              // Not knowing the required checks is not "none required": read again next round.
+              required = requiredFor(gh);
               ev = evaluateCi({ pr: readPr(gh, publish.prNumber), expectedSha: publish.commitSha, required });
             } catch {
               // gh or GitHub hiccup: count it as not finished yet, the next round reads again.

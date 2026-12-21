@@ -372,5 +372,8 @@ export function checkLogPath(index, artifacts) {
 }
 
 export function runLevelArtifacts(artifacts) {
-  return (artifacts || []).map((a) => a.path).filter((p) => p === "events.jsonl" || p === "manifest.json");
+  const paths = (artifacts || []).map((a) => a.path);
+  // The newest iteration's final report, for whoever supervises the run.
+  const finals = paths.filter((p) => /^artifacts\/(?:iter-\d+\/)?final\.json$/.test(p)).sort((a, b) => splitArtifact(b).iteration - splitArtifact(a).iteration);
+  return [...finals.slice(0, 1), ...paths.filter((p) => p === "events.jsonl" || p === "manifest.json")];
 }

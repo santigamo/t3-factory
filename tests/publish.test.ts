@@ -76,10 +76,16 @@ describe("publish guard", () => {
     expect(textFindings("token: abcdefgh1234", "x", { prose: true })).toHaveLength(1);
   });
   test("only added lines of a diff are scanned", () => {
-    const diff = "+++ b/src/a.ts\n-const k = 'sk_live_" + "a".repeat(20) + "';\n+const k = process.env.K;\n+++ b/src/b.ts\n+const t = 'sk_live_" + "b".repeat(20) + "';\n";
+    const diff = "--- a/src/a.ts\n+++ b/src/a.ts\n-const k = 'sk_live_" + "a".repeat(20) + "';\n+const k = process.env.K;\n--- /dev/null\n+++ b/src/b.ts\n+const t = 'sk_live_" + "b".repeat(20) + "';\n";
     const f = diffFindings(diff);
     expect(f).toEqual([{ where: "src/b.ts", kind: "clave live de pagos" }]);
     expect(describeFindings(f)).toBe("clave live de pagos en src/b.ts");
+    // Inside a hunk, an added line that starts with "++" is content, not a file header.
+    expect(diffFindings("--- a/x.md\n+++ b/x.md\n+++ token ghp_" + "c".repeat(30) + "\n")).toEqual([{ where: "x.md", kind: "token de GitHub" }]);
+  });
+  test("env templates are publishable, real env files are not", () => {
+    expect(sensitivePathFindings([".env.example", "apps/mcp/.dev.vars.example", "a/.env.sample"])).toEqual([]);
+    expect(sensitivePathFindings([".env.example.local", "apps/.dev.vars"]).map((f) => f.kind)).toEqual(["fichero .env", "fichero .dev.vars"]);
   });
 });
 
@@ -131,6 +137,38 @@ describe("draft-pr: commit", () => {
     commitVerifiedChange(args(repo, base, ["gone.txt", "docs/gone.txt"]));
     expect(git("rev-list", "--count", `${base}..HEAD`)).toBe("1");
   });
+  test("a leak in the title, summary, branch or body stops before the first commit", () => {
+    const { repo, git, base } = repoWithOrigin();
+    const paths = change(repo);
+    for (const over of [
+      { title: "fix(x): see /Users/alice/app" },
+      { summary: "Reproduced with token=abcdefgh12345" },
+      { branch: "feat/ghp_" + "z".repeat(30) },
+      { body: "log at /home/bob/run.txt" },
+    ]) {
+      expect(() => commitVerifiedChange(args(repo, base, paths, over))).toThrow(/No se publica/);
+      expect(git("rev-parse", "HEAD")).toBe(base);
+    }
+  });
+  test("a stop after staging leaves the worktree's own index untouched (the replay sees the same tree)", () => {
+    const { repo, git, base } = repoWithOrigin();
+    change(repo);
+    fs.writeFileSync(path.join(repo, "src/new.ts"), "export const k = 'ghp_" + "y".repeat(30) + "';\n");
+    const before = git("status", "--porcelain");
+    expect(() => commitVerifiedChange(args(repo, base, ["a.txt", "gone.txt", "src/new.ts"]))).toThrow(/token de GitHub/);
+    expect(git("diff", "--cached", "--name-only")).toBe("");
+    expect(git("status", "--porcelain")).toBe(before);
+    const indexFiles = fs.readdirSync(path.join(repo, ".git")).filter((f) => f.startsWith("factory-index"));
+    expect(indexFiles).toEqual([]);
+  });
+  test("a crash right after the commit (index left behind) is reused on replay", () => {
+    const { repo, git, base } = repoWithOrigin();
+    const paths = change(repo);
+    const first = commitVerifiedChange(args(repo, base, paths));
+    git("read-tree", base); // the worktree's index still at the base, as if killed before the reset
+    expect(commitVerifiedChange(args(repo, base, paths))).toEqual({ commitSha: first.commitSha, reused: true });
+    expect(git("status", "--porcelain")).toBe("");
+  });
   test("files outside the verified set are not swept into the commit", () => {
     const { repo, base } = repoWithOrigin();
     const paths = change(repo);
@@ -146,7 +184,7 @@ describe("draft-pr: push", () => {
     const { commitSha } = commitVerifiedChange(args(repo, base, change(repo)));
     expect(pushBranch({ cwd: repo, branch: "feat/x", commitSha }).pushed).toBe(true);
     expect(remoteBranchSha(repo, "feat/x")).toBe(commitSha);
-    pushBranch({ cwd: repo, branch: "feat/x", commitSha });
+    expect(pushBranch({ cwd: repo, branch: "feat/x", commitSha })).toEqual({ pushed: true });
     // Someone pushes another commit to the branch on origin.
     const other = tmp("t3f-other-");
     execFileSync("git", ["clone", "-q", "-b", "feat/x", origin, other]);
@@ -188,10 +226,12 @@ describe("draft-pr: PR", () => {
     const { gh } = fakeGh([{ number: 7, url: "u7", headRefOid: "zzz", isDraft: true }]);
     expect(() => ensureDraftPr({ ...base, gh, remoteSha: () => "zzz" })).toThrow(/alguien empujó/);
   });
-  test("a title or body that leaks is not published", () => {
+  test("a title or body that leaks is not published, even when a PR is already open", () => {
     const { gh, calls } = fakeGh();
     expect(() => ensureDraftPr({ ...base, gh, body: "see /Users/alice/x/y" })).toThrow(/ruta local/);
     expect(calls.some((c) => c.args[1] === "create")).toBe(false);
+    const open = fakeGh([{ number: 7, url: "u7", headRefOid: "abc", isDraft: true }]);
+    expect(() => ensureDraftPr({ ...base, gh: open.gh, title: "fix: /Users/alice/x" })).toThrow(/ruta local/);
   });
   test("the body carries the summary, files and checks, never the task", () => {
     const body = buildPrBody({

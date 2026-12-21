@@ -80,9 +80,11 @@ T3.workflow(
     });
     const stopWith = (stopStage, reason, extra = {}) =>
       Effect.gen(function* () {
-        yield* Effect.sync(() =>
+        const report = yield* Effect.sync(() =>
           writeFinalReport({ rootRunId, iteration, estado: "stopped", stopStage, stopReason: reason, preflight: pre.value || null, ...extra }),
         );
+        // A PR opened before the stop (red CI, timeout) is what the run is about: link it here too.
+        if (report.pr?.url && typeof T3.subject === "function") yield* T3.subject(report.pr.url);
         return yield* T3.stop(reason);
       });
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);

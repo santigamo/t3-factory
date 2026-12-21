@@ -80,7 +80,7 @@ export function prepareWorktree(projectDir, politica, ownerKey, options = {}) {
   }
   // The run ends pushing this branch: fail now, not after the whole Taller, if origin already has it.
   if ((politica.forge || "github") === "github" && politica.kind !== "review-fixes") {
-    const remote = gitTry(projectDir, ["ls-remote", "--heads", "origin", branch], 20000);
+    const remote = gitTry(projectDir, ["ls-remote", "origin", `refs/heads/${branch}`], 20000);
     if (remote.ok && remote.stdout.trim()) {
       throw new Error(`La rama "${branch}" ya existe en origin; abortando para no publicar encima de otro trabajo.`);
     }
