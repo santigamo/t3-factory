@@ -181,7 +181,7 @@ const STARTED = new Set(["completed", "running", "paused", "waiting", "failed"])
 const QUEUED_RE = /encolad/i;
 const RETURNED_RE = /^fuera de alcance/i;
 
-function stageStatusOf(steps, child, run, laterStarted) {
+function stageStatusOf(steps, child, run, laterStarted, stageId = null) {
   const st = steps.map((s) => s.status);
   if (st.includes("waiting")) return "waiting";
   if (st.includes("paused")) return "paused";
@@ -190,7 +190,7 @@ function stageStatusOf(steps, child, run, laterStarted) {
   const started = steps.some((s) => s.live);
   const cs = child?.status;
   // The Encargo completed by returning the task as out of scope: the run stopped there on purpose.
-  if (cs === "completed") return !laterStarted && run.status === "stopped" && RETURNED_RE.test(String(run.detail || "")) ? "returned" : "done";
+  if (cs === "completed") return stageId === "preflight" && !laterStarted && run.status === "stopped" && RETURNED_RE.test(String(run.detail || "")) ? "returned" : "done";
   if (cs === "cancelled") return "cancelled";
   // Queued behind an open PR: the stage stopped on purpose, it did not fail.
   if (cs === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
@@ -262,7 +262,7 @@ export function buildRunTrace(run, topology) {
   const stages = drafts.map(({ stage, steps }, i) => {
     const laterStarted = drafts.slice(i + 1).some((d) => d.steps.some((s) => s.live || STARTED.has(s.status)));
     const child = childByStage[stage.id];
-    const status = stageStatusOf(steps, child, run, laterStarted);
+    const status = stageStatusOf(steps, child, run, laterStarted, stage.id);
     const started = steps.some((s) => s.live || s.status === "waiting");
     let visible = started ? steps : [];
     if (status === "done" || status === "returned") visible = visible.filter((s) => s.live);

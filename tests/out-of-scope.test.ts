@@ -194,7 +194,8 @@ describe("the UI shows it in plain words", () => {
     expect(runChips({ ...listed, reason: "verify-diff falló", riskLevel: 2 })).toEqual([{ label: "Riesgo 2", tone: "warn" }]);
     // Only the Encargo can be "returned".
     const two = { ...listed, stages: [...listed.stages, { id: "implementation", status: "completed", startedAt: "2026-12-20T10:00:00Z", durationMs: 1000 }] };
-    expect(stageTrack(two)!.map((x: any) => x.state).slice(0, 2)).toEqual(["returned", "done"]);
+    // ...and, as in the run detail, not if a later stage ran.
+    expect(stageTrack(two)!.map((x: any) => x.state).slice(0, 2)).toEqual(["done", "done"]);
     const topology = JSON.parse(fs.readFileSync(path.join(ROOT, "workflows/factory/topology.json"), "utf8"));
     const st = (name: string, result: any) => ({ name, kind: "step", status: "completed", attempts: 1, startedAt: "2026-12-20T10:00:00Z", endedAt: "2026-12-20T10:00:01Z", durationMs: 1000, result });
     const trace = buildRunTrace(
@@ -223,6 +224,18 @@ describe("the UI shows it in plain words", () => {
       topology,
     );
     expect(later.stages[0].status).toBe("done");
+    // A later stage completed under a returned reason is never "returned" itself.
+    const both = buildRunTrace(
+      {
+        status: "stopped",
+        detail: reason,
+        openWaits: [],
+        childSteps: [st("cargar-politica", { ok: true }), st("tech-lead", { veredicto: "implementar", bloqueantes: [] }), st("prepare-worktree", { branch: "b" }), st("implement", {})],
+        children: [{ workflow: "pre-check", parentWait: "preflight", status: "completed" }, { workflow: "implementation", parentWait: "implementation", status: "completed" }],
+      },
+      topology,
+    );
+    expect(both.stages.slice(0, 2).map((x: any) => x.status)).toEqual(["done", "done"]);
     expect(fs.readFileSync(path.join(ROOT, "apps/factory-ui/src/components/RunDetail.jsx"), "utf8")).toContain('pol?.riskLevel >= 2 && state !== "returned"');
   });
 

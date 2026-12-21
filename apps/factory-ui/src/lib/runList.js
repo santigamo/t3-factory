@@ -314,10 +314,15 @@ function runIsActive(run) {
   return Boolean(run.needsYou) || ["running", "waiting", "paused"].includes(run.status);
 }
 
+// Same rule as the run detail: the Encargo returned the task only if nothing after it ran.
+function laterStageRan(run) {
+  return (run.stages || []).some((s) => s.id !== "preflight" && s.status && s.status !== "pending");
+}
+
 function trackState(stage, run) {
   const cs = stage.status;
   // The Encargo finished its job, which was to return the task: not a green "done".
-  if (cs === "completed" && stage.id === "preflight" && isReturned(run)) return "returned";
+  if (cs === "completed" && stage.id === "preflight" && isReturned(run) && !laterStageRan(run)) return "returned";
   if (cs === "completed") return "done";
   if (cs === "cancelled") return "cancelled";
   if (cs === "stopped" && isQueued(run)) return "queued";
