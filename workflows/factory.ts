@@ -10,7 +10,7 @@ import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
-import { checksFixFinding } from "./factory/stages/validation/checks.ts";
+import { checksFixFinding, keepNegativeTest } from "./factory/stages/validation/checks.ts";
 import { defineValidationWorkflow } from "./factory/stages/validation/workflow.ts";
 
 const DEFAULT_MODELS = {
@@ -154,13 +154,16 @@ T3.workflow(
       yield* Effect.sync(() =>
         appendEventOnce(rootRunId, `${run.id}:checks.fix`, "factory.checks_fix", { iteration, command: arregloChecks.command }),
       );
+      const first = impl.value;
       impl = yield* runStage(
         "implementation-fix",
         implementation,
         { ...implPayload, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)] },
         { rootRunId, runId: run.id, stage: "implementation", label: "Taller (arreglo de checks)" },
       );
-      if (!impl.ok) return yield* stopWith("implementation", impl.reason, { arregloChecks });
+      if (!impl.ok) return yield* stopWith("implementation", impl.reason, { checkout: first.checkout, arregloChecks });
+      // The negative test written in the first pass is still in the worktree: keep it if the fix forgot it.
+      impl = { ...impl, value: keepNegativeTest(impl.value, first) };
       yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
       val = yield* runStage("validation-fix", validation, valPayload(impl.value, 2), {
         rootRunId,

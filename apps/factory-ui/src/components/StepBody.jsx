@@ -295,7 +295,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
             <li className="text-muted-foreground">T3 recortó el resultado de este paso; se rehízo desde el registro de eventos y los logs.</li>
           )}
           {list.map((c, i) => {
-            const log = checkLogPath(i, artifacts);
+            const log = checkLogPath(i, artifacts, step.pass || 1, Boolean(c.retried));
             return (
               <li key={i} className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-center gap-2">

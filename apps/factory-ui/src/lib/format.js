@@ -321,12 +321,19 @@ export function isQueuedStop(run) {
   );
 }
 
+// A run waiting on a child that paused (a check the machine could not run) is paused itself.
+export function effectiveStatus(run) {
+  const st = run?.status;
+  if ((st === "running" || st === "waiting") && (run.children || []).some((c) => c.status === "paused")) return "paused";
+  return st;
+}
+
 export function stopReason(run) {
   if (!run) return "";
   if (typeof run.detail === "string" && run.detail.trim()) return run.detail.trim();
   const children = Array.isArray(run.children) ? run.children : [];
   for (const c of children) {
-    if (["stopped", "failed", "cancelled"].includes(c.status) && c.detail) return String(c.detail).trim();
+    if (["stopped", "failed", "cancelled", "paused"].includes(c.status) && c.detail) return String(c.detail).trim();
   }
   const steps = [
     ...(Array.isArray(run.steps) ? run.steps : []),

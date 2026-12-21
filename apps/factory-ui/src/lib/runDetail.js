@@ -218,15 +218,43 @@ function stageStatusOf(steps, child, run, laterStarted, stageId = null) {
   return run.status === "cancelled" ? "cancelled" : "skipped";
 }
 
+// The child that ran each stage. When the Taller went back to fix a failed check, implementation and
+// validation ran twice: the latest of each counts, and a validation that started before the latest
+// implementation is superseded (its steps belong to the earlier pass). `__scoped` maps a stage that
+// ran more than once to the child whose steps to show (null: none yet); `__pass` says which pass.
+export function latestChildByStage(run) {
+  const out = {};
+  const count = {};
+  const ts = (c) => Date.parse(c?.startedAt || "") || 0;
+  for (const c of run?.children || []) {
+    const sid = STAGE_OF_CHILD[c.parentWait] || STAGE_OF_CHILD[c.workflow];
+    if (!sid) continue;
+    count[sid] = (count[sid] || 0) + 1;
+    if (!out[sid] || ts(c) >= ts(out[sid])) out[sid] = c;
+  }
+  const scoped = {};
+  const pass = {};
+  for (const sid of ["implementation", "validation"]) {
+    if ((count[sid] || 0) > 1 || (sid === "validation" && (count.implementation || 0) > 1)) {
+      scoped[sid] = out[sid]?.runId ?? null;
+      pass[sid] = count[sid] || 1;
+    }
+  }
+  if (out.validation && out.implementation && ts(out.validation) < ts(out.implementation)) {
+    delete out.validation;
+    scoped.validation = null;
+    pass.validation = 2;
+  }
+  Object.defineProperty(out, "__scoped", { value: scoped, enumerable: false });
+  Object.defineProperty(out, "__pass", { value: pass, enumerable: false });
+  return out;
+}
+
 // Run -> visible stages and steps. Planned stages/steps and conditionals that never ran are left out;
 // a stage that never started is a single line, and a finished stage hides steps that did not run.
 export function buildRunTrace(run, topology) {
   if (!run || !topology?.stages) return { stages: [], focusStepId: null };
-  const childByStage = {};
-  for (const c of run.children || []) {
-    const sid = STAGE_OF_CHILD[c.parentWait] || STAGE_OF_CHILD[c.workflow];
-    if (sid) childByStage[sid] = c;
-  }
+  const childByStage = latestChildByStage(run);
   const fix2 = asObject(parseResult(findStep(run, "verificar-handoff-2")?.result));
   const ctx = { handoffFixed: fix2?.ok === true, handoffFixAttempted: Boolean(findStep(run, "tech-lead-fix")) };
 
@@ -236,7 +264,9 @@ export function buildRunTrace(run, topology) {
     const steps = [];
     for (const def of stage.steps || []) {
       if (def.status === "planned") continue;
-      const live = findStep(run, def.id);
+      // A stage that ran twice (the Taller's fix of a failed check) shows its latest pass.
+      const scope = childByStage.__scoped?.[stage.id];
+      const live = scope === undefined ? findStep(run, def.id) : scope ? findStep(run, def.id, scope) : null;
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
@@ -257,6 +287,7 @@ export function buildRunTrace(run, topology) {
         tokensOut: live?.metrics?.outputTokens || 0,
         threadId: live?.threadId || null,
         attempts: live?.attempts || 1,
+        pass: childByStage.__pass?.[stage.id] || 1,
       });
     }
     if (steps.length) drafts.push({ stage, steps });
@@ -315,7 +346,7 @@ const STEP_ARTIFACTS = {
   "advise-blockers": ["advice.json"],
   "aplicar-politica": ["policy.json"],
   "prepare-worktree": ["checkout.json"],
-  implement: ["worker.json"],
+  implement: ["worker.json", "worker-2.json"],
   "verify-diff": ["changes.patch", "diff.json"],
   "revision-humana": ["revision.json"],
   "draft-pr": ["pr.json"],
@@ -328,6 +359,7 @@ const ARTIFACT_LABEL = {
   "policy.json": "Política aplicada (JSON)",
   "checkout.json": "Worktree (JSON)",
   "worker.json": "Informe del implementador (JSON)",
+  "worker-2.json": "Informe del arreglo de checks (JSON)",
   "changes.patch": "Ver diff",
   "diff.json": "Revisión del diff (JSON)",
   "revision.json": "Tu revisión (JSON)",
@@ -349,8 +381,8 @@ export function artifactLabel(path) {
   const { iteration, rel } = splitArtifact(path);
   const suffix = iteration > 1 ? ` · intento ${iteration}` : "";
   if (ARTIFACT_LABEL[rel]) return ARTIFACT_LABEL[rel] + suffix;
-  const m = /^checks\/\d+-(.+)\.log$/.exec(rel);
-  if (m) return `Log de ${m[1]}${suffix}`;
+  const m = /^checks\/(a\d+-)?\d+-(.+?)(-retry)?\.log$/.exec(rel);
+  if (m) return `Log de ${m[2]}${m[3] ? " (reintento)" : ""}${m[1] ? " · tras el arreglo" : ""}${suffix}`;
   return path;
 }
 
@@ -385,14 +417,14 @@ export function artifactsForStep(stepId, artifacts) {
 }
 
 // Log file of the i-th check (0-based) in the newest iteration, named "<i+1>-<slug>.log".
-export function checkLogPath(index, artifacts) {
-  const want = `${index + 1}-`;
-  return (
-    artifactsForStep("checks", artifacts).find((p) => {
-      const file = splitArtifact(p).rel.slice("checks/".length);
-      return file.startsWith(want) && file.endsWith(".log");
-    }) || null
-  );
+// The log of the index-th check of a pass (logs of the second pass are `a2-…`), the retry's if it was retried.
+export function checkLogPath(index, artifacts, pass = 1, retried = false) {
+  const want = `${pass > 1 ? `a${pass}-` : ""}${index + 1}-`;
+  const logs = artifactsForStep("checks", artifacts).filter((p) => {
+    const file = splitArtifact(p).rel.slice("checks/".length);
+    return file.startsWith(want) && file.endsWith(".log");
+  });
+  return logs.find((p) => p.endsWith("-retry.log") === Boolean(retried)) || logs[0] || null;
 }
 
 export function runLevelArtifacts(artifacts) {

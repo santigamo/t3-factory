@@ -407,5 +407,45 @@ class RunUsage(unittest.TestCase):
         self.assertIn('"usage": _run_usage(run, steps)', src)
 
 
+class PausedSummary(unittest.TestCase):
+    """A root run waiting on a paused child is listed as paused, with the child's reason."""
+
+    def test_root_waiting_on_paused_child(self):
+        run = {"runId": "r", "status": "waiting", "input": {"project": "/x/repo", "task": "t"}, "steps": [],
+               "children": [{"workflow": "validation", "status": "paused", "detail": "infraestructura: lock", "steps": [
+                   {"name": "checks", "status": "failed"}]}]}
+        s = server.summarize_run(run)
+        self.assertEqual(s["status"], "paused")
+        self.assertEqual(s["reason"], "infraestructura: lock")
+        self.assertEqual(s["current"], {"stage": "validation", "step": "checks"})
+        run["children"][0]["status"] = "completed"
+        self.assertEqual(server.summarize_run(run)["status"], "waiting")
+
+    def test_rebuilt_checks_read_the_pass_and_retry_logs(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old = server.FACTORY_RUNS_DIR
+            server.FACTORY_RUNS_DIR = pathlib.Path(tmp)
+            try:
+                d = pathlib.Path(tmp) / "root1"
+                (d / "artifacts" / "checks").mkdir(parents=True)
+                ev = {"event": "validation.checks", "eventKey": "child2:validation.checks", "iteration": 1, "attempt": 2,
+                      "commands": [{"command": "pnpm run check", "ok": False, "exitCode": 1}]}
+                (d / "events.jsonl").write_text(json.dumps(ev) + "\n")
+                for name, body in [("1-check.log", "FIRST PASS"), ("a2-1-check.log", "SECOND"), ("a2-1-check-retry.log", "SECOND RETRY")]:
+                    (d / "artifacts" / "checks" / name).write_text(f"COMMAND: x\n\n--- STDOUT ---\n{body}\n\n--- STDERR ---\n{body}\n")
+                got = server._checks_from_events("root1", "child2")
+                tail = got["results"][0].get("stderrTail", "") + got["results"][0].get("stdoutTail", "")
+                self.assertIn("SECOND RETRY", tail)
+                self.assertNotIn("FIRST PASS", tail)
+            finally:
+                server.FACTORY_RUNS_DIR = old
+
+    def test_check_logs_by_pass_prefer_the_retry(self):
+        m = server.CHECK_LOG_RE.match("artifacts/checks/a2-3-check-retry.log")
+        self.assertEqual((m.group(2), m.group(3), m.group(4)), ("2", "3", "-retry"))
+        self.assertEqual(server.CHECK_LOG_RE.match("artifacts/iter-2/checks/1-lint.log").group(1, 2, 3), ("2", None, "1"))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=1)

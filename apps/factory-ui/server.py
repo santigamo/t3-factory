@@ -1229,8 +1229,8 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         stages.append(
             {"id": stage, "status": c.get("status"), "startedAt": c.get("startedAt"), "durationMs": c.get("durationMs")}
         )
-        if c.get("status") in ("running", "waiting"):
-            live = [s for s in c.get("steps") or [] if s.get("status") in ("running", "waiting")]
+        if c.get("status") in ("running", "waiting", "paused"):
+            live = [s for s in c.get("steps") or [] if s.get("status") in ("running", "waiting", "failed")]
             current = {"stage": stage, "step": live[-1]["name"] if live else None}
 
     # What the reviewer will decide, small enough for the list: the questions and the advisor's picks.
@@ -1294,6 +1294,9 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         stage_id = STAGE_BY_WORKFLOW.get(group or "") or (current or {}).get("stage") or "preflight"
         current = {"stage": stage_id, "step": waits[0]["name"]}
 
+    # A run waiting on a child that paused (a check the machine could not run) is paused itself.
+    paused_child = next((c for c in run.get("children") or [] if c.get("status") == "paused"), None)
+    status = "paused" if paused_child and run.get("status") in ("running", "waiting") else run.get("status")
     result = run.get("result") if isinstance(run.get("result"), dict) else {}
     changed = (((result.get("validation") or {}).get("diff") or {}).get("changedPaths")) or []
     meta = inp.get("beadMeta") if isinstance(inp.get("beadMeta"), dict) else None
@@ -1305,13 +1308,13 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         "taskId": task_id,
         "title": _clean_title({**run, "title": _task_first_line(inp) or run.get("title")}, task_id),
         "repo": project.rstrip("/").split("/")[-1] if project else None,
-        "status": run.get("status"),
+        "status": status,
         "needsYou": bool(waits),
         "startedAt": run.get("startedAt"),
         "updatedAt": run.get("updatedAt"),
         "endedAt": run.get("endedAt"),
         "durationMs": run.get("durationMs"),
-        "reason": _stop_reason(run) if run.get("status") in FAILED_STATES else "",
+        "reason": (str(paused_child.get("detail") or "").strip() if paused_child else _stop_reason(run)) if status in FAILED_STATES else "",
         "current": current,
         "stages": stages,
         "waits": waits,
@@ -1363,7 +1366,8 @@ def read_run_artifact(root_run_id: str, rel_path: str, max_bytes: int = 512 * 10
     }
 
 
-CHECK_LOG_RE = re.compile(r"^artifacts/(?:iter-(\d+)/)?checks/(\d+)-[^/]+\.log$")
+# checks/<n>-<label>.log; a retry adds -retry; the second pass (after the Taller's fix) prefixes a2-.
+CHECK_LOG_RE = re.compile(r"^artifacts/(?:iter-(\d+)/)?checks/(?:a(\d+)-)?(\d+)-[^/]+?(-retry)?\.log$")
 
 
 def _log_tail(text: str, section: str, limit: int = 2500) -> str:
@@ -1398,11 +1402,15 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
     if not event or not isinstance(event.get("commands"), list):
         return None
     iteration = event.get("iteration") or 1
+    attempt = event.get("attempt") or 1
     logs: dict[int, str] = {}
     for art in list_run_artifacts(root_run_id):
         m = CHECK_LOG_RE.match(art.get("path") or "")
-        if m and int(m.group(1) or 1) == iteration:
-            logs[int(m.group(2))] = art["path"]
+        if m and int(m.group(1) or 1) == iteration and int(m.group(2) or 1) == attempt:
+            n = int(m.group(3))
+            # The retry's log is the check's last word.
+            if m.group(4) or n not in logs:
+                logs[n] = art["path"]
     results = []
     for i, cmd in enumerate(event["commands"], 1):
         item = dict(cmd) if isinstance(cmd, dict) else {"command": str(cmd)}

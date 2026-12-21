@@ -117,7 +117,7 @@ export function statusLine(run) {
     const rest = r.slice(m ? m[0].length : 0);
     return `Devuelto · ${m?.[1] || "fuera de alcance"}${rest ? `: ${shortReason(rest)}` : ""}`;
   }
-  if (state === "paused") return `Pausado${run.reason ? `: ${shortReason(run.reason)}` : ""} · se reintenta solo`;
+  if (state === "paused") return `Pausado${run.reason ? `: ${shortReason(run.reason)}` : ""} · se puede reanudar`;
   return shortReason(run.reason) || "Parado";
 }
 
@@ -175,8 +175,9 @@ export function buildListModel(runs, { tab = "active", query = "", showCancelled
   const groups = groupByTask(visible.filter((r) => !r.needsYou)).filter((g) => !waitingTasks.has(g.key));
 
   const byTab = {
-    active: groups.filter((g) => runState(g.head) === "running"),
-    finished: groups.filter((g) => runState(g.head) !== "running"),
+    // A paused run is still alive (it resumes): it belongs with the running ones.
+    active: groups.filter((g) => ["running", "paused"].includes(runState(g.head))),
+    finished: groups.filter((g) => !["running", "paused"].includes(runState(g.head))),
     all: groups,
   };
   return {

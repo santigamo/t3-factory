@@ -163,6 +163,7 @@ export function defineValidationWorkflow(ctx) {
       yield* Effect.sync(() => {
         appendEventOnce(rootRunId, `${run.id}:validation.checks`, "validation.checks", {
           iteration,
+          ...(attempt > 1 ? { attempt } : {}),
           ok: checks.ok,
           commands: checks.results.map((r) => ({
             command: r.command,

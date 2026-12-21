@@ -36,6 +36,7 @@ import {
   cleanTitle,
   extractBeadMeta,
   extractEncargo,
+  effectiveStatus,
   extractFicha,
   extractPolitica,
   extractTaskId,
@@ -91,7 +92,7 @@ function traceStatus(status) {
 }
 
 function summaryState(run) {
-  return runState({ needsYou: Boolean(run.openWaits?.length), status: run.status, reason: run.detail });
+  return runState({ needsYou: Boolean(run.openWaits?.length), status: effectiveStatus(run), reason: run.detail });
 }
 
 // What was asked, as sent, from second 0: the first lines in place, the whole brief in the side panel.
