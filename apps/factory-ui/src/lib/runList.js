@@ -46,8 +46,8 @@ export function stepLabel(name) {
   if (!name) return "";
   if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
   if (CI_STEP_RE.test(name)) return "CI";
-  if (name.startsWith("revisor-")) return "Panel ciego";
-  if (name.startsWith("verificar-hallazgos-")) return "Comprobar y filtrar";
+  if (/^(?:revisor|reintento)-/.test(name)) return "Panel ciego";
+  if (/^(?:re)?verificar-hallazgos-/.test(name)) return "Comprobar y filtrar";
   const expansion = EXPANSION_LABEL[name.replace(/-\d$/, "")];
   if (expansion) return expansion;
   return STEP_LABEL[name] || name;
@@ -368,7 +368,9 @@ export function stageTrack(run) {
   if (stages.length === 0) return null;
   // Retries can repeat a stage; the last child is the one that counts.
   const byId = new Map(stages.map((s) => [s.id, s]));
-  return TRACK_STATIONS.map((st) => {
+  // Only the repos whose policy asks for a review have this station.
+  const stations = byId.has("review") ? [...TRACK_STATIONS, { id: "review", label: "Inspección" }] : TRACK_STATIONS;
+  return stations.map((st) => {
     const stage = byId.get(st.id);
     const state = stage ? trackState(stage, run) : unstartedState(run);
     const word = TRACK_STATE_WORD[state];

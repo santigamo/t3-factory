@@ -32,3 +32,7 @@ describe("verifyFicha", () => {
     expect(verifyFicha({ ficha: { ...ok, porQue: "x".repeat(221) } })[0]).toMatch(/demasiado largo/);
   });
 });
+
+test("another casing of a closed path is still closed", () => {
+  expect(verifyScope({ veredicto: "implementar", allowedPaths: ["INFRA/a.ts"], stayClearPaths: ["infra/"] })).toHaveLength(1);
+});

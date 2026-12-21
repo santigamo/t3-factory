@@ -116,32 +116,42 @@ function ciStep(steps) {
   };
 }
 
+// Steps that close a group of agents: they show the group's state, times and turns.
+const FAN_OUT = {
+  // One advisor per blocker: each turn is marked with its blocker.
+  "advise-blockers": { re: /^advise-blocker-/, label: (n) => advisorLabel(n), empty: [] },
+  "review-panel": { re: /^(?:revisor|reintento)-/, label: (n) => n.replace(/^revisor-/, "").replace(/^reintento-(.*)$/, "$1 (reintento)"), empty: null },
+  "filter-findings": { re: /^(?:re)?verificar-hallazgos-/, label: (n) => `verificador ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
+};
+
+function fanOutStep(steps, stepId, { re, label, empty }) {
+  const subs = steps.filter((s) => re.test(s.name));
+  const consolidated = [...steps].reverse().find((s) => s.name === stepId) || null;
+  if (subs.length === 0) return consolidated;
+  const anyRunning = subs.some((s) => s.status === "running");
+  const allFailed = subs.every((s) => s.status === "failed");
+  const status = anyRunning ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
+  const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
+  const startMs = startTimes.length > 0 ? Math.min(...startTimes) : NaN;
+  const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
+  const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
+  const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
+  return {
+    ...(consolidated || { name: stepId, kind: "agent", attempts: 1 }),
+    status,
+    startedAt: !Number.isNaN(startMs) ? new Date(startMs).toISOString() : consolidated?.startedAt,
+    endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
+    durationMs,
+    result: consolidated?.result || empty,
+    metrics: mergeStepMetrics(subs.map((s) => ({ label: label(s.name), metrics: s.metrics }))),
+  };
+}
+
 export function findStep(run, stepId, childRunId = null) {
   const steps = allStepsOf(run).filter((s) => !childRunId || s.childRunId === childRunId);
   if (stepId === "wait-ci") return ciStep(steps);
-  if (stepId === "advise-blockers") {
-    const subs = steps.filter((s) => s.name.startsWith("advise-blocker-"));
-    const consolidated = [...steps].reverse().find((s) => s.name === "advise-blockers") || null;
-    if (subs.length === 0) return consolidated;
-    const anyRunning = subs.some((s) => s.status === "running");
-    const allFailed = subs.every((s) => s.status === "failed");
-    const status = anyRunning ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
-    const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
-    const startMs = startTimes.length > 0 ? Math.min(...startTimes) : NaN;
-    const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
-    const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
-    const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
-    return {
-      ...(consolidated || { name: "advise-blockers", kind: "agent", attempts: 1 }),
-      status,
-      startedAt: !Number.isNaN(startMs) ? new Date(startMs).toISOString() : consolidated?.startedAt,
-      endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
-      durationMs,
-      result: consolidated?.result || [],
-      // One advisor per blocker: the step shows all their turns, each marked with its blocker.
-      metrics: mergeStepMetrics(subs.map((s) => ({ label: advisorLabel(s.name), metrics: s.metrics }))),
-    };
-  }
+  const fan = FAN_OUT[stepId];
+  if (fan) return fanOutStep(steps, stepId, fan);
   for (let i = steps.length - 1; i >= 0; i--) {
     if (steps[i].name === stepId) return steps[i];
   }

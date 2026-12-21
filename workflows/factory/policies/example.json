@@ -7,6 +7,7 @@
   "allowNoChecks": false,
   "defaultChecks": ["pnpm run check:fast"],
   "fullCheck": "pnpm run check",
+  "scopeExpansion": {"autoMatch": ["**/*.test.*", "**/*.spec.*"], "maxLinesPerFile": 30, "maxFiles": 3, "advisor": true},
   "contextHints": [
     "Read AGENTS.md and existing tests in the touched module before proposing scope.",
     "Check any project docs or wiki pages referenced by the ticket for architecture invariants."
@@ -33,6 +34,24 @@
       "model": "gemini-helium",
       "options": [{ "id": "thought_level", "value": "high" }]
     }
+  },
+  "review": {
+    "levels": {
+      "0": { "maxLines": 150, "seats": [
+        {"id": "general", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["decisiones", "fallos", "estructura"]}
+      ] },
+      "1": { "seats": [
+        {"id": "datos", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["datos", "confianza"]},
+        {"id": "resto", "model": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["decisiones", "reversion", "fallos", "estructura"]}
+      ] },
+      "2": { "match": ["infra/**", ".github/workflows/**"], "seats": [
+        {"id": "confianza", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["confianza"]},
+        {"id": "datos", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["datos", "reversion"]},
+        {"id": "resto", "model": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["decisiones", "fallos", "estructura", "reglas"]}
+      ] }
+    },
+    "verifier": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]},
+    "timeout": "20 minutes"
   },
   "riskRules": [
     {

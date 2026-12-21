@@ -368,7 +368,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(f.senales.ampliaciones).toBe(1);
   });
   test("the review runs on what was published, with the plan in force, and only if the policy asks", async () => {
-    const open = { veredicto: "con_hallazgos", nivel: 1, motivos: [], commitSha: "c".repeat(40), asientos: [], confirmados: [{ id: "H1" }], sinComprobar: [], menores: [], descartados: [], duplicados: [], arbolIntacto: true };
+    const open = { veredicto: "con_hallazgos", nivel: 1, motivos: [], commitSha: "c".repeat(40), asientos: [], confirmados: [{ id: "H1" }], sinComprobar: [], rebajados: [], menores: 0, descartados: 0, arbolIntacto: true };
     const asked = { ...pre, value: { ...pre.value, politica: { ...P0, inspeccion: true } } };
     const P = widen({ ...P0, inspeccion: true }, LIST);
     const a = await go({ "pre-check": asked, implementation: impl(P), validation: green, review: { outcome: "completed", value: open } });

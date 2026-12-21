@@ -22,8 +22,9 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     tocaDiseno: Schema.optional(Schema.Boolean),
     comprobacion: Schema.optional(Schema.String),
     tambien: Schema.optional(Schema.Array(Schema.String)),
+    // Reported as serious, confirmed as a minor.
+    rebajado: Schema.optional(Schema.Boolean),
   });
-  const DroppedSchema = Schema.Struct({ ...known, motivo: Schema.String });
   const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String) });
 
   const ReviewPlanSchema = Schema.Struct({
@@ -37,7 +38,12 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     lensPaths: Schema.Record(Schema.String, Schema.String),
   });
   const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String) });
-  const PanelSchema = Schema.Struct({ asientos: Schema.Array(SeatResultSchema), hallazgos: Schema.Array(FindingSchema), descartados: Schema.Array(DroppedSchema) });
+  // Counts only: the findings are in each seat's answer, and T3 cuts long step results.
+  const PanelSchema = Schema.Struct({
+    asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), hallazgos: Schema.Number })),
+    hallazgos: Schema.Number,
+    descartados: Schema.Number,
+  });
   const VerdictsSchema = Schema.Struct({
     veredictos: Schema.Array(
       Schema.Struct({
@@ -58,9 +64,10 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     asientos: Schema.Array(SeatResultSchema),
     confirmados: Schema.Array(FindingSchema),
     sinComprobar: Schema.Array(FindingSchema),
-    menores: Schema.Array(FindingSchema),
-    descartados: Schema.Array(DroppedSchema),
-    duplicados: Schema.Array(Schema.Struct({ id: Schema.String, de: Schema.String })),
+    // Serious ones the verifier brought down to minor. The rest is counted here and whole in review.json.
+    rebajados: Schema.Array(FindingSchema),
+    menores: Schema.Number,
+    descartados: Schema.Number,
     arbolIntacto: Schema.Boolean,
   });
   const ReviewPayloadSchema = Schema.Struct({

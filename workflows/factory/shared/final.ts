@@ -39,13 +39,16 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   if (politica?.inspeccion && (estado === "ci_passed" || estado === "pr_ready")) {
     if (!inspeccion) out.push("la inspección no llegó a hacerse");
     else {
-      if (inspeccion.commitSha !== pr?.commitSha) out.push("la inspección no es del commit publicado");
+      const before = out.length;
+      if (!inspeccion.commitSha || inspeccion.commitSha !== pr?.commitSha) out.push("la inspección no es del commit publicado");
       if (inspeccion.veredicto === "incompleta") {
         const fallidos = inspeccion.asientos.filter((a) => !a.ok).map((a) => a.id);
-        out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
+        out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", ...inspeccion.asientos.filter((a) => a.sinRevisar?.length).map((a) => `${a.id} no leyó ${a.sinRevisar.slice(0, 3).join(", ")}`), inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
       }
       if (inspeccion.confirmados.length) out.push(`inspección: ${inspeccion.confirmados.length} hallazgos graves confirmados`);
       if (inspeccion.sinComprobar.length) out.push(`inspección: ${inspeccion.sinComprobar.length} hallazgos graves sin comprobar`);
+      // Fail-closed: only an explicit clean verdict passes.
+      if (out.length === before && inspeccion.veredicto !== "limpia") out.push(`la inspección no salió limpia (${inspeccion.veredicto || "sin veredicto"})`);
     }
   }
   if (estado === "pr_ready") out.push("el repo no corre CI en este PR: revisarlo a mano");
@@ -162,8 +165,9 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
           asientos: inspeccion.asientos,
           confirmados: inspeccion.confirmados,
           sinComprobar: inspeccion.sinComprobar,
-          menores: inspeccion.menores.length,
-          descartados: inspeccion.descartados.length,
+          rebajados: inspeccion.rebajados,
+          menores: inspeccion.menores,
+          descartados: inspeccion.descartados,
         }
       : null,
     arregloChecks: arregloChecks

@@ -6,7 +6,7 @@ import { git, gitTry } from "../../shared/git.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT } from "./config.ts";
-import { batches, collectFindings, isSerious, mergeVerdicts, reviewVerdict } from "./findings.ts";
+import { batches, collectFindings, commitReader, isSerious, mergeVerdicts, reviewVerdict, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
 import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
@@ -28,7 +28,7 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   if (!review) throw new Error("La política del repo ya no tiene `review`: restáurala y reanuda el run.");
   const files = numstat(checkout.path, checkout.baseSha, publish.commitSha);
   const changedLines = files.reduce((n, f) => n + f.added + f.removed, 0);
-  const { nivel, motivos } = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines });
+  const { nivel, motivos } = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines, ampliados: (politica.scopeExpansions || []).length });
   const seats = review.levels[String(nivel)].seats;
   const at = (name) => scopedArtifactPath(`review/${name}`, { iteration });
   const abs = (rel) => join(getRunDir(rootRunId), "artifacts", rel);
@@ -64,47 +64,58 @@ export function defineReviewWorkflow(ctx) {
         Effect.try({ try: () => prepareReview({ ...payload, rootRunId, iteration }), catch: (err) => new Error(String(err?.message || err)) }),
       );
 
+      const change = { checkout, publish };
+      // One more try for an agent that fails, under another name (T3 journals agents by name).
+      const askTwice = (name, retry, spec) =>
+        Effect.gen(function* () {
+          const res = yield* agent.try(name, spec);
+          return res.outcome === "done" ? res : yield* agent.try(retry, spec);
+        });
+
       // 4a. The panel, in parallel. They run from the repo, not the worktree: the PR's own agent
-      // instructions must not load as theirs. A seat that fails gets one more try.
+      // instructions must not load as theirs.
       const reports = yield* Effect.all(
         plan.seats.map((seat) =>
           Effect.gen(function* () {
-            const ask = (name) =>
-              agent.try(name, {
-                project: payload.project,
-                model: seat.model,
-                title: `Inspección N${plan.nivel} · ${seat.id}`,
-                timeout: plan.timeout,
-                brief: buildSeatPrompt(plan, seat),
-                returns: schemas.SeatReportSchema,
-              });
-            let res = yield* ask(`revisor-${seat.id}`);
-            if (res.outcome !== "done") res = yield* ask(`revisor-${seat.id}-2`);
+            const res = yield* askTwice(`revisor-${seat.id}`, `reintento-${seat.id}`, {
+              project: payload.project,
+              model: seat.model,
+              title: `Inspección N${plan.nivel} · ${seat.id}`,
+              timeout: plan.timeout,
+              brief: buildSeatPrompt(plan, seat, change),
+              returns: schemas.SeatReportSchema,
+            });
             const ok = res.outcome === "done";
-            return { id: seat.id, model: seat.model.model, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? res.value.sinRevisar : [] };
+            return { id: seat.id, model: seat.model.model, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [] };
           }),
         ),
         { concurrency: 4 },
       );
-      const panel = yield* step(
+      const { hallazgos, descartados } = yield* Effect.sync(() =>
+        collectFindings(reports, { read: commitReader(checkout.path), baseSha: checkout.baseSha, commitSha: publish.commitSha, changedPaths: payload.changedPaths }),
+      );
+      const asientos = reports.map(({ hallazgos: _, ...a }) => a);
+      yield* step(
         "review-panel",
         { returns: schemas.PanelSchema },
-        Effect.sync(() => {
-          const { hallazgos, descartados } = collectFindings(checkout.path, reports);
-          return { asientos: reports.map(({ hallazgos: _, ...a }) => a), hallazgos, descartados };
-        }),
+        Effect.sync(() => ({
+          asientos: reports.map((r) => ({ ...r, hallazgos: r.hallazgos.length })),
+          hallazgos: hallazgos.length,
+          descartados: descartados.length,
+        })),
       );
 
       // 4b. Blockers and majors are checked in the code by someone who did not find them.
-      const serious = panel.hallazgos.filter(isSerious);
+      const serious = hallazgos.filter(isSerious);
+      const lots = batches(serious);
       const checked = yield* Effect.all(
-        batches(serious).map((batch, i) =>
-          agent.try(`verificar-hallazgos-${i + 1}`, {
+        lots.map((batch, i) =>
+          askTwice(`verificar-hallazgos-${i + 1}`, `reverificar-hallazgos-${i + 1}`, {
             project: payload.project,
             model: plan.verifier,
             title: `Verificar hallazgos (${batch.length})`,
             timeout: plan.timeout,
-            brief: buildVerifierPrompt(plan, batch, serious.filter((h) => !batch.includes(h))),
+            brief: buildVerifierPrompt(plan, batch, serious.filter((h) => !batch.includes(h)), change),
             returns: schemas.VerdictsSchema,
           }),
         ),
@@ -116,34 +127,36 @@ export function defineReviewWorkflow(ctx) {
         "filter-findings",
         { returns: schemas.ReviewResultSchema },
         Effect.sync(() => {
-          const lots = batches(serious);
           const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
-          const merged = mergeVerdicts(panel.hallazgos, verdicts);
+          const merged = mergeVerdicts(hallazgos, verdicts);
           // Reviewers are told not to write: if one did, what they read may not be what was published.
           const head = gitTry(checkout.path, ["rev-parse", "HEAD"]);
           const status = gitTry(checkout.path, ["status", "--porcelain"]);
           const arbolIntacto = head.ok && status.ok && head.stdout === publish.commitSha && status.stdout.trim() === "";
-          const result = {
+          const whole = {
+            veredicto: reviewVerdict({ asientos, ...merged, arbolIntacto }),
             nivel: plan.nivel,
             motivos: plan.motivos,
             commitSha: publish.commitSha,
-            asientos: panel.asientos,
+            asientos,
             ...merged,
-            descartados: [...panel.descartados, ...merged.descartados],
+            descartados: [...descartados, ...merged.descartados],
             arbolIntacto,
           };
-          const final = { veredicto: reviewVerdict(result), ...result };
-          writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), final);
+          writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), whole);
+          const { duplicados: _, ...rest } = whole;
+          const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado), menores: whole.menores.length, descartados: whole.descartados.length };
           appendEventOnce(rootRunId, `${run.id}:review.done`, "review.done", {
             iteration,
-            nivel: final.nivel,
-            veredicto: final.veredicto,
-            confirmados: final.confirmados.length,
-            sinComprobar: final.sinComprobar.length,
-            menores: final.menores.length,
-            descartados: final.descartados.length,
+            nivel: result.nivel,
+            veredicto: result.veredicto,
+            confirmados: result.confirmados.length,
+            sinComprobar: result.sinComprobar.length,
+            rebajados: result.rebajados.length,
+            menores: result.menores,
+            descartados: result.descartados,
           });
-          return final;
+          return result;
         }),
       );
     }),

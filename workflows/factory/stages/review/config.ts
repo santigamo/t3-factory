@@ -40,7 +40,8 @@ export function validateReview(review, source, isValidModelChoice) {
       if (!isValidModelChoice(seat.model)) throw bad(`${where}: el seat "${seat.id}" necesita model (instanceId y model)`);
       if (!Array.isArray(seat.lenses) || seat.lenses.length === 0) throw bad(`${where}: el seat "${seat.id}" necesita lenses`);
       for (const l of seat.lenses) {
-        if (typeof l !== "string" || !(isLensFile(l) || Object.hasOwn(BUILTIN_LENSES, l))) {
+          const file = typeof l === "string" && isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/");
+          if (typeof l !== "string" || !(file || Object.hasOwn(BUILTIN_LENSES, l))) {
           throw bad(`${where}: lente desconocida "${l}" (${Object.keys(BUILTIN_LENSES).join(", ")}, o la ruta de un archivo)`);
         }
       }
@@ -49,7 +50,7 @@ export function validateReview(review, source, isValidModelChoice) {
 }
 
 // The Tech Lead proposes a level; risk, the policy's paths and the size of the real diff only raise it.
-export function chooseLevel(review, { propuesto = null, riskLevel = 1, changedPaths = [], changedLines = 0 }) {
+export function chooseLevel(review, { propuesto = null, riskLevel = 1, changedPaths = [], changedLines = 0, ampliados = 0 }) {
   const known = [0, 1, 2].includes(propuesto);
   let nivel = known ? propuesto : 1;
   const motivos = [known ? `propuesto por el Tech Lead: ${propuesto}` : "sin propuesta: 1"];
@@ -60,6 +61,8 @@ export function chooseLevel(review, { propuesto = null, riskLevel = 1, changedPa
   };
   if (!review.levels["0"]) raise(1, "el repo no tiene nivel 0");
   else if (changedLines > review.levels["0"].maxLines) raise(1, `${changedLines} líneas (máximo del nivel 0: ${review.levels["0"].maxLines})`);
+  // The Tech Lead proposed the level without knowing about them.
+  if (ampliados > 0) raise(1, `${ampliados} archivos añadidos al plan`);
   if (riskLevel >= 2) raise(2, "riesgo 2");
   for (const n of [1, 2]) {
     const hit = changedPaths.find((p) => (review.levels[String(n)].match || []).some((g) => matchGuard(g, p)));

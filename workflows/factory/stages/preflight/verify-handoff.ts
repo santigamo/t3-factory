@@ -5,7 +5,7 @@ import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitTry } from "../../shared/git.ts";
-import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
+import { isGlobPattern, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 
 const SKIP_EXPORTS = new Set([
   "JSON", "SQL", "PII", "RPC", "API", "CLI", "DTO", "NULL", "JOIN", "LEFT", "SELECT", "GROUP", "WHERE",
@@ -141,7 +141,7 @@ export function verifyScope(validacion) {
 
   for (const a of allowed) {
     for (const s of stayClear) {
-      if (matchGlob(s, a) || a === s) {
+      if (matchGuard(s, a) || a === s) {
         errores.push(
           `Conflicto de alcance: "${a}" está en allowedPaths y coincide con stayClearPaths ("${s}").`,
         );

@@ -407,6 +407,30 @@ class RunUsage(unittest.TestCase):
         self.assertIn('"usage": _run_usage(run, steps)', src)
 
 
+class WholeReview(unittest.TestCase):
+    """The step only counts minors and dropped findings: the detail reads review.json."""
+
+    def test_filter_step_shows_the_file(self):
+        import tempfile
+        old = server.FACTORY_RUNS_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            server.FACTORY_RUNS_DIR = pathlib.Path(tmp)
+            try:
+                art = pathlib.Path(tmp) / "root1" / "artifacts"
+                (art / "iter-2").mkdir(parents=True)
+                (art / "review.json").write_text(json.dumps({"menores": [{"id": "H1"}]}))
+                (art / "iter-2" / "review.json").write_text(json.dumps({"menores": [{"id": "H2"}]}))
+                step = lambda: {"name": "filter-findings", "status": "completed", "result": {"menores": 1}}
+                run = server.repair_truncated_checks({"runId": "root1", "childSteps": [step()]})
+                self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H1"}]})
+                run = server.repair_truncated_checks({"runId": "x", "input": {"rootRunId": "root1", "iteration": 2}, "childSteps": [step()]})
+                self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H2"}]})
+                run = server.repair_truncated_checks({"runId": "other", "childSteps": [step()]})
+                self.assertEqual(run["childSteps"][0]["result"], {"menores": 1})
+            finally:
+                server.FACTORY_RUNS_DIR = old
+
+
 class PausedSummary(unittest.TestCase):
     """A root run waiting on a paused child is listed as paused, with the child's reason."""
 

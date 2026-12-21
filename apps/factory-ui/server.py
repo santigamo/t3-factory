@@ -1400,6 +1400,16 @@ def _log_tail(text: str, section: str, limit: int = 2500) -> str:
     return body.strip()[-limit:]
 
 
+def _review_from_file(root_run_id: str, iteration: int = 1) -> dict[str, Any] | None:
+    """The whole review (minors and dropped findings included): the step result only counts them."""
+    rel = "artifacts/review.json" if iteration <= 1 else f"artifacts/iter-{iteration}/review.json"
+    try:
+        full = json.loads((FACTORY_RUNS_DIR / root_run_id / rel).read_text("utf-8"))
+    except (OSError, ValueError):
+        return None
+    return redact_value(full) if isinstance(full, dict) else None
+
+
 def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str, Any] | None:
     """Rebuild a checks result from events.jsonl (+ log tails) when T3 truncated the step result."""
     run_dir = FACTORY_RUNS_DIR / root_run_id
@@ -1463,6 +1473,13 @@ def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
         final = run["result"]["validation"].get("checks")
     for steps, owner_id in step_lists:
         for step in steps:
+            if step.get("name") == "filter-findings" and step.get("status") == "completed":
+                inp = run.get("input") if isinstance(run.get("input"), dict) else {}
+                root = str(inp.get("rootRunId") or run.get("runId") or "")
+                full = _review_from_file(root, int(inp.get("iteration") or 1)) if root else None
+                if full:
+                    step["result"] = full
+                continue
             if step.get("name") != "checks" or not isinstance(step.get("result"), str):
                 continue
             if isinstance(parse_json(step["result"]), dict):

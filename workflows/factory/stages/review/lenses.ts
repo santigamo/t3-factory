@@ -25,10 +25,12 @@ export const BUILTIN_LENSES = {
 
 export const isLensFile = (l) => /[/.]/.test(l);
 
-// Lens files outside the repo that are not there: worth stopping for before any work is paid.
-export function missingLenses(review) {
+// Lens files the policy names and cannot be read: worth stopping for before any work is paid. Those of
+// the repo are looked up in the base branch as this machine last saw it.
+export function missingLenses(review, projectDir = "", baseBranch = "main") {
   const files = Object.values(review?.levels || {}).flatMap((l) => l.seats.flatMap((s) => s.lenses));
-  return [...new Set(files)].filter((l) => /^(?:\/|~\/)/.test(l) && !readLens("", "", l)?.trim());
+  const refs = [`origin/${baseBranch}`, baseBranch];
+  return [...new Set(files)].filter((l) => !refs.some((ref) => readLens(projectDir, ref, l)?.trim()));
 }
 
 // Text of a lens, or null when it cannot be read.

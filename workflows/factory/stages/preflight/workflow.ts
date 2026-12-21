@@ -171,7 +171,7 @@ export function definePreflightWorkflow(ctx) {
                     (Array.isArray(r.structuredChecks) && r.structuredChecks.length > 0),
                 ));
             const allowNoChecks = p.allowNoChecks === true;
-            const lentes = missingLenses(p.review);
+            const lentes = missingLenses(p.review, payload.project, typeof p.baseBranch === "string" ? p.baseBranch : "main");
             if (lentes.length) throw new Error(`review: no se pueden leer estas lentes: ${lentes.join(", ")}`);
             if (!hasChecks && !allowNoChecks) {
               return {

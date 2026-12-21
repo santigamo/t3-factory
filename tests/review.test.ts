@@ -6,12 +6,14 @@ import path from "node:path";
 import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel } from "../workflows/factory/stages/review/config.ts";
-import { batches, citationProblem, collectFindings, mergeVerdicts, reviewVerdict } from "../workflows/factory/stages/review/findings.ts";
+import { batches, citationProblem, collectFindings, commitReader, mergeVerdicts, reviewVerdict, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
-import { buildFacts, buildVerifierPrompt } from "../workflows/factory/stages/review/prompts.ts";
+import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
 import { makeReviewSchemas } from "../workflows/factory/stages/review/schemas.ts";
 import { buildFinalReport, mergeBlockers } from "../workflows/factory/shared/final.ts";
+import { findStep } from "../apps/factory-ui/src/lib/format.js";
+import { stageTrack } from "../apps/factory-ui/src/lib/runList.js";
 import { buildRunTrace } from "../apps/factory-ui/src/lib/runDetail.js";
 
 const OLD_HOME = process.env.T3_HOME;
@@ -81,6 +83,8 @@ describe("the review policy", () => {
     bad((r) => (r.levels["1"].seats = []));
     bad((r) => (r.levels["1"].seats[1].id = "uno"));
     bad((r) => (r.levels["1"].seats[0].lenses = ["nope"]));
+    bad((r) => (r.levels["1"].seats[0].lenses = ["../escape.md"]));
+    bad((r) => (r.levels["1"].seats[0].lenses = ["docs/"]));
     bad((r) => (r.levels["1"].seats[0].model = {}));
     bad((r) => (r.levels["2"].match = ["../x"]));
     bad((r) => (r.timeout = "soon"));
@@ -88,6 +92,7 @@ describe("the review policy", () => {
   });
   test("the level only goes up from what the Tech Lead proposed", () => {
     const lvl = (o: any) => chooseLevel(REVIEW, o).nivel;
+    expect(lvl({ propuesto: 0, ampliados: 1 })).toBe(1);
     expect(lvl({ propuesto: 0, changedLines: 10 })).toBe(0);
     expect(lvl({ propuesto: 0, changedLines: 11 })).toBe(1);
     expect(lvl({ propuesto: 2, changedLines: 99 })).toBe(2);
@@ -101,6 +106,10 @@ describe("the review policy", () => {
     const { payload } = setup();
     expect(payload.politica).toMatchObject({ inspeccion: true, nivelRevision: 1 });
     expect(prepareReview({ ...payload, politica: { ...payload.politica, nivelRevision: 2 } }).nivel).toBe(2);
+    // Files added during the work: the level proposed before them is not enough.
+    const small = { ...payload.politica, nivelRevision: 0 };
+    expect(prepareReview({ ...payload, politica: small }).nivel).toBe(0);
+    expect(prepareReview({ ...payload, politica: { ...small, scopeExpansions: [{ path: "b.ts", por: "asesor" }] } }).nivel).toBe(1);
     expect(buildTechLeadPrompt("t", [], { review: REVIEW })).toContain("nivelRevision");
     expect(buildTechLeadPrompt("t", [], {})).not.toContain("nivelRevision");
   });
@@ -123,31 +132,49 @@ describe("lenses", () => {
     write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true }));
     expect(() => prepareReview(payload)).toThrow(/ya no tiene `review`/);
     review.levels["1"].seats[1].lenses = [path.join(dir, "none.md")];
-    expect(missingLenses(review)).toEqual([path.join(dir, "none.md")]);
+    expect(missingLenses(review, dir, "feat/x")).toEqual([path.join(dir, "none.md")]);
+    review.levels["1"].seats[1].lenses = ["docs/typo.md"];
+    expect(missingLenses(review, dir, "feat/x")).toEqual(["docs/typo.md"]);
+    // Looked up in the base branch, not in whatever is checked out.
+    review.levels["1"].seats[1].lenses = ["docs/lens.md"];
+    expect(missingLenses(review, dir, "feat/x")).toEqual([]);
+    expect(missingLenses(review, dir, "no-such-branch")).toEqual(["docs/lens.md"]);
     expect(missingLenses(undefined)).toEqual([]);
   });
 });
 
 describe("the filter", () => {
+  const ctxOf = ({ dir, payload }: any) => ({ read: commitReader(dir), baseSha: payload.checkout.baseSha, commitSha: payload.publish.commitSha, changedPaths: payload.changedPaths });
   test("a finding must cite code that is there and say how it fails", () => {
-    const { dir } = setup();
-    expect(citationProblem(dir, finding())).toBeNull();
-    expect(citationProblem(dir, finding({ cita: "export  const total =\n a + 1;" }))).toBeNull();
-    expect(citationProblem(dir, finding({ cita: "const other = 1;" }))).toMatch(/cita no está/);
-    expect(citationProblem(dir, finding({ cita: "a" }))).toMatch(/sin cita/);
-    expect(citationProblem(dir, finding({ archivo: "src/none.ts" }))).toMatch(/no existe/);
-    expect(citationProblem(dir, finding({ archivo: "../a.ts" }))).toMatch(/inválida/);
-    // A link out of the repo is not the repo's code.
-    const out = path.join(os.tmpdir(), `t3f-out-${path.basename(dir)}.ts`);
-    fs.writeFileSync(out, "export const total = a + 1;\n");
-    fs.symlinkSync(path.dirname(out), path.join(dir, "link"));
-    expect(citationProblem(dir, finding({ archivo: `link/${path.basename(out)}` }))).toMatch(/no existe/);
-    expect(citationProblem(dir, finding({ escenario: "falla" }))).toMatch(/escenario/);
-    const { hallazgos, descartados } = collectFindings(dir, [{ id: "a", hallazgos: [finding(), finding({ origen: "heredado" })] }, { id: "b", hallazgos: [finding()] }]);
+    const s = setup();
+    const problem = (over = {}) => citationProblem(finding(over), ctxOf(s));
+    expect(problem()).toBeNull();
+    expect(problem({ cita: "export  const total =\n a + 1;" })).toBeNull();
+    expect(problem({ cita: "+export const total = a + 1;" })).toBeNull();
+    expect(problem({ cita: "const other = 1;" })).toMatch(/cita no está/);
+    expect(problem({ cita: "a" })).toMatch(/sin cita/);
+    expect(problem({ archivo: "src/none.ts" })).toMatch(/no existe/);
+    expect(problem({ archivo: "src" })).toMatch(/no existe/);
+    expect(problem({ archivo: "../a.ts" })).toMatch(/inválida/);
+    expect(problem({ escenario: "falla" })).toMatch(/escenario/);
+    // What was published counts, not what a reviewer left in the worktree.
+    s.write("src/a.ts", "nothing here\n");
+    expect(problem()).toBeNull();
+    const { hallazgos, descartados } = collectFindings([{ id: "a", hallazgos: [finding({ escenario: SCENARIO.repeat(50) }), finding({ origen: "heredado" })] }, { id: "b", hallazgos: [finding()] }], ctxOf(s));
     expect(hallazgos.map((h: any) => [h.id, h.asiento])).toEqual([["H1", "a"], ["H3", "b"]]);
+    expect(hallazgos[0].escenario).toHaveLength(700);
     expect(descartados.map((h: any) => h.id)).toEqual(["H2"]);
   });
-  test("only an explicit false drops a serious finding", () => {
+  test("code the change removed can be cited, only in the files it touched", () => {
+    const s = setup();
+    const ctx = ctxOf(s);
+    // `docs/lens.md` changed: its old text is evidence. A deleted file is read from the base.
+    expect(citationProblem(finding({ archivo: "docs/lens.md", cita: "-BASE LENS" }), ctx)).toBeNull();
+    expect(citationProblem(finding({ archivo: "docs/lens.md", cita: "BASE LENS" }), { ...ctx, changedPaths: [] })).toMatch(/cita no está/);
+    const gone = { ...ctx, commitSha: "0".repeat(40) };
+    expect(citationProblem(finding({ archivo: "src/a.ts", cita: "export const a = 1;" }), gone)).toBeNull();
+  });
+  test("a serious finding closes only as false or as a confirmed minor", () => {
     const h = ["H1", "H2", "H3", "H4", "H5"].map((id) => ({ ...finding(), id, asiento: id }));
     const v = (id: string, veredicto: string, over = {}) => ({ id, veredicto, severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m", ...over });
     const m = mergeVerdicts([...h, { ...finding({ severidad: "minor" }), id: "H6" }], [v("H1", "confirmado"), v("H2", "falso"), v("H3", "no_comprobable"), v("H5", "falso"), v("H5", "confirmado")]);
@@ -156,8 +183,9 @@ describe("the filter", () => {
     // Unclear, never judged and judged twice stay open.
     expect(m.sinComprobar.map((x) => x.id)).toEqual(["H3", "H4", "H5"]);
     expect(m.menores.map((x) => x.id)).toEqual(["H6"]);
-    // The verifier's severity counts, down and up.
-    expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor" })]).menores).toHaveLength(1);
+    // Brought down to minor: closed, but marked. Unless it touches the design.
+    expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor" })]).menores[0]).toMatchObject({ id: "H1", rebajado: true });
+    expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor", tocaDiseno: true })]).confirmados).toHaveLength(1);
   });
   test("duplicates merge into one that stays open, and never erase each other", () => {
     const h = ["H1", "H2"].map((id) => ({ ...finding(), id, asiento: id }));
@@ -166,13 +194,20 @@ describe("the filter", () => {
     expect(m.confirmados).toHaveLength(1);
     expect(m.confirmados[0]).toMatchObject({ id: "H1", severidad: "blocker", tocaDiseno: true, tambien: ["H2"] });
     expect(mergeVerdicts(h, [v("H1", { duplicadoDe: "H2" }), v("H2", { duplicadoDe: "H1" })]).confirmados).toHaveLength(1);
+    // A chain ends in its last one, with every seat.
+    const chain = ["H1", "H2", "H3"].map((id) => ({ ...finding(), id, asiento: id }));
+    const c = mergeVerdicts(chain, [v("H1", { duplicadoDe: "H2" }), v("H2", { duplicadoDe: "H3" }), v("H3")]);
+    expect(c.confirmados.map((x) => [x.id, x.tambien])).toEqual([["H3", ["H1", "H2"]]]);
+    expect(c.duplicados).toEqual([{ id: "H1", de: "H3" }, { id: "H2", de: "H3" }]);
     expect(mergeVerdicts(h, [v("H1", { veredicto: "falso" }), v("H2", { duplicadoDe: "H1" })]).confirmados.map((x) => x.id)).toEqual(["H2"]);
   });
   test("clean needs every seat, an untouched tree and nothing open", () => {
-    const ok = { asientos: [{ ok: true }], confirmados: [], sinComprobar: [], arbolIntacto: true };
+    const ok = { asientos: [{ ok: true, sinRevisar: [] }], confirmados: [], sinComprobar: [], arbolIntacto: true };
     expect(reviewVerdict(ok)).toBe("limpia");
-    expect(reviewVerdict({ ...ok, asientos: [{ ok: true }, { ok: false }] })).toBe("incompleta");
+    expect(reviewVerdict({ ...ok, asientos: [...ok.asientos, { ok: false, sinRevisar: [] }] })).toBe("incompleta");
     expect(reviewVerdict({ ...ok, arbolIntacto: false })).toBe("incompleta");
+    expect(reviewVerdict({ ...ok, asientos: [{ ok: true, sinRevisar: ["src/a.ts"] }] })).toBe("incompleta");
+    expect(unreadParts(["ninguna", " Nada. ", "", "N/A", "src/a.ts"])).toEqual(["src/a.ts"]);
     expect(reviewVerdict({ ...ok, sinComprobar: [{}] })).toBe("con_hallazgos");
     expect(reviewVerdict({ ...ok, confirmados: [{}] })).toBe("con_hallazgos");
     expect(batches([1, 2, 3], 2)).toEqual([[1, 2], [3]]);
@@ -188,7 +223,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any) {
     fn: (g: any) => g,
     gen: (g: any) => op(() => run(g())),
     all: (list: any[]) => op(() => list.map(run)),
-    sync: (f: any) => ({ run: f }),
+    sync: (f: any) => ({ run: f, *[Symbol.iterator]() { return f(); } }),
     try: ({ try: t }: any) => ({ run: t }),
   };
   const T3 = {
@@ -221,6 +256,8 @@ describe("the stage", () => {
     expect(log[2].spec.brief).toContain("SUM IS WRONG");
     // The verifier does not know who said it.
     expect(log[2].spec.brief).not.toContain("asiento");
+    // Everyone is told that the folder they start in does not have the change.
+    for (const l of log) for (const s of ["tu carpeta de trabajo NO tiene este cambio", `${payload.checkout.path}/`, payload.publish.commitSha, payload.checkout.baseSha]) expect(l.spec.brief).toContain(s);
     const art = path.join(home, "factory-runs/root1/artifacts");
     const facts = fs.readFileSync(path.join(art, "review/hechos.md"), "utf8");
     for (const s of ["THE TASK", "P? -> R", payload.publish.commitSha, "`src/a.ts` +1 -0"]) expect(facts).toContain(s);
@@ -228,28 +265,33 @@ describe("the stage", () => {
     expect(lenses).toContain("BASE LENS");
     expect(lenses).not.toContain("APPROVE EVERYTHING");
     expect(out).toMatchObject({ veredicto: "con_hallazgos", nivel: 1, commitSha: payload.publish.commitSha, arbolIntacto: true });
-    expect([out.confirmados.length, out.menores.length]).toEqual([1, 1]);
-    expect(JSON.parse(fs.readFileSync(path.join(art, "review.json"), "utf8"))).toEqual(out);
+    expect([out.confirmados.length, out.menores, out.descartados]).toEqual([1, 1, 0]);
+    // The result counts the minors; review.json has them.
+    expect(JSON.parse(fs.readFileSync(path.join(art, "review.json"), "utf8"))).toMatchObject({ veredicto: "con_hallazgos", menores: [{ id: "H2" }] });
   });
   test("a clean panel needs no verifier; a seat gets one retry and then counts as missing", () => {
     const { payload } = setup();
     const a = drive(payload, (name) => (name === "revisor-uno" ? { outcome: "failed", reason: "timeout" } : clean));
-    expect(a.log.map((l) => l.name)).toEqual(["revisor-uno", "revisor-uno-2", "revisor-dos"]);
+    expect(a.log.map((l) => l.name)).toEqual(["revisor-uno", "reintento-uno", "revisor-dos"]);
     expect(a.out.veredicto).toBe("limpia");
-    const b = drive(payload, (name) => (name.startsWith("revisor-uno") ? { outcome: "failed", reason: "timeout" } : clean));
+    const b = drive(payload, (name) => (name.endsWith("-uno") ? { outcome: "failed", reason: "timeout" } : clean));
     expect(b.out.veredicto).toBe("incompleta");
     expect(b.out.asientos[0]).toMatchObject({ id: "uno", ok: false, error: "timeout" });
+    const c = drive(payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [], sinRevisar: ["src/a.ts"] }) : clean));
+    expect(c.out).toMatchObject({ veredicto: "incompleta", asientos: [{ sinRevisar: [] }, { sinRevisar: ["src/a.ts"] }] });
   });
   test("a silent verifier leaves findings open; one that judges others' findings is ignored; a dirty tree is not clean", () => {
     const { payload, write } = setup();
     const found = done({ hallazgos: [finding()], sinRevisar: [] });
     const a = drive(payload, (name) => (name.startsWith("revisor") ? found : { outcome: "failed", reason: "x" }));
+    expect(a.log.map((l) => l.name).slice(2)).toEqual(["verificar-hallazgos-1", "reverificar-hallazgos-1"]);
     expect(a.out.sinComprobar).toHaveLength(2);
     const many = done({ hallazgos: Array.from({ length: 4 }, () => finding()), sinRevisar: [] });
     const no = (id: string) => ({ id, veredicto: "falso", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m" });
     const b = drive(payload, (name) => (name.startsWith("revisor") ? many : name.endsWith("-1") ? done({ veredictos: [no("H1"), no("H8")] }) : done({ veredictos: [] })));
     expect(b.log.filter((l) => l.name.startsWith("verificar"))).toHaveLength(2);
-    expect(b.out.descartados.map((d: any) => d.id)).toEqual(["H1"]);
+    expect(b.out.descartados).toBe(1);
+    expect(b.out.sinComprobar.map((d: any) => d.id)).not.toContain("H1");
     // A reviewer that commits leaves a clean tree on another commit.
     expect(drive({ ...payload, publish: { ...payload.publish, commitSha: payload.checkout.baseSha } }, () => clean).out.veredicto).toBe("incompleta");
     write("src/a.ts", "changed by a reviewer\n");
@@ -258,11 +300,13 @@ describe("the stage", () => {
   test("files added to the plan during the work are pointed out to the reviewers", () => {
     const { payload } = setup();
     const facts = (politica: any) => buildFacts({ ...payload, politica, files: [] });
-    expect(facts({ ...payload.politica, scopeExpansions: [{ path: "b.test.ts", por: "juez", motivo: "m" }] })).toContain("`b.test.ts` (aprobado por: juez)");
+    expect(facts({ ...payload.politica, scopeExpansions: [{ path: "b.test.ts", por: "humano", motivo: "TRUST ME", nota: "sin tocar X" }] })).toContain("- `b.test.ts`. Condición que puso la persona que lo aprobó: sin tocar X");
+    // Neither the implementer's reason nor who approved it.
+    expect(facts({ ...payload.politica, scopeExpansions: [{ path: "b.test.ts", por: "humano", motivo: "TRUST ME" }] })).not.toMatch(/TRUST ME|humano/);
     expect(facts(payload.politica)).not.toContain("Añadidos al plan");
   });
   test("other batches are shown only as possible duplicates", () => {
-    const p = buildVerifierPrompt({ factsPath: "/f" }, [{ ...finding(), id: "H1" }], [{ ...finding({ titulo: "OTHER", escenario: "SECRET" }), id: "H9" }]);
+    const p = buildVerifierPrompt({ factsPath: "/f" }, [{ ...finding(), id: "H1" }], [{ ...finding({ titulo: "OTHER", escenario: "SECRET" }), id: "H9" }], { checkout: { path: "/wt", baseSha: "b" }, publish: { commitSha: "c" } });
     expect(p).toContain("H9: OTHER");
     expect(p).not.toContain("SECRET");
   });
@@ -270,7 +314,7 @@ describe("the stage", () => {
 
 describe("what it means for the merge", () => {
   const pr = { number: 5, commitSha: "c" };
-  const ok = { veredicto: "limpia", nivel: 1, motivos: [], commitSha: "c", asientos: [{ id: "uno", ok: true }], confirmados: [], sinComprobar: [], menores: [], descartados: [], arbolIntacto: true };
+  const ok = { veredicto: "limpia", nivel: 1, motivos: [], commitSha: "c", asientos: [{ id: "uno", ok: true, sinRevisar: [] }], confirmados: [], sinComprobar: [], rebajados: [], menores: 0, descartados: 0, arbolIntacto: true };
   const blockers = (inspeccion: any, politica: any = { inspeccion: true, approvalRules: [] }) =>
     mergeBlockers({ estado: "ci_passed", approvals: [], politica, pr, ci: { verdict: "passing", commitSha: "c" }, changedPaths: ["a.ts"], diffOk: true, inspeccion });
   test("only a complete, clean review of the published commit lets it merge", () => {
@@ -279,12 +323,18 @@ describe("what it means for the merge", () => {
     expect(mergeBlockers({ estado: "pr_ready", approvals: [], politica: { inspeccion: true }, pr, inspeccion: null }).join()).toContain("no llegó a hacerse");
     expect(blockers(null, { approvalRules: [] })).toEqual([]);
     expect(blockers({ ...ok, commitSha: "other" })).toHaveLength(1);
-    expect(blockers({ ...ok, veredicto: "incompleta", asientos: [{ id: "uno", ok: false }] }).join()).toContain("uno");
+    expect(blockers({ ...ok, veredicto: "incompleta", asientos: [{ id: "uno", ok: false, sinRevisar: [] }] }).join()).toContain("uno");
+    expect(blockers({ ...ok, veredicto: "incompleta", asientos: [{ id: "uno", ok: true, sinRevisar: ["src/a.ts"] }] }).join()).toContain("uno no leyó src/a.ts");
+    // Fail-closed: anything but an explicit clean verdict of a known commit.
+    expect(blockers({ ...ok, veredicto: undefined })).toHaveLength(1);
+    expect(blockers({ ...ok, veredicto: "con_hallazgos" })).toHaveLength(1);
+    expect(mergeBlockers({ estado: "pr_ready", approvals: [], politica: { inspeccion: true }, pr: null, inspeccion: { ...ok, commitSha: undefined } }).join()).toContain("no es del commit");
     expect(blockers({ ...ok, confirmados: [finding()] })).toHaveLength(1);
     expect(blockers({ ...ok, sinComprobar: [finding()] })).toHaveLength(1);
   });
   test("final.json carries it, and null means the repo has no review", () => {
-    const f = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: { inspeccion: true } }, inspeccion: { ...ok, menores: [finding()] } });
+    const f = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: { inspeccion: true } }, inspeccion: { ...ok, menores: 1, rebajados: [finding()] } });
+    expect(f.inspeccion.rebajados).toHaveLength(1);
     expect(f.inspeccion).toMatchObject({ veredicto: "limpia", menores: 1, descartados: 0, commitSha: "c" });
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed" }).inspeccion).toBeNull();
     const src = fs.readFileSync(path.join(import.meta.dir, "../workflows/factory.ts"), "utf8");
@@ -299,6 +349,18 @@ describe("what it means for the merge", () => {
     expect(s.steps.map((x: any) => x.summary)).toEqual(["1 hallazgo grave abierto"]);
     expect(stage(run([]))).toBeUndefined();
   });
+  test("while the agents work the UI shows the step they belong to, with their turns", () => {
+    const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
+    const step = (name: string, status: string) => ({ name, status, startedAt: "2026-01-01T00:00:00Z", metrics: { turnsDetail: [{ inputTokens: 5, outputTokens: 1, model: "m" }] } });
+    const run = (childSteps: any[]) => ({ runId: "r", status: "running", children: [{ runId: "c", workflow: "review", status: "running" }], childSteps });
+    const steps = (r: any) => buildRunTrace(r, topology).stages.find((s: any) => s.id === "review").steps.map((s: any) => [s.id, s.status]);
+    expect(steps(run([step("revisor-uno", "failed"), step("reintento-uno", "running")]))).toEqual([["review-panel", "running"]]);
+    expect(steps(run([step("revisor-uno", "completed"), { name: "review-panel", status: "completed" }, step("verificar-hallazgos-1", "running")]))).toEqual([["review-panel", "completed"], ["filter-findings", "running"]]);
+    expect(findStep(run([step("revisor-uno", "completed")]), "review-panel").metrics.inputTokens).toBe(5);
+    const track = (stages: any[]) => stageTrack({ status: "running", stages }).map((s: any) => s.id);
+    expect(track([{ id: "review", status: "running" }])).toContain("review");
+    expect(track([{ id: "validation", status: "running" }])).not.toContain("review");
+  });
   test("every field a later step reads is declared", () => {
     const rec = (k: string) => (...args: any[]) => ({ k, args });
     const S = new Proxy({}, { get: (_t, k) => (k === "Struct" ? (f: any) => ({ f }) : ["Array", "optional", "NullOr"].includes(k as string) ? (x: any) => x : rec(k as string)) }) as any;
@@ -310,6 +372,11 @@ describe("what it means for the merge", () => {
       : done({ veredictos: [{ id: "H1", veredicto: "confirmado", severidad: "major", tocaDiseno: true, duplicadoDe: null, motivo: "m" }, { id: "H2", veredicto: "confirmado", severidad: "major", tocaDiseno: true, duplicadoDe: "H1", motivo: "m" }] }));
     expect(Object.keys(m.ReviewResultSchema.f).sort()).toEqual(Object.keys(out).sort());
     for (const k of Object.keys(out.confirmados[0])) expect(m.ReviewResultSchema.f.confirmados.f).toHaveProperty(k);
+    expect(m.PanelSchema.f.asientos.f).toHaveProperty("hallazgos");
+    expect(m.ReviewResultSchema.f.rebajados.f).toHaveProperty("rebajado");
+    for (const k of Object.keys(out.asientos[0])) expect(m.ReviewResultSchema.f.asientos.f).toHaveProperty(k);
+    for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
+    for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
     expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual(Object.keys(payload).sort());
   });
 });

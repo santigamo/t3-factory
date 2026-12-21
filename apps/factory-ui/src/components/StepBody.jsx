@@ -48,7 +48,7 @@ function Findings({ title, items }) {
           <li key={h.id} className="min-w-0">
             <div className="text-foreground">{h.titulo}</div>
             <div className="font-mono text-[11px] break-all text-muted-foreground">
-              {h.archivo}:{h.linea} · {h.severidad} · {[h.asiento, ...(h.tambien || [])].join(", ")}
+              {h.archivo}:{h.linea} · {h.severidad}{h.tocaDiseno ? " · toca el diseño" : ""} · {[h.asiento, ...(h.tambien || [])].join(", ")}
             </div>
             <p className="mt-0.5 text-foreground/90">{h.escenario}</p>
             {h.comprobacion && <p className="text-muted-foreground">Comprobación: {h.comprobacion}</p>}
@@ -309,15 +309,28 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "preparar-inspeccion":
       return r ? <Lines items={[...(r.motivos || []), ...(r.seats || []).map((s) => `${s.id}: ${s.model?.model} (${(s.lenses || []).map((l) => l.split("/").pop()).join(", ")})`)]} /> : null;
     case "review-panel":
-      return r ? <Lines items={(r.asientos || []).map((a) => `${a.id} (${a.model}): ${a.ok ? `${(r.hallazgos || []).filter((h) => h.asiento === a.id).length} hallazgos` : `no respondió: ${a.error}`}`)} /> : null;
+      return r ? <Lines items={(r.asientos || []).map((a) => `${a.id} (${a.model}): ${a.ok ? `${a.hallazgos} hallazgos${a.sinRevisar?.length ? `. No leyó: ${a.sinRevisar.join(", ")}` : ""}` : `no respondió: ${a.error}`}`)} /> : null;
     case "filter-findings":
       if (!r) return null;
       return (
         <div className="flex flex-col gap-3">
+          {r.arbolIntacto === false && <p className="text-destructive">El worktree cambió mientras se revisaba: la inspección no vale.</p>}
+          {(r.asientos || []).filter((a) => !a.ok || a.sinRevisar?.length).map((a) => (
+            <p key={a.id} className="text-destructive">
+              {a.id}: {a.ok ? `no leyó ${a.sinRevisar.join(", ")}` : `no respondió (${a.error})`}
+            </p>
+          ))}
           <Findings title="Graves confirmados" items={r.confirmados} />
           <Findings title="Graves sin comprobar" items={r.sinComprobar} />
-          <Findings title="Menores (sin comprobar)" items={r.menores} />
-          {r.descartados?.length > 0 && <p className="text-muted-foreground">Descartados: {r.descartados.length}. El motivo de cada uno está en el JSON.</p>}
+          {Array.isArray(r.menores) ? (
+            <>
+              <Findings title="Rebajados a menor" items={r.menores.filter((h) => h.rebajado)} />
+              <Findings title="Menores (sin comprobar)" items={r.menores.filter((h) => !h.rebajado)} />
+            </>
+          ) : (
+            r.menores > 0 && <p className="text-muted-foreground">Menores: {r.menores}. Están en el JSON.</p>
+          )}
+          {(r.descartados?.length ?? r.descartados) > 0 && <p className="text-muted-foreground">Descartados: {r.descartados?.length ?? r.descartados}. El motivo de cada uno está en el JSON.</p>}
         </div>
       );
     case "verify-diff":
