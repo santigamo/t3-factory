@@ -12,6 +12,8 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
     pruebasEjecutadas: Schema.Array(Schema.String),
     pruebaNegativa: Schema.NullOr(NegativeTestSchema),
     bloqueos: Schema.Array(Schema.String),
+    // On a fix pass: the failed check is not this change's doing (nothing was changed; why is in resumen).
+    checkAjeno: Schema.optional(Schema.Boolean),
   });
 
   const ImplementationPayloadSchema = Schema.Struct({

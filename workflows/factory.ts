@@ -165,7 +165,10 @@ T3.workflow(
       // The negative test written in the first pass is still in the worktree: keep it if the fix forgot it.
       impl = { ...impl, value: keepNegativeTest(impl.value, first) };
       yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
-      val = yield* runStage("validation-fix", validation, valPayload(impl.value, 2), {
+      // The Taller judged the failure not its doing: if it fails again the run pauses, it does not stop.
+      const ajeno = impl.value.worker?.checkAjeno === true;
+      if (ajeno) arregloChecks = { ...arregloChecks, ajeno: true };
+      val = yield* runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...(ajeno ? { ajeno: true } : {}) }, {
         rootRunId,
         runId: run.id,
         stage: "validation",

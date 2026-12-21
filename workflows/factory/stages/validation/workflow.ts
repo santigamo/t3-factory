@@ -68,12 +68,14 @@ export function writeChecksSummary(rootRunId, iteration, res) {
   });
 }
 
-// Failures that are not the change's pause the run instead of ending it.
-export function pauseReason(res) {
+// Failures that are not the change's pause the run instead of ending it: the machine could not run the
+// check, it ran out of time after a long run, or the Taller judged it not its doing and it failed again.
+export function pauseReason(res, { ajeno = false } = {}) {
   if (res.ok) return null;
   const f = res.results.find((r) => !r.ok);
   if (f?.kind === "infra") return `infraestructura: el check \`${f.command}\` no pudo correr (exit ${f.exitCode ?? "sin arrancar"}). Reanuda el run cuando la máquina esté libre.`;
-  if (f?.kind === "outside") return `el check \`${f.command}\` falló dos veces fuera de los archivos de este cambio (${f.timedOut ? "timeout" : `exit ${f.exitCode}`}): parece lentitud o un fallo ajeno. Revisa el log y reanuda el run.`;
+  if (f?.kind === "outside") return `el check \`${f.command}\` agotó su tiempo tras una ejecución larga: parece lentitud de la máquina. Revisa el log y reanuda el run.`;
+  if (f?.kind === "failed" && ajeno) return `el check \`${f.command}\` sigue fallando y el Taller juzgó que no lo causa este cambio: revisa el log y el informe del arreglo, y reanuda o cancela el run.`;
   return null;
 }
 
@@ -149,11 +151,10 @@ export function defineValidationWorkflow(ctx) {
               rootRunId,
               iteration,
               baseSha: implementation.checkout.baseSha,
-              changedPaths: diff.changedPaths,
               logPrefix: attempt > 1 ? `a${attempt}-` : "",
             });
             writeChecksSummary(rootRunId, iteration, res);
-            const pause = pauseReason(res);
+            const pause = pauseReason(res, { ajeno: payload.ajeno === true });
             if (pause) throw new Error(pause);
             return res;
           },
@@ -171,13 +172,17 @@ export function defineValidationWorkflow(ctx) {
             exitCode: r.exitCode,
             timedOut: r.timedOut,
             durationMs: r.durationMs,
+            ...(r.kind ? { kind: r.kind } : {}),
+            ...(r.retried ? { retried: true } : {}),
+            ...(r.flaky ? { flaky: true } : {}),
+            ...(r.wrapped ? { wrapped: true } : {}),
           })),
         });
       });
       if (!checks.ok) {
         const failed = checks.results.find((r) => !r.ok);
-        // Failed on the files this run changed: the factory sends it back to the Taller once.
-        if (failed?.kind === "change" && attempt === 1) {
+        // Failed twice: the factory sends it back to the Taller once, to fix it or say it is not its doing.
+        if (failed?.kind === "failed" && attempt === 1) {
           const f = failureOf(failed);
           return { status: "checks_failed", diff, checks, fingerprintAfter: diff.fingerprint, arreglar: { command: f.command, log: f.log } };
         }

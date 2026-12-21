@@ -1203,6 +1203,22 @@ def _run_usage(run: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, An
     return frozen_usage(run.get("runId")) or live
 
 
+def _current_children(children: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The child of each stage that counts now. When the Taller went back to fix a failed check,
+    implementation and validation ran twice: the latest of each wins, and a validation that started
+    before the latest implementation belongs to the earlier pass (as runDetail.js latestChildByStage)."""
+    latest: dict[str, dict[str, Any]] = {}
+    for c in children:
+        sid = STAGE_BY_WORKFLOW.get(c.get("workflow") or "")
+        if sid and (sid not in latest or (c.get("startedAt") or "") >= (latest[sid].get("startedAt") or "")):
+            latest[sid] = c
+    impl, val = latest.get("implementation"), latest.get("validation")
+    if impl and val and (val.get("startedAt") or "") < (impl.get("startedAt") or ""):
+        del latest["validation"]
+    keep = {id(c) for c in latest.values()}
+    return [c for c in children if id(c) in keep or not STAGE_BY_WORKFLOW.get(c.get("workflow") or "")]
+
+
 def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
     task_id = _task_id(run)
     inp = run.get("input") if isinstance(run.get("input"), dict) else {}
@@ -1222,7 +1238,8 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 
     stages = []
     current = None
-    for c in run.get("children") or []:
+    children = _current_children(run.get("children") or [])
+    for c in children:
         stage = STAGE_BY_WORKFLOW.get(c.get("workflow") or "")
         if not stage:
             continue
@@ -1230,7 +1247,9 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
             {"id": stage, "status": c.get("status"), "startedAt": c.get("startedAt"), "durationMs": c.get("durationMs")}
         )
         if c.get("status") in ("running", "waiting", "paused"):
-            live = [s for s in c.get("steps") or [] if s.get("status") in ("running", "waiting", "failed")]
+            # A paused child stopped on a failed step; a live one is on its running or waiting step.
+            open_states = ("running", "waiting", "failed") if c.get("status") == "paused" else ("running", "waiting")
+            live = [s for s in c.get("steps") or [] if s.get("status") in open_states]
             current = {"stage": stage, "step": live[-1]["name"] if live else None}
 
     # What the reviewer will decide, small enough for the list: the questions and the advisor's picks.
@@ -1314,7 +1333,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         "updatedAt": run.get("updatedAt"),
         "endedAt": run.get("endedAt"),
         "durationMs": run.get("durationMs"),
-        "reason": (str(paused_child.get("detail") or "").strip() if paused_child else _stop_reason(run)) if status in FAILED_STATES else "",
+        "reason": ((str(paused_child.get("detail") or "").strip() or _stop_reason(run)) if status == "paused" and paused_child else _stop_reason(run)) if status in FAILED_STATES else "",
         "current": current,
         "stages": stages,
         "waits": waits,

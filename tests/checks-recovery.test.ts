@@ -3,10 +3,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { applyPolicy, validateCheckWrapper } from "../workflows/factory/stages/preflight/apply-policy.ts";
-import { checksFixFinding, classifyFailure, failureOf, failureText, keepNegativeTest, mentionsChange, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
+import { checksFixFinding, classifyFailure, failureOf, keepNegativeTest, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
 import { pauseReason, writeChecksSummary } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
-import { artifactLabel, checkLogPath, latestChildByStage } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage } from "../apps/factory-ui/src/lib/runDetail.js";
 import { effectiveStatus } from "../apps/factory-ui/src/lib/format.js";
 import { buildListModel, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 
@@ -19,7 +19,6 @@ function sandbox() {
   // A check that fails the first time it runs and passes after (a flaky test).
   fs.writeFileSync(path.join(dir, "flaky.js"), "const fs=require('fs');if(!fs.existsSync('.ran')){fs.writeFileSync('.ran','1');console.log('timeout in services/reader/x.test.ts');process.exit(1)}");
   fs.writeFileSync(path.join(dir, "always.js"), "console.error('FAIL services/reader/slow.test.ts > took too long');process.exit(1)");
-  fs.writeFileSync(path.join(dir, "mine.js"), "console.error('apps/web/src/forecast/engine/curve.ts:12 error TS2322');process.exit(2)");
   fs.writeFileSync(path.join(dir, "ok.js"), "process.exit(0)");
   // Wrapper: exits 75 (lock not released) when asked, otherwise runs the check it wraps.
   fs.writeFileSync(
@@ -56,51 +55,40 @@ describe("checkWrapper policy", () => {
     expect(wrapperFor({ checkWrapper: w, fullCheck: "pnpm run check" }, "pnpm run check:fast")).toBeNull();
     expect(wrapperFor({ checkWrapper: { ...w, commands: ["pnpm run check:fast"] }, fullCheck: "pnpm run check" }, "pnpm run check:fast")).not.toBeNull();
     expect(wrapperFor({ fullCheck: "pnpm run check" }, "pnpm run check")).toBeNull();
+    // An explicit empty list wraps nothing, not the default.
+    expect(wrapperFor({ checkWrapper: { ...w, commands: [] }, fullCheck: "pnpm run check" }, "pnpm run check")).toBeNull();
   });
 });
 
-describe("classifying a failed check", () => {
-  test("output naming a changed file is the change's; a bare common name is not enough", () => {
-    expect(mentionsChange("error in apps/web/src/a/curve.ts:3", ["apps/web/src/a/curve.ts"])).toBe(true);
-    expect(mentionsChange("FAIL curve.test.ts", ["apps/web/src/a/curve.test.ts"])).toBe(true);
-    expect(mentionsChange("index.ts broke", ["src/index.ts"])).toBe(false);
-  });
-
-  test("infra codes and spawn errors are infrastructure; timeouts are never pinned on the change", () => {
-    const base = { stdoutFull: "", stderrFull: "", timedOut: false };
+describe("classifying a failed check (no log reading)", () => {
+  test("infra codes and spawn errors are infrastructure, a long timeout is slowness, the rest just failed", () => {
+    const base = { stdoutFull: "", stderrFull: "", timedOut: false, durationMs: 1000 };
     expect(classifyFailure({ ...base, exitCode: 75 }, { infraExitCodes: [75, 124] })).toBe("infra");
     expect(classifyFailure({ ...base, exitCode: null, spawnError: true })).toBe("infra");
-    expect(classifyFailure({ ...base, exitCode: 1, stderrFull: "x/curve.ts fail" }, { changedPaths: ["x/curve.ts"] })).toBe("change");
-    expect(classifyFailure({ ...base, exitCode: null, timedOut: true, stderrFull: "x/curve.ts" }, { changedPaths: ["x/curve.ts"] })).toBe("outside");
-    expect(classifyFailure({ ...base, exitCode: 75 }, { infraExitCodes: [] })).toBe("outside");
+    expect(classifyFailure({ ...base, exitCode: null, timedOut: true, durationMs: 40 * 60 * 1000 })).toBe("outside");
+    expect(classifyFailure({ ...base, exitCode: null, timedOut: true, durationMs: 5000 })).toBe("failed");
+    expect(classifyFailure({ ...base, exitCode: 75 }, { infraExitCodes: [] })).toBe("failed");
+    expect(classifyFailure({ ...base, exitCode: 1, stderrFull: "x/curve.ts error" })).toBe("failed");
   });
 });
 
-describe("runChecks recovers what is not the change's fault", () => {
-  test("a check that fails outside the change is retried once and passes as flaky, with both logs", async () => {
+describe("runChecks retries before anyone looks", () => {
+  test("a check that fails is retried once and passes as flaky", async () => {
     const dir = sandbox();
-    const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("flaky", "flaky.js")] }, { changedPaths: ["apps/web/a.ts"] });
+    const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("flaky", "flaky.js")] });
     expect(res.ok).toBe(true);
     expect(res.results[0]).toMatchObject({ ok: true, retried: true, flaky: true });
   });
 
-  test("failing twice outside the change is `outside` and pauses", async () => {
+  test("failing twice is `failed`: it goes to the Taller, it does not pause by itself", async () => {
     const dir = sandbox();
-    const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("slow", "always.js"), sc("never", "ok.js")] }, { changedPaths: ["apps/web/a.ts"] });
+    const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("slow", "always.js"), sc("never", "ok.js")] });
     expect(res.ok).toBe(false);
     expect(res.results).toHaveLength(1);
-    expect(res.results[0]).toMatchObject({ kind: "outside", retried: true });
-    expect(pauseReason(res)).toContain("fuera de los archivos de este cambio");
-  });
-
-  test("failing on the change is not retried and goes back to the Taller", async () => {
-    const dir = sandbox();
-    const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("tsc", "mine.js")] }, { changedPaths: ["apps/web/src/forecast/engine/curve.ts"] });
-    expect(res.results[0]).toMatchObject({ kind: "change" });
-    expect(res.results[0].retried).toBeUndefined();
-    expect(res.failure.kind).toBe("change");
-    expect(res.failure.log).toContain("curve.ts:12");
+    expect(res.results[0]).toMatchObject({ kind: "failed", retried: true });
     expect(pauseReason(res)).toBeNull();
+    // Unless the Taller already judged it not its change's doing: then it pauses.
+    expect(pauseReason(res, { ajeno: true })).toContain("no lo causa este cambio");
   });
 
   test("the wrapper runs the check and its infra code pauses without a retry", async () => {
@@ -133,48 +121,33 @@ describe("the Taller fixes a failed check once", () => {
     const f = checksFixFinding({ command: "pnpm run check", log: `${"x".repeat(5000)}END` });
     expect(f).toContain("`pnpm run check`");
     expect(f).toContain("sin tocar el check");
+    expect(f).toContain("checkAjeno: true");
     expect(f.endsWith("END")).toBe(true);
-    expect(f.length).toBeLessThan(3400);
+    expect(f.length).toBeLessThan(3800);
   });
 
   test("validation returns checks_failed only on the first attempt; the factory loops once and freezes", () => {
     const val = read("workflows/factory/stages/validation/workflow.ts");
-    expect(val).toContain('if (failed?.kind === "change" && attempt === 1) {');
+    expect(val).toContain('if (failed?.kind === "failed" && attempt === 1) {');
+    expect(val).toContain("pauseReason(res, { ajeno: payload.ajeno === true })");
     expect(val).toContain("if (pause) throw new Error(pause);");
     const fac = read("workflows/factory.ts");
     expect(fac).toContain('if (val.value.status === "checks_failed") {');
     expect(fac.match(/runStage\(\s*"implementation-fix"/g)).toHaveLength(1);
     expect(fac).toContain("resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)]");
-    expect(fac).toContain('runStage("validation-fix", validation, valPayload(impl.value, 2)');
+    expect(fac).toContain("const ajeno = impl.value.worker?.checkAjeno === true;");
+    expect(fac).toContain('runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...(ajeno ? { ajeno: true } : {}) }');
   });
 });
 
 describe("recovery details", () => {
-  test("a realistic runner log: a changed test passing does not pin another test's failure on the change", () => {
-    const log = [
-      " ✓ apps/web/src/forecast/engine/curve.test.ts (12 tests) 40ms",
-      " ❯ services/reader/src/preload.test.ts (3 tests | 1 failed) 5012ms",
-      "   × preload > warms the snapshot 5003ms",
-      "     → Test timed out in 5000ms.",
-      " Test Files  1 failed | 41 passed (42)",
-    ].join("\n");
-    const changed = ["apps/web/src/forecast/engine/curve.ts", "apps/web/src/forecast/engine/curve.test.ts"];
-    expect(classifyFailure({ exitCode: 1, timedOut: false, stdoutFull: log, stderrFull: "" }, { changedPaths: changed })).toBe("outside");
-    const mine = `${log}\n FAIL apps/web/src/forecast/engine/curve.test.ts > rejects short curves\n AssertionError: expected 3 to be 4`;
-    expect(classifyFailure({ exitCode: 1, timedOut: false, stdoutFull: mine, stderrFull: "" }, { changedPaths: changed })).toBe("change");
-    expect(failureText(" ✓ a.test.ts\n x\n error TS2322 in b.ts\n   at b.ts:3")).toBe(" error TS2322 in b.ts\n   at b.ts:3");
-  });
-
-  test("generic names never pin a failure on the change", () => {
-    expect(mentionsChange("Error reading package.json", ["apps/web/package.json"])).toBe(false);
-    expect(mentionsChange("Error in tsconfig.json", ["tsconfig.json"])).toBe(true);
-  });
-
   test("retry and second-pass logs are kept apart, and the Taller's log keeps both streams", async () => {
     const dir = sandbox();
     const runs = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-runs-"));
     const pol = { requiredChecks: [], structuredChecks: [sc("slow", "always.js")] };
-    await runChecks(dir, pol, { rootRunId: "r1", runsRoot: runs, changedPaths: ["x/y.ts"], logPrefix: "a2-" });
+    const res = await runChecks(dir, pol, { rootRunId: "r1", runsRoot: runs, logPrefix: "a2-" });
+    // Both tries count in the duration.
+    expect(res.results[0].durationMs).toBeGreaterThan(0);
     expect(fs.readdirSync(path.join(runs, "r1", "artifacts", "checks")).sort()).toEqual(["a2-1-slow-retry.log", "a2-1-slow.log"]);
     const f = failureOf({ command: "c", stdoutTail: "OUT", stderrTail: "E".repeat(5000) });
     expect(f.log.startsWith("OUT\n--- stderr ---\n")).toBe(true);
@@ -208,6 +181,7 @@ describe("recovery details", () => {
     const res = await runChecks(dir, { requiredChecks: [], structuredChecks: [sc("hang", "hang.js")] }, { timeoutMs: 300, noRetryAfterMs: 100 });
     expect(res.results[0]).toMatchObject({ ok: false, timedOut: true, kind: "outside" });
     expect(res.results[0].retried).toBeUndefined();
+    expect(pauseReason(res)).toContain("agotó su tiempo");
   });
 
   test("the fix keeps the first pass's negative test when it does not declare one", () => {
@@ -221,16 +195,17 @@ describe("recovery details", () => {
 
   test("final.json tells the fix and the flaky checks; checks.json keeps how each failed", () => {
     const r = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: {} }, arregloChecks: { command: "pnpm run check" }, validation: { checks: { ok: true, results: [{ command: "pnpm run check:fast", ok: true, flaky: true }] } } });
-    expect(r.arregloChecks).toEqual({ command: "pnpm run check" });
+    expect(r.arregloChecks).toEqual({ command: "pnpm run check", ajeno: false });
+    expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: { politica: {} }, arregloChecks: { command: "c", ajeno: true } }).arregloChecks.ajeno).toBe(true);
     expect(r.senales.arregloChecks).toBe(true);
     expect(r.senales.checksInestables).toEqual(["pnpm run check:fast"]);
     const runs = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-sum-"));
     const prev = process.env.T3CODE_HOME;
     process.env.T3CODE_HOME = runs;
     try {
-      writeChecksSummary("rsum", 1, { ok: false, results: [{ command: "c", ok: false, exitCode: 1, timedOut: false, durationMs: 5, kind: "outside", retried: true, wrapped: true }] });
+      writeChecksSummary("rsum", 1, { ok: false, results: [{ command: "c", ok: false, exitCode: 1, timedOut: false, durationMs: 5, kind: "failed", retried: true, wrapped: true }] });
       const saved = JSON.parse(fs.readFileSync(path.join(runs, "factory-runs", "rsum", "artifacts", "checks.json"), "utf8"));
-      expect(saved.results[0]).toEqual({ command: "c", ok: false, exitCode: 1, timedOut: false, durationMs: 5, kind: "outside", retried: true, wrapped: true });
+      expect(saved.results[0]).toEqual({ command: "c", ok: false, exitCode: 1, timedOut: false, durationMs: 5, kind: "failed", retried: true, wrapped: true });
     } finally {
       if (prev === undefined) delete process.env.T3CODE_HOME;
       else process.env.T3CODE_HOME = prev;
@@ -258,6 +233,22 @@ describe("the UI with two passes and a paused check", () => {
     expect(checkLogPath(0, arts, 1, false)).toBe("checks/1-check.log");
     expect(checkLogPath(0, arts, 2, false)).toBe("checks/a2-1-check.log");
     expect(artifactLabel("checks/a2-1-check-retry.log")).toBe("Log de check (reintento) · tras el arreglo");
+  });
+
+  test("the detail shows a check that failed to pause its run as paused, not failed", () => {
+    const topology = { stages: [{ id: "validation", steps: [{ id: "checks", kind: "deterministic" }] }] };
+    const run = {
+      status: "waiting",
+      children: [{ workflow: "validation", parentWait: "validation", runId: "v", status: "paused", startedAt: "1", steps: [] }],
+      childSteps: [{ name: "checks", status: "failed", childRunId: "v", group: "validation" }],
+      steps: [],
+    };
+    const st = buildRunTrace(run, topology).stages[0];
+    expect(st.status).toBe("paused");
+    expect(st.steps[0].status).toBe("paused");
+    run.status = "stopped";
+    run.children[0].status = "stopped";
+    expect(buildRunTrace(run, topology).stages[0].steps[0].status).toBe("failed");
   });
 
   test("a run waiting on a paused child is paused, alive, and says why", () => {

@@ -390,14 +390,18 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
 }
 
 // ---------------------------------------------------------------------------------------------------
-// Failures. A failed check is one of:
+// Failures, without reading the log (every tool prints differently). A failed check is:
 // - "infra": the wrapper said the machine could not run it (its infraExitCodes, e.g. a lock not
-//   released in time) or the program could not start. Not the change's fault: the run pauses.
-// - "change": its output names a file this run changed. Back to the Taller once, with the log.
-// - "outside": neither, even after one retry (a flaky or slow test elsewhere). The run pauses.
+//   released in time) or the program could not start. Not retried: the run pauses.
+// - "outside": it timed out after running a long time. Not retried either (it would double the
+//   wait): the run pauses.
+// - "failed": anything else, once it failed again on a retry. The Taller gets the log once and judges
+//   whether its change caused it (validation then stops or pauses, see workflow.ts).
 // A check that passes on the retry is ok, marked `flaky`. Config errors (an invalid command) stop.
 
 const DEFAULT_WRAPPER_TIMEOUT_MS = 90 * 60 * 1000;
+// A check that already ran this long and timed out is not retried: another try would double the wait.
+const NO_RETRY_AFTER_MS = 30 * 60 * 1000;
 
 // The wrapper applies to the checks it lists (exactly; an empty list wraps none), or by default to
 // the full check only.
@@ -408,40 +412,10 @@ export function wrapperFor(politica, command) {
   return list.includes(command) ? w : null;
 }
 
-// Lines that report a failure, plus the few after each (where runners print the file and line).
-// Passing lines are dropped: runners list the tests that passed, and a test this run changed
-// passing must not pin someone else's failure on the change.
-const FAIL_LINE_RE = /\b(FAIL|FAILED|ERROR|ERR!|Error|error|fail|failed|Failed|AssertionError|Expected|Received)\b|✗|×|✖|❯|\bTS\d{4}\b/;
-const PASS_LINE_RE = /✓|√|\bPASS\b|\bpassed\b|\bok\b/;
-export function failureText(text, after = 8) {
-  const lines = String(text || "").split("\n");
-  const keep = new Set();
-  lines.forEach((l, i) => {
-    if (!FAIL_LINE_RE.test(l) || PASS_LINE_RE.test(l)) return;
-    for (let j = i; j < Math.min(lines.length, i + after + 1); j++) if (!PASS_LINE_RE.test(lines[j])) keep.add(j);
-  });
-  return [...keep].sort((a, b) => a - b).map((i) => lines[i]).join("\n");
-}
-
-// Names too common to pin a failure on a file by themselves.
-const GENERIC_NAMES = new Set(["package.json", "tsconfig.json", "README.md", "index.ts", "index.test.ts", "index.js", "vitest.config.ts", "pnpm-lock.yaml", "schema.ts", "types.ts", "utils.ts"]);
-
-// Does the failure point at a file this run changed (its path, or a distinctive file name)?
-export function mentionsChange(text, changedPaths) {
-  const out = String(text || "");
-  return (changedPaths || []).some((p) => {
-    if (out.includes(p)) return true;
-    const name = p.split("/").pop();
-    // A bare name counts only when it is distinctive (curve.test.ts yes, index.ts no).
-    return name.length >= 9 && !GENERIC_NAMES.has(name) && out.includes(name);
-  });
-}
-
-export function classifyFailure(outcome, { infraExitCodes = [], changedPaths = [] } = {}) {
+export function classifyFailure(outcome, { infraExitCodes = [], noRetryAfterMs = NO_RETRY_AFTER_MS } = {}) {
   if (outcome.spawnError || (outcome.exitCode !== null && infraExitCodes.includes(outcome.exitCode))) return "infra";
-  const text = failureText(`${outcome.stdoutFull || outcome.stdoutTail}\n${outcome.stderrFull || outcome.stderrTail}`);
-  if (!outcome.timedOut && mentionsChange(text, changedPaths)) return "change";
-  return "outside";
+  if (outcome.timedOut && outcome.durationMs >= noRetryAfterMs) return "outside";
+  return "failed";
 }
 
 // What the Taller sees: the end of each stream, so a noisy stderr cannot hide stdout's errors.
@@ -452,8 +426,6 @@ export function failureOf(item) {
   return { kind: item.kind || "config", command: item.command, log };
 }
 
-// A check that already ran this long and timed out is not retried: another try would double the wait.
-const NO_RETRY_AFTER_MS = 30 * 60 * 1000;
 
 async function execCheck({ politica, overrides, command, cwd, bin, args, timeoutMs, extraEnv = null, slug, n, header, wrappable = true }) {
   // A structured check with its own cwd is never wrapped: a wrapper that moves to the repo root
@@ -490,12 +462,12 @@ async function execCheck({ politica, overrides, command, cwd, bin, args, timeout
     ...(wrapper ? { wrapped: true } : {}),
     ...extra,
   });
-  const ctx = { infraExitCodes: wrapper?.infraExitCodes || [], changedPaths: overrides.changedPaths || [] };
+  const ctx = { infraExitCodes: wrapper?.infraExitCodes || [], noRetryAfterMs: overrides.noRetryAfterMs ?? NO_RETRY_AFTER_MS };
   const first = await attempt("");
   if (first.ok) return toItem(first);
   const kind = classifyFailure(first, ctx);
-  if (kind !== "outside" || (first.timedOut && first.durationMs >= (overrides.noRetryAfterMs ?? NO_RETRY_AFTER_MS))) return toItem(first, { kind });
-  // Not pinned on this change: maybe flaky or slow under load. One more try.
+  if (kind !== "failed") return toItem(first, { kind });
+  // Maybe flaky or slow under load: one more try before anyone looks at it.
   const second = await attempt("-retry");
   if (second.ok) return toItem(second, { retried: true, flaky: true, durationMs: first.durationMs + second.durationMs });
   return toItem(second, { retried: true, kind: classifyFailure(second, ctx), durationMs: first.durationMs + second.durationMs });
@@ -504,9 +476,11 @@ async function execCheck({ politica, overrides, command, cwd, bin, args, timeout
 // What the Taller gets when a check failed on its change: the command and the end of its log.
 export function checksFixFinding(arreglar) {
   return (
-    `El check \`${arreglar?.command || "?"}\` falló en los archivos de este cambio. El worktree ya tiene tu cambio de la pasada anterior: ` +
-    `arréglalo ahí dentro de allowedPaths, sin tocar el check, su configuración ni debilitar tests, y vuelve a correrlo si puedes. ` +
-    `Si ya habías escrito la prueba negativa, mantenla y vuelve a declararla en \`pruebaNegativa\`. Final del log:\n${String(arreglar?.log || "").slice(-3000)}`
+    `El check \`${arreglar?.command || "?"}\` falló dos veces seguidas tras tu cambio. El worktree ya tiene tu cambio de la pasada anterior. ` +
+    `Lee el log y decide si lo causa tu cambio. Si lo causa, arréglalo ahí dentro de allowedPaths, sin tocar el check, su configuración ni debilitar tests, ` +
+    `vuelve a correrlo si puedes y, si ya habías escrito la prueba negativa, mantenla y vuelve a declararla en \`pruebaNegativa\`. ` +
+    `Si no tiene que ver con tu cambio (un test ajeno lento o roto, un fallo de la máquina), no toques nada, devuelve \`checkAjeno: true\` y explica en \`resumen\` por qué. ` +
+    `Final del log:\n${String(arreglar?.log || "").slice(-3000)}`
   );
 }
 

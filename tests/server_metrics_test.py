@@ -418,8 +418,29 @@ class PausedSummary(unittest.TestCase):
         self.assertEqual(s["status"], "paused")
         self.assertEqual(s["reason"], "infraestructura: lock")
         self.assertEqual(s["current"], {"stage": "validation", "step": "checks"})
+        run["children"][0]["detail"] = ""
+        run["childSteps"] = [{"name": "checks", "status": "failed",
+                              "result": {"ok": False, "results": [{"command": "pnpm run check", "ok": False, "exitCode": 75}]}}]
+        fallback = server._stop_reason(run)
+        self.assertTrue(fallback)
+        self.assertEqual(server.summarize_run(run)["reason"], fallback)
+        # Cancelled with the child still marked paused: the run's own reason, not the child's.
+        run["status"], run["detail"], run["children"][0]["detail"] = "cancelled", "cancelado por el supervisor", "infraestructura: lock"
+        s2 = server.summarize_run(run)
+        self.assertEqual((s2["status"], s2["reason"]), ("cancelled", "cancelado por el supervisor"))
+        run["status"], run["detail"] = "waiting", None
         run["children"][0]["status"] = "completed"
         self.assertEqual(server.summarize_run(run)["status"], "waiting")
+
+    def test_list_track_drops_the_validation_the_fix_superseded(self):
+        kids = [{"workflow": "pre-check", "startedAt": "1", "status": "completed"},
+                {"workflow": "implementation", "startedAt": "2", "status": "completed"},
+                {"workflow": "validation", "startedAt": "3", "status": "completed"},
+                {"workflow": "implementation", "startedAt": "4", "status": "running"}]
+        ids = [(c["workflow"], c["startedAt"]) for c in server._current_children(kids)]
+        self.assertEqual(ids, [("pre-check", "1"), ("implementation", "4")])
+        kids.append({"workflow": "validation", "startedAt": "5", "status": "running"})
+        self.assertEqual([c["startedAt"] for c in server._current_children(kids)], ["1", "4", "5"])
 
     def test_rebuilt_checks_read_the_pass_and_retry_logs(self):
         import tempfile

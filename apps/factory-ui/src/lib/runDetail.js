@@ -85,6 +85,8 @@ function stepStatus(def, live, result, run, ctx) {
   }
   // T3 marks the open wait (or the running step) as failed when the run is cancelled.
   if (live.status === "cancelled" || cancelled) return "cancelled";
+  // A step that failed to pause its run (a check the machine could not run) waits to be resumed.
+  if (live.status === "failed" && ctx.stagePaused && isRunActive(run)) return "paused";
   if (["failed", "stopped"].includes(live.status)) return "failed";
   return live.status || "pending";
 }
