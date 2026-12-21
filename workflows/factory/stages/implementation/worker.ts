@@ -1,5 +1,5 @@
 // Stage 02 worker agent: executes the approved task inside the isolated worktree.
-function buildWorkerPrompt(payload, checkout) {
+export function buildWorkerPrompt(payload, checkout) {
   const { task, politica, validacion, revision } = payload;
   const decLines = revision?.decisiones?.length
     ? revision.decisiones
@@ -27,6 +27,11 @@ function buildWorkerPrompt(payload, checkout) {
     ? "\n- `requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test."
     : "";
 
+  // With `scopeExpansion` a file outside the plan is a question, not the end of the run.
+  const scopeRule = politica.scopeExpansion
+    ? "6. Si para dejar bien el cambio hace falta editar un archivo fuera de `allowedPaths` (por ejemplo, un test que fija una lista o una cifra que tu cambio modifica), NO lo edites todavía: termina todo lo demás y devuelve `estado: \"ampliar\"`, `bloqueos: []` y `ampliaciones` con todos los que necesites, cada uno `{ path, motivo, diff }` (`path` exacto y relativo; `motivo`, por qué tu cambio lo obliga; `diff`, el diff unificado mínimo que harías). Vale también para una ruta de `stayClearPaths`. No pidas más de lo imprescindible ni archivos para mejorar cosas ajenas. Si falta una decisión de producto o cambiar el contrato autorizado, devuelve `estado: \"bloqueado\"` y explica por qué."
+    : "6. Si necesitas editar otra ruta, tomar una decisión de producto o cambiar el contrato autorizado, devuelve `estado: \"bloqueado\"` y explica por qué.";
+
   return (
     "Eres el implementador de una tarea aprobada en el Taller (Etapa 02).\n" +
     `Trabaja ÚNICAMENTE dentro de este worktree (${checkout.path}) en la rama \`${checkout.branch}\` (base \`${checkout.baseBranch}\` @ \`${checkout.baseSha.slice(0, 12)}\`).\n` +
@@ -40,7 +45,8 @@ function buildWorkerPrompt(payload, checkout) {
     "4. Implementa el cambio completo sin tocar áreas ajenas, con pruebas reales (si el ticket pide solo docs, mantén el cambio estrictamente en docs). Evita tests acoplados a detalles internos, tautológicos o sin ejercitar el comportamiento real. Si eliminas una condición/switch o amplías cobertura a un nuevo caso o entorno, sigue las convenciones de tests hermanos y parametriza las suites existentes del recurso; actualiza todas las secciones de documentación y operación que queden desfasadas." +
     negRule +
     "\n5. Ejecuta las pruebas dirigidas necesarias si procede. No modifiques checks para hacerlos pasar ni debilites assertions.\n" +
-    "6. Si necesitas editar otra ruta, tomar una decisión de producto o cambiar el contrato autorizado, devuelve `estado: \"bloqueado\"` y explica por qué. Si el cambio está completo, devuelve `estado: \"implementado\"` y `bloqueos: []` (nunca metas en `bloqueos` acciones del coordinador como commit, push, abrir PR o reviews; menciónalas solo en `resumen`).\n" +
+    scopeRule +
+    " Si el cambio está completo, devuelve `estado: \"implementado\"` y `bloqueos: []` (nunca metas en `bloqueos` acciones del coordinador como commit, push, abrir PR o reviews; menciónalas solo en `resumen`).\n" +
     "7. En `resumen`, incluye siempre una nota breve de **despliegue/rollback/riesgo** (orden necesario, si un revert simple basta o existe estado persistente/acoplado que pueda fallar o deshacer cambios manuales, y qué quedó `sin comprobar`).\n" +
     "8. **PROHIBIDO:** hacer commits, push, abrir PR, merge, deploy o cambiar de rama. Deja tus cambios en el árbol de trabajo.\n\n" +
     `TAREA:\n${task}\n\n` +
@@ -51,6 +57,8 @@ function buildWorkerPrompt(payload, checkout) {
   );
 }
 
+export const workerTimeout = (politica) => (politica.riskLevel >= 2 ? "45 minutes" : "25 minutes");
+
 export function makeWorkerNode({ T3, schemas }) {
   const { agent } = T3;
   const { WorkerResultSchema } = schemas;
@@ -59,7 +67,7 @@ export function makeWorkerNode({ T3, schemas }) {
     run: (payload, checkout) => {
       const { politica } = payload;
       const ticket = politica.taskId || politica.branch;
-      const timeout = politica.riskLevel >= 2 ? "45 minutes" : "25 minutes";
+      const timeout = workerTimeout(politica);
       return agent.try("implement", {
         project: payload.project,
         workspace: {

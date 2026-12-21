@@ -29,10 +29,21 @@ const STEP_LABEL = {
 };
 
 
+// Widening the scope during the run can take more than one round (`-2`, `-3`).
+const EXPANSION_LABEL = {
+  "juzgar-ampliacion": "Juzgar ampliación",
+  "asesorar-ampliacion": "Asesor de alcance",
+  "ampliar-alcance": "Ampliar alcance",
+  "aplicar-ampliacion": "Aplicar ampliación",
+  "implement-ampliado": "Implementar ampliado",
+};
+
 export function stepLabel(name) {
   if (!name) return "";
   if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
   if (CI_STEP_RE.test(name)) return "CI";
+  const expansion = EXPANSION_LABEL[name.replace(/-\d$/, "")];
+  if (expansion) return expansion;
   return STEP_LABEL[name] || name;
 }
 

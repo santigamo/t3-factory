@@ -474,12 +474,15 @@ async function execCheck({ politica, overrides, command, cwd, bin, args, timeout
 }
 
 // What the Taller gets when a check failed twice: the command and the end of its log (both streams fit).
-export function checksFixFinding(arreglar) {
+export function checksFixFinding(arreglar, { ampliar = false } = {}) {
+  const fuera = ampliar
+    ? "no es ajeno: pide esos archivos con `estado: \"ampliar\"` y `ampliaciones` (regla 6), sin `checkAjeno`. "
+    : "no es ajeno: devuelve `estado: \"bloqueado\"` con el archivo y el motivo en `bloqueos`, sin `checkAjeno`. ";
   return (
     `El check \`${arreglar?.command || "?"}\` falló dos veces seguidas tras tu cambio. El worktree ya tiene tu cambio de la pasada anterior. ` +
     `Lee el log y decide si lo causa tu cambio. Si lo causa, arréglalo ahí dentro de allowedPaths, sin tocar el check, su configuración ni debilitar tests, ` +
     `vuelve a correrlo si puedes y, si ya habías escrito la prueba negativa, mantenla y vuelve a declararla en \`pruebaNegativa\`. ` +
-    `Si tu cambio rompe algo fuera de allowedPaths (un test o un llamador que habría que actualizar), no es ajeno: devuelve \`estado: "bloqueado"\` con el archivo y el motivo en \`bloqueos\`, sin \`checkAjeno\`. ` +
+    `Si tu cambio rompe algo fuera de allowedPaths (un test o un llamador que habría que actualizar), ${fuera}` +
     `Solo si no tiene que ver con tu cambio (un test ajeno lento o roto, un fallo de la máquina), no toques nada y devuelve \`estado: "implementado"\`, \`bloqueos: []\`, \`checkAjeno: true\` y en \`resumen\` por qué. ` +
     `Final del log:\n${String(arreglar?.log || "").slice(-3100)}`
   );

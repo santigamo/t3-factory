@@ -108,10 +108,131 @@
           "label": "Implementar",
           "kind": "agent",
           "description": "Ejecuta el plan respetando allowedPaths y stayClearPaths (sin commit/push)"
+        },
+        {
+          "id": "juzgar-ampliacion",
+          "label": "Juzgar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Decide si un archivo fuera del plan entra solo, va al asesor o a una persona"
+        },
+        {
+          "id": "asesorar-ampliacion",
+          "label": "Asesor de alcance",
+          "kind": "agent",
+          "conditional": true,
+          "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
+        },
+        {
+          "id": "ampliar-alcance",
+          "label": "Ampliar alcance",
+          "kind": "human",
+          "conditional": true,
+          "description": "Una persona decide cuando sube el riesgo, el archivo está protegido o el asesor duda"
+        },
+        {
+          "id": "aplicar-ampliacion",
+          "label": "Aplicar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Suma las rutas aprobadas y sus checks al plan"
+        },
+        {
+          "id": "implement-ampliado",
+          "label": "Implementar ampliado",
+          "kind": "agent",
+          "conditional": true,
+          "description": "El mismo implementador sigue con el alcance ampliado"
+        },
+        {
+          "id": "juzgar-ampliacion-2",
+          "label": "Juzgar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Decide si un archivo fuera del plan entra solo, va al asesor o a una persona"
+        },
+        {
+          "id": "asesorar-ampliacion-2",
+          "label": "Asesor de alcance",
+          "kind": "agent",
+          "conditional": true,
+          "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
+        },
+        {
+          "id": "ampliar-alcance-2",
+          "label": "Ampliar alcance",
+          "kind": "human",
+          "conditional": true,
+          "description": "Una persona decide cuando sube el riesgo, el archivo está protegido o el asesor duda"
+        },
+        {
+          "id": "aplicar-ampliacion-2",
+          "label": "Aplicar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Suma las rutas aprobadas y sus checks al plan"
+        },
+        {
+          "id": "implement-ampliado-2",
+          "label": "Implementar ampliado",
+          "kind": "agent",
+          "conditional": true,
+          "description": "El mismo implementador sigue con el alcance ampliado"
+        },
+        {
+          "id": "juzgar-ampliacion-3",
+          "label": "Juzgar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Decide si un archivo fuera del plan entra solo, va al asesor o a una persona"
+        },
+        {
+          "id": "asesorar-ampliacion-3",
+          "label": "Asesor de alcance",
+          "kind": "agent",
+          "conditional": true,
+          "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
+        },
+        {
+          "id": "ampliar-alcance-3",
+          "label": "Ampliar alcance",
+          "kind": "human",
+          "conditional": true,
+          "description": "Una persona decide cuando sube el riesgo, el archivo está protegido o el asesor duda"
+        },
+        {
+          "id": "aplicar-ampliacion-3",
+          "label": "Aplicar ampliación",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Suma las rutas aprobadas y sus checks al plan"
         }
       ],
       "edges": [
-        { "from": "prepare-worktree", "to": "implement" }
+        { "from": "prepare-worktree", "to": "implement" },
+        { "from": "implement", "to": "juzgar-ampliacion", "label": "fuera del plan", "conditional": true },
+        { "from": "juzgar-ampliacion", "to": "asesorar-ampliacion", "label": "dudoso", "conditional": true },
+        { "from": "juzgar-ampliacion", "to": "ampliar-alcance", "label": "riesgo", "conditional": true },
+        { "from": "asesorar-ampliacion", "to": "ampliar-alcance", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion", "to": "aplicar-ampliacion", "conditional": true },
+        { "from": "asesorar-ampliacion", "to": "aplicar-ampliacion", "conditional": true },
+        { "from": "ampliar-alcance", "to": "aplicar-ampliacion", "conditional": true },
+        { "from": "aplicar-ampliacion", "to": "implement-ampliado", "conditional": true },
+        { "from": "implement-ampliado", "to": "juzgar-ampliacion-2", "label": "fuera del plan", "conditional": true },
+        { "from": "juzgar-ampliacion-2", "to": "asesorar-ampliacion-2", "label": "dudoso", "conditional": true },
+        { "from": "juzgar-ampliacion-2", "to": "ampliar-alcance-2", "label": "riesgo", "conditional": true },
+        { "from": "asesorar-ampliacion-2", "to": "ampliar-alcance-2", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion-2", "to": "aplicar-ampliacion-2", "conditional": true },
+        { "from": "asesorar-ampliacion-2", "to": "aplicar-ampliacion-2", "conditional": true },
+        { "from": "ampliar-alcance-2", "to": "aplicar-ampliacion-2", "conditional": true },
+        { "from": "aplicar-ampliacion-2", "to": "implement-ampliado-2", "conditional": true },
+        { "from": "implement-ampliado-2", "to": "juzgar-ampliacion-3", "label": "fuera del plan", "conditional": true },
+        { "from": "juzgar-ampliacion-3", "to": "asesorar-ampliacion-3", "label": "dudoso", "conditional": true },
+        { "from": "juzgar-ampliacion-3", "to": "ampliar-alcance-3", "label": "riesgo", "conditional": true },
+        { "from": "asesorar-ampliacion-3", "to": "ampliar-alcance-3", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion-3", "to": "aplicar-ampliacion-3", "conditional": true },
+        { "from": "asesorar-ampliacion-3", "to": "aplicar-ampliacion-3", "conditional": true },
+        { "from": "ampliar-alcance-3", "to": "aplicar-ampliacion-3", "conditional": true }
       ]
     },
     {

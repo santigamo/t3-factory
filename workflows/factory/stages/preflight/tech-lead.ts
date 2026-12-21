@@ -62,6 +62,9 @@ export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "- Respeta límites y requisitos literales del ticket/épica; no inventes tolerancias ni recortes cobertura pedida. No sustituyas ni omitas un criterio explícito de aceptación o verificación del ticket: si crees que no aplica o no es viable, escálalo en `bloqueantes`.\n" +
     "- No reportes como bloqueante que un archivo/símbolo nuevo aún no exista.\n" +
     (policy?.prTemplateSpec ? "- Mantén el JSON total por debajo de ~6 KB (6.500 bytes como máximo, secciones del PR incluidas).\n\n" : "- Mantén el JSON total por debajo de ~5 KB.\n\n") +
+    (policy?.hardStayClearPaths?.length
+      ? `RUTAS CERRADAS POR QUIEN LANZA EL RUN (nunca en \`allowedPaths\`; si la tarea no se puede hacer sin ellas, escálalo en \`bloqueantes\`): ${JSON.stringify(policy.hardStayClearPaths)}\n\n`
+      : "") +
     `TAREA:\n${task}${extraHints}`
   );
 }

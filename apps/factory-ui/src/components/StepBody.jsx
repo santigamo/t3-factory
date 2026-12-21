@@ -5,6 +5,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { cn } from "@/lib/utils";
 import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
 import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
+import ScopeForm, { ScopeItems } from "./ScopeForm.jsx";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
 
 function Label({ children }) {
@@ -84,7 +85,19 @@ function ReviewOutcome({ run, result }) {
 // What each step produced, in plain language first; raw data stays one click away.
 function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
   const r = step.result && typeof step.result === "object" ? step.result : null;
-  switch (step.id) {
+  // Rounds of the scope widening share their body (`-2`, `-3`).
+  switch (step.id.replace(/^((?:juzgar|asesorar|aplicar)-ampliacion|ampliar-alcance|implement-ampliado)-\d$/, "$1")) {
+    case "ampliar-alcance": {
+      if (step.status === "waiting") return <ScopeForm run={run} wait={step.id} onSubmitted={onSubmitted} />;
+      const v = r?.value && typeof r.value === "object" ? r.value : r;
+      return v?.accion ? <p>{v.accion === "ampliar" ? "Se amplió el alcance." : "No se amplió."}{v.nota ? ` Nota: ${v.nota}` : ""}</p> : null;
+    }
+    case "juzgar-ampliacion":
+      return r ? <ScopeItems items={r.items || []} /> : null;
+    case "asesorar-ampliacion":
+      return r ? <Lines items={(r.decisiones || []).map((d) => `${d.path}: ${d.veredicto.replaceAll("_", " ")}. ${d.explicacion}`)} /> : null;
+    case "aplicar-ampliacion":
+      return r ? <Paths paths={(r.scopeExpansions || []).map((e) => e.path)} /> : null;
     case "tech-lead":
     case "tech-lead-fix": {
       if (!r) return null;
@@ -245,6 +258,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
         </p>
       );
     case "implement":
+    case "implement-ampliado":
       if (!r) return null;
       return (
         <div className="flex flex-col gap-3">

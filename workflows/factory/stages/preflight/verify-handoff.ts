@@ -325,6 +325,10 @@ export function verifyHandoff(projectDir, validacion, policy = {}) {
   const prCheck = verifyPr(validacion, policy);
   errores.push(...prCheck.errores);
   avisos.push(...prCheck.avisos);
+  for (const p of Array.isArray(validacion.allowedPaths) ? validacion.allowedPaths : []) {
+    const hit = (policy.hardStayClearPaths || []).find((g) => matchGlob(g, p));
+    if (hit) errores.push(`"${p}" está en allowedPaths, pero quien lanzó el run cerró esa ruta ("${hit}").`);
+  }
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
   if (bytes > 6800) {
     errores.push(

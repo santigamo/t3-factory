@@ -206,7 +206,7 @@ describe("global run index", () => {
       prNumber: 7, ciVerdict: "passing", ciRounds: 2, turns: 4, inputTokens: 1000, usageStatus: "complete",
       forgeDisposition: "merged_as_is", decisions: 1, lastDecision: { actor: "supervisor", decision: "approve" },
     });
-    expect(rows[2].prs).toEqual([{ number: 5, disposition: "closed_unmerged", revertedBy: null }, { number: 7, disposition: "merged_as_is", revertedBy: null }]);
+    expect(rows[2].prs).toEqual([{ number: 5, disposition: "closed_unmerged", revertedBy: null, linked: false }, { number: 7, disposition: "merged_as_is", revertedBy: null, linked: false }]);
     // A row whose last iteration opened no PR has no forge fields.
     expect(rows[1]).toMatchObject({ prNumber: null, forgeDisposition: null, prs: [] });
     const written = writeRunsIndex(runsRoot);

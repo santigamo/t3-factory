@@ -98,7 +98,7 @@ The review opens when the Tech Lead's verdict is not `implementar` (`revisar` or
    - `advice.json` has the advisor's pick per blocker (`blockerId`, `opcionRecomendada`, `confianza`, `explicacion`), made without seeing the Tech Lead's. It is a second opinion only when `ok === true` and `sustituida` is not set: otherwise `opcionRecomendada` is the Tech Lead's pick copied in (the advisor failed, or proposed something outside the options, kept in `opcionPropuesta`). Never present that as two agreeing.
    - `yaResuelto`: the Tech Lead thinks the task is already done, usually with no blockers and no paths. Ask the human whether to close it (`cerrar`) or stop (`parar`); `implementar` with empty `allowedPaths` stops on scope.
 3. **Ask the human** in their words: the question, today's situation, each option with its effect, and who recommends what. Do not add a recommendation of your own unless asked, and do not shorten options into jargon.
-4. **Send exactly their answer.** One of the `opciones` verbatim, or their own answer as `"personalizada": true` (not allowed when the blocker has `optionIds`). Put any condition they add in `nota`: the worker treats it as binding, within the plan's paths. If the answer needs paths outside the plan, say so to the human: the run cannot widen its scope, so it is `parar` and a new run.
+4. **Send exactly their answer.** One of the `opciones` verbatim, or their own answer as `"personalizada": true` (not allowed when the blocker has `optionIds`). Put any condition they add in `nota`: the worker treats it as binding, within the plan's paths. If the answer needs paths outside the plan, say so to the human: a note does not widen the plan. Unless the repo's policy has `scopeExpansion` (then the worker can ask for them, see 4b), it is `parar` and a new run.
 
 Target the **`pre-check` child run ID** (not the parent `factory` run ID):
 
@@ -117,6 +117,20 @@ t3 workflow signal \
 - `--id` makes sending twice the same signal.
 - When a blocker includes `optionIds` (e.g. `pr-conflict` / `pr-conflict-unknown`), include `"optionId": "<id>"` and make sure `"respuesta"` matches that option's exact `label`.
 - **Never** answer a blocker without the human's explicit answer, including PR-conflict blockers.
+
+## 4b. Relay `ampliar-alcance`
+
+Only in repos whose policy sets `scopeExpansion`. The worker needs a file outside the plan and the factory will not add it alone: it brings new risk, the file is protected, the launcher closed it, or the advisor doubts. Most requests never get here (small test edits and clear consequences go on by themselves). It waits **2 days**, then the run stops.
+
+Read `artifacts/ampliacion-pendiente.json`: `waitRunId` (the `implementation` child to signal), `wait` (`ampliar-alcance`, `-2` or `-3`: use it as is) and `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, proposed `diff`). Ask the human, then send their answer; it covers all the files at once:
+
+```bash
+t3 workflow signal --run <waitRunId> --wait <wait> --id "<rootRunId>:<wait>:<waitRunId>" '{"accion":"ampliar","nota":""}'
+```
+
+`"parar"` stops the run as blocked. `nota` is binding for the worker.
+
+To close paths when launching, add `"stayClearPaths": ["infra/", "…"]` to the input: the Tech Lead cannot plan them and only a person can open them. The Tech Lead's own `stayClearPaths` are softer: a request may override them.
 
 ## 5. Cancel or resume
 
@@ -151,6 +165,8 @@ On `stopped`:
 
 `arregloChecks` is set when a check failed twice and the Taller went back once to fix it or judge it (`ajeno: true` when it said the failure is not its doing; `ajeno: false` with `tocoWorktree: true` when it said so but changed files anyway) (its logs are the `checks/a2-*` ones); `senales.checksInestables` lists checks that failed and passed on their retry.
 
+`ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`) and `razon`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
+
 Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).
 
 There is no rework loop yet (04 Inspección is planned): fixing a factory PR after review is not a new iteration of the same run. Ask the human whether it is a new run or a fix by hand.
@@ -163,9 +179,11 @@ From the t3-factory checkout:
 node --experimental-strip-types scripts/outcomes.ts sync [rootRunId…]   # reads each PR on GitHub (0 tokens); also freezes every run's data first
 node --experimental-strip-types scripts/outcomes.ts record <rootRunId> --decision approve|request_changes|close|defer \
   [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"] [--actor supervisor|human] [--pr <n>]
+node --experimental-strip-types scripts/outcomes.ts link <rootRunId> --pr <n|url> [--note "…"] [--actor supervisor|human]
 node --experimental-strip-types scripts/outcomes.ts show <rootRunId>
 ```
 
 - Run `sync` after any merge, close or revert of a factory PR. "Merged as delivered" comes from GitHub (the PR head right before the merge is the factory's commit), never from the supervisor's word.
-- `record` the decisions taken on the PR: `--actor human` when the human decided, `--actor supervisor` (the default) when the supervisor did under the repo's rules. `--reason` is required with `close` and `request_changes`. It only works on runs that opened a PR (the last one, or `--pr <n>`). Keep `--note` free of private data.
+- `record` the decisions taken on the PR: `--actor human` when the human decided, `--actor supervisor` (the default) when the supervisor did under the repo's rules. `--reason` is required with `close` and `request_changes`. It only works on runs with a PR, their own or linked (the last one, or `--pr <n>`). Keep `--note` free of private data.
+- `link` when a run stopped and its work was finished by hand in a PR the factory did not open: from then on `sync`, `record` and the index count that PR as the run's result, with `finishedBy: "supervisor"` and, once merged, `merged_finished_by_supervisor` (never as delivered by the factory). The PR must be in the run's repo and belong to no other run.
 - Run data (`metrics.json`, `conversations/`, the global `index.jsonl`) is frozen by the factory at every exit; `node --experimental-strip-types scripts/outcomes.ts freeze <rootRunId>` only if a run was killed outside it.

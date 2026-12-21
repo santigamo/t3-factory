@@ -43,6 +43,8 @@ export function makeSharedSchemas(Schema) {
     beadMeta: Schema.optional(BeadMetaSchema),
     // Who launched the run (shown next to the brief in the UI): "UI de la factory", an agent's name…
     launchedBy: Schema.optional(Schema.String),
+    // Paths or globs whoever launches the run closes: only a person can open one during the run.
+    stayClearPaths: Schema.optional(Schema.Array(Schema.String)),
   });
 
   const DecisionOptionSchema = Schema.Struct({
@@ -72,6 +74,23 @@ export function makeSharedSchemas(Schema) {
     structuredChecks: Schema.optional(Schema.Array(StructuredCheckSchema)),
     allowedPaths: Schema.Array(Schema.String),
     stayClearPaths: Schema.Array(Schema.String),
+    // The part of stayClearPaths closed by whoever launched the run or by a PR decision, not by the Tech Lead.
+    hardStayClearPaths: Schema.optional(Schema.Array(Schema.String)),
+    // How the worker may widen allowedPaths during the run (absent: it may not), and what was widened.
+    scopeExpansion: Schema.optional(
+      Schema.Struct({ autoMatch: Schema.Array(Schema.String), maxLinesPerFile: Schema.Number, maxFiles: Schema.Number, advisor: Schema.Boolean }),
+    ),
+    scopeExpansions: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          path: Schema.String,
+          motivo: Schema.String,
+          por: Schema.Literals(["juez", "asesor", "humano"]),
+          razon: Schema.String,
+          nota: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
     worker: ModelChoiceSchema,
     // Can this plan pass Pruebas at all? Absent in runs older than the check.
     viabilidad: Schema.optional(Schema.Struct({ ok: Schema.Boolean, errores: Schema.Array(Schema.String) })),

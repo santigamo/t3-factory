@@ -10,6 +10,8 @@ import {
   decisionRecord,
   deliveredStart,
   finalsByPr,
+  linkPr,
+  prsOfRun,
   forgeObservation,
   forgeRecordIfChanged,
   readOutcomes,
@@ -18,6 +20,7 @@ import {
   syncPr,
   withRunLock,
 } from "../workflows/factory/shared/outcomes.ts";
+import { indexRow } from "../workflows/factory/shared/runs-index.ts";
 
 const dirs: string[] = [];
 const prevHome = process.env.T3_HOME;
@@ -95,7 +98,7 @@ describe("final.json: may the supervisor merge?", () => {
     // Older runs: unknown is null, never false.
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: {} } }).senales.planCorregido).toBeNull();
     expect(buildFinalReport({ rootRunId: "r", estado: "pr_ready", validation: { ci: { verdict: "none" } } }).senales.ciVerdeALaPrimera).toBeNull();
-    expect(r.senales).toEqual({ planCorregido: true, revisionHumana: true, bloqueantes: 1, respuestasPropias: 1, checksLocalesOk: true, arregloChecks: false, checksInestables: [], pruebaNegativa: null, ciVeredicto: "passing", ciRondas: 3, ciVerdeALaPrimera: true });
+    expect(r.senales).toEqual({ planCorregido: true, revisionHumana: true, bloqueantes: 1, respuestasPropias: 1, checksLocalesOk: true, arregloChecks: false, ampliaciones: 0, checksInestables: [], pruebaNegativa: null, ciVeredicto: "passing", ciRondas: 3, ciVerdeALaPrimera: true });
     expect(r.factory).toEqual({ commit: "abc", workflowHash: "wh", policyHash: "ph" });
     expect(r.ticketId).toBe("eccos-1");
     expect(r.worker).toEqual({ instanceId: "opencode", model: "m" });
@@ -384,5 +387,39 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     expect(log.map((r) => [r.actor, r.decision])).toEqual([["supervisor", "request_changes"], ["human", "approve"]]);
     expect(log[0].prNumber).toBe(12);
     expect(new Set(log.map((r) => r.eventId)).size).toBe(2);
+  });
+
+  // The run stopped, the supervisor finished its work and opened the PR by hand.
+  test("a PR linked by hand is synced, recorded and indexed as the run's result", () => {
+    const home = tmpHome();
+    const art = (id: string, final: any) => {
+      const d = path.join(home, "factory-runs", id, "artifacts");
+      fs.mkdirSync(d, { recursive: true });
+      fs.writeFileSync(path.join(d, "final.json"), JSON.stringify(final));
+    };
+    art("run-stop", { iteration: 1, estado: "stopped", baseBranch: "main", pr: null });
+    art("run-ok", { iteration: 1, estado: "ci_passed", pr: { number: 7, url: "https://github.com/o/r/pull/7", commitSha: FACTORY } });
+    const runIds = ["run-stop", "run-ok"];
+    const view = (n: number) => ({ number: n, url: `https://github.com/o/r/pull/${n}`, headRefName: "feat/x", headRefOid: A });
+    const link = (id: string, n: number) => linkPr({ rootRunId: id, pr: view(n), note: "hecho a mano", runBranch: "feat/x", runIds });
+    expect(link("run-stop", 12)).toMatchObject({ kind: "link", actor: "supervisor", prNumber: 12, sameBranch: true, logged: true });
+    expect(link("run-stop", 12).logged).toBe(false);
+    expect(() => link("run-ok", 12)).toThrow(/otro run \(run-stop\)/);
+    expect(() => link("run-stop", 7)).toThrow(/otro run \(run-ok\)/);
+    expect(() => link("run-ok", 7)).toThrow(/lo abrió este run/);
+    expect(readOutcomes("run-stop").filter((r) => r.kind === "link")).toHaveLength(1);
+
+    const [final] = prsOfRun("run-stop");
+    expect(final).toMatchObject({ linked: true, pr: { number: 12, commitSha: null } });
+    const gh = (args: string[]) => (args[0] === "pr" ? JSON.stringify(pr({ url: view(12).url })) : args[2].includes("/pulls/12/commits") ? `${JSON.stringify(c(A))}\n` : "");
+    // Never "as delivered" nor "with changes": the factory delivered nothing.
+    expect(syncPr({ rootRunId: "run-stop", final, gh }).disposition).toBe("merged_finished_by_supervisor");
+    expect(syncPr({ rootRunId: "run-stop", final: { pr: { ...final.pr } }, gh })).toMatchObject({ skipped: "sin PR" });
+    appendOutcome("run-stop", decisionRecord({ actor: "human", decision: "approve", final }));
+    expect(indexRow("run-stop")).toMatchObject({
+      estado: "stopped", prNumber: 12, finishedBy: "supervisor", forgeDisposition: "merged_finished_by_supervisor",
+      prs: [{ number: 12, linked: true }], lastDecision: { decision: "approve" },
+    });
+    expect(indexRow("run-ok")).toMatchObject({ prNumber: 7, finishedBy: "factory", prs: [{ number: 7, linked: false }] });
   });
 });

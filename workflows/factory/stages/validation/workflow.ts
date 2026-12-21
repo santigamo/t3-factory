@@ -258,6 +258,7 @@ export function defineValidationWorkflow(ctx) {
               iteration,
               secciones: prText.secciones || null,
               seccionChecks: prText.seccionChecks || null,
+              ampliaciones: politica.scopeExpansions || [],
             });
             const commit = commitVerifiedChange({
               cwd,

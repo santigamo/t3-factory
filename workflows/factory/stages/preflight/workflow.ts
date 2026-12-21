@@ -2,7 +2,7 @@
 import { freezeOnce } from "../../shared/archive.ts";
 import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
-import { applyPolicy, loadRepoPolicy } from "./apply-policy.ts";
+import { applyPolicy, hardStayClearOf, loadRepoPolicy } from "./apply-policy.ts";
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
@@ -36,6 +36,7 @@ export function applyConflictDecisions(politicaInicial, revision, conflictosPr) 
     ...politicaInicial,
     stayClearPaths: [...(politicaInicial.stayClearPaths || [])],
   };
+  const hard = new Set(politicaInicial.hardStayClearPaths || []);
   let accionFinal = "implementar";
   if (!revision) return { politica, accionFinal };
 
@@ -57,8 +58,11 @@ export function applyConflictDecisions(politicaInicial, revision, conflictosPr) 
           seen.add(op);
           politica.stayClearPaths.push(op);
         }
+        // Another PR is changing it: widening the scope there needs a person too.
+        if (!politica.allowedPaths.includes(op)) hard.add(op);
       }
     }
+    if (hard.size) politica.hardStayClearPaths = [...hard];
   }
 
   const unknownDec = revision.decisiones.find((d) => d.id === "pr-conflict-unknown");
@@ -135,6 +139,8 @@ export function definePreflightWorkflow(ctx) {
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
+      const cerradas = hardStayClearOf(payload.stayClearPaths);
+      if (cerradas.errores.length) return yield* stop(`stayClearPaths inválidas en la petición: ${cerradas.errores.join(", ")}`);
       const loadedPolicy = yield* step(
         "cargar-politica",
         {
@@ -221,6 +227,7 @@ export function definePreflightWorkflow(ctx) {
         );
         if (spec) repoPolicy = { ...repoPolicy, prTemplateSpec: spec };
       }
+      if (cerradas.paths.length) repoPolicy = { ...repoPolicy, hardStayClearPaths: cerradas.paths };
       const tagModel = techLead.labelOf(payload, repoPolicy);
       yield* title(`pre-check [${tagModel}]: ${payload.task.slice(0, 62)}`);
       yield* tags(["factory", "pre-check", tagModel]);

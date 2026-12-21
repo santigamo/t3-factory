@@ -299,7 +299,7 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
           <StepLine step={step} nowMs={nowMs} />
         </TraceCollapsibleTrigger>
         {/* The review keeps its draft (choices, notes, questions) while folded. */}
-        <TraceCollapsibleContent keepMounted={step.id === "revision-humana" && step.status === "waiting"}>
+        <TraceCollapsibleContent keepMounted={step.kind === "human" && step.status === "waiting"}>
           <StepBody step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
         </TraceCollapsibleContent>
       </TraceCollapsible>

@@ -69,7 +69,8 @@ function stepStatus(def, live, result, run, ctx) {
   // The plan cannot pass Pruebas: the run stops right after the policy step.
   if (def.id === "aplicar-politica" && r?.viabilidad?.ok === false) return "failed";
   // The worker reports "bloqueado" and the stage stops, while T3 still marks the step completed.
-  if (def.id === "implement" && r?.estado && r.estado !== "implementado") return "failed";
+  // "ampliar" is a question about scope, answered by the steps that follow.
+  if (def.id.startsWith("implement") && r?.estado && !["implementado", "ampliar"].includes(r.estado)) return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
     if (isRunActive(run)) {
@@ -122,6 +123,7 @@ function plural(n, one, many) {
 export function stepSummary(id, result, status, fixedLater = false) {
   const r = result && typeof result === "object" ? result : null;
   if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
+  if (status === "waiting" && id.startsWith("ampliar-alcance")) return "decide si puede tocar más archivos";
   if (id === "wait-ci" && status === "running") return "esperando a la CI";
   if (id === "leer-plantilla-pr" && status === "completed") {
     return r?.path ? `${r.path} · ${plural(r.headings?.length || 0, "sección", "secciones")}` : "el repo no tiene plantilla con secciones ##: formato propio";
@@ -160,7 +162,19 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "prepare-worktree":
       return r.branch || "";
     case "implement":
-      return r.estado || "";
+    case "implement-ampliado":
+    case "implement-ampliado-2":
+      return r.estado === "ampliar" ? `pide ${plural(r.ampliaciones?.length || 0, "archivo más", "archivos más")}` : r.estado || "";
+    case "juzgar-ampliacion":
+    case "juzgar-ampliacion-2":
+    case "juzgar-ampliacion-3": {
+      const n = (via) => (r.items || []).filter((i) => i.via === via).length;
+      return [n("juez") && `${n("juez")} sin preguntar`, n("asesor") && `${n("asesor")} al asesor`, n("humano") && `${n("humano")} a una persona`].filter(Boolean).join(", ") || "nada que ampliar";
+    }
+    case "aplicar-ampliacion":
+    case "aplicar-ampliacion-2":
+    case "aplicar-ampliacion-3":
+      return plural(r.scopeExpansions?.length || 0, "archivo ampliado", "archivos ampliados");
     case "verify-diff":
       if (r.ok) return `${plural(r.changedPaths?.length || 0, "archivo", "archivos")}, dentro del alcance`;
       return r.violations?.length ? plural(r.violations.length, "problema", "problemas") : "fuera del alcance";
@@ -353,6 +367,7 @@ const STEP_ARTIFACTS = {
   implement: ["worker.json", "worker-2.json"],
   "verify-diff": ["changes.patch", "diff.json"],
   "revision-humana": ["revision.json"],
+  "aplicar-ampliacion": ["policy-ampliada.json"],
   "draft-pr": ["pr.json"],
   "wait-ci": ["ci.json"],
 };
@@ -361,6 +376,8 @@ const ARTIFACT_LABEL = {
   "handoff.json": "Plan entregado (JSON)",
   "advice.json": "Consejos del asesor (JSON)",
   "policy.json": "Política aplicada (JSON)",
+  "policy-ampliada.json": "Plan ampliado (JSON)",
+  "ampliacion-pendiente.json": "Ampliación pedida (JSON)",
   "checkout.json": "Worktree (JSON)",
   "worker.json": "Informe del implementador (JSON)",
   "worker-2.json": "Informe del arreglo de checks (JSON)",

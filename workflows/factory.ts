@@ -108,14 +108,17 @@ T3.workflow(
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
 
     // 02 · Taller (implementation)
+    // The plan in force: the Taller may widen its scope (policy `scopeExpansion`).
+    let politica = pre.value.politica;
     const implPayload = {
       project: payload.project,
       task: payload.task,
       rootRunId,
       iteration,
-      politica: pre.value.politica,
+      politica,
       validacion: pre.value.validacion,
       revision: pre.value.revision,
+      ...(payload.advisorModel ? { advisorModel: payload.advisorModel } : {}),
     };
     let impl = yield* runStage(
       "implementation",
@@ -124,6 +127,7 @@ T3.workflow(
       { rootRunId, runId: run.id, stage: "implementation", label: "Taller" },
     );
     if (!impl.ok) return yield* stopWith("implementation", impl.reason);
+    politica = impl.value.politica || politica;
     // The worker's turns are the costliest: freeze them before checks and a CI wait that can be long.
     yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation`, event: "implementation.archived" });
 
@@ -133,7 +137,7 @@ T3.workflow(
       task: payload.task,
       rootRunId,
       iteration,
-      politica: pre.value.politica,
+      politica,
       implementation: implValue,
       ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
       ...(attempt > 1 ? { attempt } : {}),
@@ -159,10 +163,11 @@ T3.workflow(
       impl = yield* runStage(
         "implementation-fix",
         implementation,
-        { ...implPayload, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)] },
+        { ...implPayload, politica, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })] },
         { rootRunId, runId: run.id, stage: "implementation", label: "Taller (arreglo de checks)" },
       );
       if (!impl.ok) return yield* stopWith("implementation", impl.reason, { checkout: first.checkout, arregloChecks });
+      politica = impl.value.politica || politica;
       // The negative test written in the first pass is still in the worktree: keep it if the fix forgot it.
       impl = { ...impl, value: keepNegativeTest(impl.value, first) };
       yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
@@ -194,7 +199,7 @@ T3.workflow(
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: pre.value, checkout: impl.value.checkout, validation: val.value, arregloChecks }),
+      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 

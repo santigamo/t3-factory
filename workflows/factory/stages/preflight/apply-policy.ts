@@ -79,6 +79,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "prTitlePattern",
   "prTemplate",
   "checkWrapper",
+  "scopeExpansion",
   "ciTimeout",
   "ciRequiredChecks",
 ]);
@@ -107,6 +108,31 @@ export function validateCheckWrapper(w, source) {
   if (w.timeoutMs !== undefined && (!Number.isInteger(w.timeoutMs) || w.timeoutMs < 60000 || w.timeoutMs > 3 * 3600000)) {
     throw bad("timeoutMs debe estar entre 60000 y 10800000");
   }
+}
+
+// `scopeExpansion`: lets the worker ask for files outside the plan instead of stopping the run. Small
+// edits to files matching `autoMatch` are approved alone; the rest goes to the advisor or a person.
+export const SCOPE_EXPANSION_DEFAULTS = {
+  autoMatch: ["**/*.test.*", "**/*.spec.*", "**/test_*.py", "**/*_test.py", "**/*_test.go"],
+  maxLinesPerFile: 30,
+  maxFiles: 3,
+  advisor: true,
+};
+
+export function validateScopeExpansion(e, source) {
+  const bad = (why) => new Error(`Política inválida en ${source}: scopeExpansion ${why}.`);
+  if (!e || typeof e !== "object" || Array.isArray(e)) throw bad("debe ser un objeto ({} usa los valores por defecto)");
+  for (const k of Object.keys(e)) if (!Object.hasOwn(SCOPE_EXPANSION_DEFAULTS, k)) throw bad(`no admite la clave "${k}"`);
+  if (e.autoMatch !== undefined && (!Array.isArray(e.autoMatch) || e.autoMatch.some((g) => typeof g !== "string" || !normalizeRelPath(g).ok))) {
+    throw bad("autoMatch debe ser una lista de patrones relativos");
+  }
+  if (e.maxLinesPerFile !== undefined && (!Number.isInteger(e.maxLinesPerFile) || e.maxLinesPerFile < 1 || e.maxLinesPerFile > 500)) {
+    throw bad("maxLinesPerFile debe ser un entero entre 1 y 500");
+  }
+  if (e.maxFiles !== undefined && (!Number.isInteger(e.maxFiles) || e.maxFiles < 0 || e.maxFiles > 20)) {
+    throw bad("maxFiles debe ser un entero entre 0 (nada automático) y 20");
+  }
+  if (e.advisor !== undefined && typeof e.advisor !== "boolean") throw bad("advisor debe ser true o false");
 }
 
 // "45 minutes", "2 hours": what T3's durable waits accept.
@@ -187,6 +213,7 @@ export function validatePolicy(policy, source = "inline") {
     throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
   }
   if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
+  if (policy.scopeExpansion !== undefined) validateScopeExpansion(policy.scopeExpansion, source);
   if (policy.prTemplate !== undefined && typeof policy.prTemplate !== "boolean") {
     throw new Error(`Política inválida en ${source}: prTemplate debe ser true o false.`);
   }
@@ -373,6 +400,18 @@ export function scriptsCoveredBy(projectDir, fullCheck) {
   return covered;
 }
 
+// The launcher's closed paths, normalized; a malformed one is an error, never silently open.
+export function hardStayClearOf(raw) {
+  const paths = [];
+  const errores = [];
+  for (const p of Array.isArray(raw) ? raw : []) {
+    const n = normalizeRelPath(p);
+    if (n.ok) paths.push(n.path);
+    else errores.push(`"${p}" (${n.reason})`);
+  }
+  return { paths: [...new Set(paths)], errores };
+}
+
 export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}) {
   const { source, policy } = loadRepoPolicy(projectDir, overrides);
   const allowed = [];
@@ -385,6 +424,9 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     const n = normalizeRelPath(p);
     if (n.ok) stayClear.push(n.path);
   }
+  // Closed by whoever launched the run: on top of the Tech Lead's, and only a person can open them.
+  const hardStayClear = hardStayClearOf(payload.stayClearPaths).paths;
+  for (const p of hardStayClear) if (!stayClear.includes(p)) stayClear.push(p);
 
   const suggested = validacion.riskSuggested === 2 ? 2 : 1;
   let riskFloor = 1;
@@ -493,6 +535,8 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     ...(structuredChecks.length > 0 ? { structuredChecks } : {}),
     allowedPaths: allowed,
     stayClearPaths: stayClear,
+    ...(hardStayClear.length ? { hardStayClearPaths: hardStayClear } : {}),
+    ...(policy.scopeExpansion ? { scopeExpansion: { ...SCOPE_EXPANSION_DEFAULTS, ...policy.scopeExpansion } } : {}),
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
     ...(policy.checkWrapper ? { checkWrapper: policy.checkWrapper } : {}),

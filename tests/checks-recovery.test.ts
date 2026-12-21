@@ -140,7 +140,7 @@ describe("the Taller fixes a failed check once", () => {
     const fac = read("workflows/factory.ts");
     expect(fac).toContain('if (val.value.status === "checks_failed") {');
     expect(fac.match(/runStage\(\s*"implementation-fix"/g)).toHaveLength(1);
-    expect(fac).toContain("resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)]");
+    expect(fac).toContain("politica, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })]");
     expect(fac).toContain("const ajeno = impl.value.worker?.checkAjeno === true;");
     expect(fac).toContain("const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};");
     expect(fac).toContain('runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...ajenoPayload }');

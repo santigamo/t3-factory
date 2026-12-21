@@ -3,7 +3,7 @@
 // them. Meant for later analysis (pandas, DuckDB, jq); the per-run files keep the detail.
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readOutcomes, runFinals, withFileLock } from "./outcomes.ts";
+import { linkedFinals, readOutcomes, runFinals, withFileLock } from "./outcomes.ts";
 import { getRunDir } from "./telemetry.ts";
 import { getRunsRoot } from "./paths.ts";
 
@@ -27,9 +27,13 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
   const outcomes = readOutcomes(rootRunId, runsRoot);
   const forge = outcomes.filter((r) => r.kind === "forge");
   const lastForgeOf = (n) => [...forge].reverse().find((r) => r.prNumber === n) || null;
-  // The row's forge fields are about the row's PR (the last iteration's); every PR is in prs.
-  const lastForge = final?.pr?.number != null ? lastForgeOf(final.pr.number) : null;
-  const prNumbers = [...new Set(finals.map((f) => f?.pr?.number).filter((n) => n != null))];
+  const linked = linkedFinals(rootRunId, runsRoot);
+  // The row's PR: the last iteration's, or the last one the supervisor linked after finishing by hand.
+  const rowPr = final?.pr?.number != null ? final.pr : linked.length ? linked[linked.length - 1].pr : null;
+  // The row's forge fields are about the row's PR; every PR is in prs.
+  const lastForge = rowPr ? lastForgeOf(rowPr.number) : null;
+  const linkedNumbers = new Set(linked.map((f) => f.pr.number));
+  const prNumbers = [...new Set([...finals.map((f) => f?.pr?.number).filter((n) => n != null), ...linkedNumbers])];
   const decisions = outcomes.filter((r) => r.kind === "decision");
   const lastDecision = decisions.length ? decisions[decisions.length - 1] : null;
   const t = metrics?.totals || null;
@@ -55,8 +59,11 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     worker: final?.worker ?? null,
     factoryCommit: final?.factory?.commit ?? manifest.factoryCommit ?? null,
     changedFiles: Array.isArray(final?.changedPaths) ? final.changedPaths.length : null,
-    prNumber: final?.pr?.number ?? null,
-    prUrl: final?.pr?.url ?? null,
+    prNumber: rowPr?.number ?? null,
+    prUrl: rowPr?.url ?? null,
+    // "supervisor": the run stopped and its PR was finished and opened by hand (outcomes link).
+    finishedBy: rowPr ? (final?.pr?.number != null ? "factory" : "supervisor") : null,
+    ampliaciones: Array.isArray(final?.ampliaciones) ? final.ampliaciones.length : null,
     ciVerdict: final?.ci?.verdict ?? null,
     ciRounds: final?.ci?.rounds ?? final?.senales?.ciRondas ?? null,
     senales: final?.senales ?? null,
@@ -80,7 +87,7 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     revertedBy: lastForge?.revertedBy ?? null,
     prs: prNumbers.map((n) => {
       const f = lastForgeOf(n);
-      return { number: n, disposition: f?.disposition ?? null, revertedBy: f?.revertedBy ?? null };
+      return { number: n, disposition: f?.disposition ?? null, revertedBy: f?.revertedBy ?? null, linked: linkedNumbers.has(n) };
     }),
     decisions: decisions.length,
     lastDecision: lastDecision ? { actor: lastDecision.actor, decision: lastDecision.decision, reasonCode: lastDecision.reasonCode ?? null, observedAt: lastDecision.observedAt ?? null } : null,

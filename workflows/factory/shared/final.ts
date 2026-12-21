@@ -128,6 +128,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       checksLocalesOk: checksOk,
       // The Taller went back once to fix a check that failed on the change (null: run before this existed).
       arregloChecks: preflight ? Boolean(arregloChecks) : null,
+      ampliaciones: preflight ? (politica?.scopeExpansions || []).length : null,
       checksInestables: ((validation?.checks || checks)?.results || []).filter((r) => r.flaky).map((r) => r.command),
       pruebaNegativa: diffResult?.negativeTestStatus ?? null,
       ciVeredicto: ciResult?.verdict ?? null,
@@ -135,6 +136,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? iteration === 1 && ciResult.verdict === "passing" : null,
     },
     decisiones,
+    // Files added to the plan during the run: why, and who approved each (juez, asesor or humano).
+    ampliaciones: (politica?.scopeExpansions || []).map((e) => ({ path: e.path, motivo: e.motivo, por: e.por, razon: e.razon, nota: e.nota || null })),
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,
@@ -150,8 +153,11 @@ export function writeFinalReport(args) {
   const read = (name) => readArtifactJson(args.rootRunId, scopedArtifactPath(name, { iteration }));
   const previous = read("final.json");
   const sameExit = previous && previous.estado === args.estado && (previous.stopStage ?? null) === (args.stopStage ?? null);
+  // The plan may have been widened after the pre-check returned it.
+  const widened = args.preflight ? read("policy-ampliada.json") : null;
   const report = buildFinalReport({
     ...args,
+    preflight: widened && !args.preflight.politica?.scopeExpansions ? { ...args.preflight, politica: widened } : args.preflight ?? null,
     pr: args.pr ?? read("pr.json"),
     ci: args.ci ?? read("ci.json"),
     diff: args.diff ?? read("diff.json"),

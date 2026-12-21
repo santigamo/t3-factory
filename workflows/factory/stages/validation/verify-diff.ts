@@ -252,6 +252,9 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
     .filter((n) => n.ok)
     .map((n) => n.path);
 
+  // Paths widened during the run win over the Tech Lead's stayClearPaths (a person approved any closed by the launcher).
+  const widened = new Set((politica.scopeExpansions || []).map((e) => e.path));
+
   const rootReal = topLevel;
   for (const raw of changedPaths) {
     const n = normalizeRelPath(raw);
@@ -262,7 +265,7 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
     if (!allowedNorm.has(n.path)) {
       violations.push(`Archivo fuera de allowedPaths: "${n.path}".`);
     }
-    for (const sc of stayClear) {
+    for (const sc of widened.has(n.path) ? [] : stayClear) {
       if (matchGlob(sc, n.path) || sc === n.path) {
         violations.push(`Archivo prohibido por stayClearPaths ("${sc}"): "${n.path}".`);
       }

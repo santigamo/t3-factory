@@ -194,7 +194,7 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
 
 // What the PR says. The repo may be public: no task text, tracker ids, decisions or notes, only the
 // Tech Lead's public summary, the files and what was checked.
-export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration, secciones = null, seccionChecks = null }) {
+export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration, secciones = null, seccionChecks = null, ampliaciones = [] }) {
   const files = changedPaths.slice(0, 60).map((p) => `- \`${p}\``);
   if (changedPaths.length > 60) files.push(`- … ${changedPaths.length - 60} more`);
   const checkLines = (checks?.results || []).map(
@@ -202,13 +202,21 @@ export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus,
   );
   const negative = negativeTestStatus === "present" ? "\n\nIncludes a negative test." : "";
   const footer = `---\nOpened as a draft by the factory · risk ${riskLevel} · run \`${rootRunId}\`${iteration > 1 ? ` · iteration ${iteration}` : ""}`;
+  // Files the plan did not have. The worker's reason goes only where the body may carry decisions (template).
+  const by = { juez: "automatic rule", asesor: "advisor", humano: "a person" };
+  const conMotivo = Array.isArray(secciones) && secciones.length > 0;
+  const widened = (ampliaciones || []).map(
+    (e) => `- \`${e.path}\` (approved by ${by[e.por]})${conMotivo ? `: ${String(e.motivo || "").replace(/\s+/g, " ").trim().slice(0, 300)}` : ""}`,
+  );
+  const widenedBlock = widened.length ? `**Added to the plan during the work**\n\n${widened.join("\n")}` : "";
   // The repo's own template (policy `prTemplate: true`): its sections as the Tech Lead filled them.
   if (Array.isArray(secciones) && secciones.length > 0) {
-    return buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer });
+    return buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer: [widenedBlock, footer].filter(Boolean).join("\n\n") });
   }
   return [
     String(summary || "").trim(),
     `## Files (${changedPaths.length})\n\n${files.join("\n")}`,
+    widenedBlock,
     `## Checked locally\n\n${checkLines.join("\n") || "- (no checks)"}${negative}`,
     footer,
   ]

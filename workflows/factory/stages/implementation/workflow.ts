@@ -1,12 +1,14 @@
 // Stage 02 · Taller (`implementation`): isolated worktree (owned by rootRunId) + scoped worker execution.
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
-import { makeWorkerNode } from "./worker.ts";
+import { makeScopeExpansionNode } from "./scope-expansion.ts";
+import { makeWorkerNode, workerTimeout } from "./worker.ts";
 import { prepareWorktree } from "./worktree.ts";
 
 export function defineImplementationWorkflow(ctx) {
   const { T3, Effect, schemas } = ctx;
   const { workflow, step, stop, title, tags } = T3;
   const worker = makeWorkerNode(ctx);
+  const expandScope = makeScopeExpansionNode(ctx);
 
   return workflow(
     "implementation",
@@ -47,7 +49,14 @@ export function defineImplementationWorkflow(ctx) {
       });
 
       // 2b. Scoped worker agent inside existing_worktree
-      const res = yield* worker.run(payload, checkout);
+      let res = yield* worker.run(payload, checkout);
+      // 2c. It asked for files outside the plan: a judge, an advisor or a person decides, and it goes on.
+      let politica = payload.politica;
+      if (res.outcome !== "failed") {
+        const expanded = yield* expandScope(payload, run, checkout, res, { rootRunId, iteration, timeout: workerTimeout(payload.politica) });
+        res = expanded.res;
+        politica = expanded.politica;
+      }
       if (res.outcome === "failed") {
         yield* Effect.sync(() =>
           appendEventOnce(rootRunId, `${run.id}:implementation.worker_failed`, "implementation.worker_failed", {
@@ -67,6 +76,9 @@ export function defineImplementationWorkflow(ctx) {
       });
       // On a check-fix pass, "not my doing" wins over "blocked": the run pauses for a human instead of stopping.
       const ajenoBloqueado = (payload.attempt ?? 1) > 1 && res.value.checkAjeno === true && res.value.estado === "bloqueado";
+      if (res.value.estado === "ampliar") {
+        return yield* stop(`Worker bloqueado: pidió ampliar el alcance y la política del repo no lo permite: ${(res.value.ampliaciones || []).map((a) => a.path).join(", ")}`);
+      }
       if (res.value.estado === "bloqueado" && !ajenoBloqueado) {
         return yield* stop(
           `Worker bloqueado: ${(res.value.bloqueos || []).join(" | ") || res.value.resumen}`,
@@ -80,6 +92,7 @@ export function defineImplementationWorkflow(ctx) {
         checkout,
         workerThread: res.thread,
         worker: informe,
+        ...(politica === payload.politica ? {} : { politica }),
       };
     }),
   );

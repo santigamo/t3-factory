@@ -5,6 +5,8 @@
 //   bun run outcomes record <rootRunId> --decision approve|request_changes|close|defer
 //        [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"]
 //        [--actor supervisor|human] [--actor-id <who>] [--pr <number>]
+//   bun run outcomes link <rootRunId> --pr <number|url> [--note "…"] [--actor supervisor|human] [--actor-id <who>]
+//        a PR opened by hand with the run's work: sync, record and the index count it as the run's result
 //   bun run outcomes show <rootRunId>
 //   bun run outcomes index                      rebuild <runs>/index.jsonl (sync and record also do it)
 //   bun run outcomes freeze [rootRunId…|--all]  freeze metrics and conversations (archive.py), then index
@@ -12,16 +14,16 @@
 // sync also freezes every run first: a run cancelled from outside, crashed or held never reached the
 // factory's own freeze, and T3 compacts its events after about a day.
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { appendOutcome, decisionRecord, finalsByPr, readOutcomes, syncPr } from "../workflows/factory/shared/outcomes.ts";
+import { appendOutcome, decisionRecord, linkPr, prRef, prsOfRun, readOutcomes, runFinals, syncPr } from "../workflows/factory/shared/outcomes.ts";
 import { getRunsRoot } from "../workflows/factory/shared/paths.ts";
 import { writeRunsIndex } from "../workflows/factory/shared/runs-index.ts";
 import { getRunDir } from "../workflows/factory/shared/telemetry.ts";
 import { ghRunner } from "../workflows/factory/stages/validation/publish.ts";
 
-const USAGE = "Uso: outcomes sync [rootRunId…] | record <rootRunId> --decision … | show <rootRunId> | index | freeze [rootRunId…|--all]";
+const USAGE = "Uso: outcomes sync [rootRunId…] | record <rootRunId> --decision … | link <rootRunId> --pr <n|url> | show <rootRunId> | index | freeze [rootRunId…|--all]";
 const ARCHIVE_PY = join(dirname(fileURLToPath(import.meta.url)), "..", "apps", "factory-ui", "archive.py");
 
 // archive.py prints one JSON line per run; its failure is reported, never fatal here.
@@ -70,7 +72,7 @@ try {
     freeze(ids.length ? ids : ["--all"]);
     const gh = ghRunner(process.cwd());
     for (const id of ids.length ? ids : all) {
-      for (const final of finalsByPr(id)) {
+      for (const final of prsOfRun(id)) {
         try {
           console.log(JSON.stringify(syncPr({ rootRunId: id, final, gh })));
         } catch (err) {
@@ -82,9 +84,9 @@ try {
   } else if (cmd === "record") {
     const id = runId(rest[0]);
     const want = flag("pr");
-    const finals = finalsByPr(id);
+    const finals = prsOfRun(id);
     const final = want ? finals.find((f) => String(f.pr.number) === want) : finals[finals.length - 1];
-    if (!final) throw new Error(want ? `El run no abrió el PR #${want}` : "El run no abrió ningún PR");
+    if (!final) throw new Error(want ? `El PR #${want} no es de este run. Si terminaste su trabajo a mano: outcomes link ${id} --pr ${want}` : "El run no tiene ningún PR");
     const rec = decisionRecord({
       actor: flag("actor") || "supervisor",
       actorId: flag("actor-id"),
@@ -94,6 +96,23 @@ try {
       final,
     });
     console.log(JSON.stringify(appendOutcome(id, rec)));
+    console.error(`[index] ${JSON.stringify(index())}`);
+  } else if (cmd === "link") {
+    const id = runId(rest[0]);
+    const want = flag("pr");
+    if (!want || !(/^\d+$/.test(want) || prRef(want))) throw new Error("link necesita --pr <número o URL del PR>");
+    const last = runFinals(id).pop() || {};
+    const manifest = JSON.parse(readFileSync(join(getRunDir(id), "manifest.json"), "utf8"));
+    const project = last.project || manifest.project;
+    if (!project || !existsSync(project)) throw new Error(`No encuentro el repo del run (${project || "sin project"})`);
+    // Read in the run's repo: a bare number means that repo, and a URL must be of it.
+    const gh = ghRunner(project);
+    const pr = JSON.parse(gh(["pr", "view", want, "--json", "number,url,state,headRefName,headRefOid"]));
+    const repo = JSON.parse(gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
+    if (prRef(pr.url)?.repo.toLowerCase() !== String(repo).toLowerCase()) throw new Error(`El PR es de ${prRef(pr.url)?.repo}, y el run de ${repo}`);
+    const runIds = readdirSync(getRunsRoot(), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    const res = linkPr({ rootRunId: id, pr, actor: flag("actor") || "supervisor", actorId: flag("actor-id"), note: flag("note"), runBranch: manifest.branch || null, runIds });
+    console.log(JSON.stringify(res));
     console.error(`[index] ${JSON.stringify(index())}`);
   } else if (cmd === "index") {
     console.log(JSON.stringify(writeRunsIndex()));

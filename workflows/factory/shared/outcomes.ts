@@ -65,6 +65,55 @@ export function decisionRecord({ actor, actorId = null, decision, reasonCode = n
   };
 }
 
+// A PR the factory did not open, tied to the run whose work the supervisor finished by hand. `pr` is
+// `gh pr view <n> --json number,url,state,headRefName,headRefOid`.
+export function linkRecord({ actor = "supervisor", actorId = null, note = null, pr, runBranch = null }) {
+  if (!ACTORS.includes(actor)) throw new Error(`actor debe ser ${ACTORS.join(" | ")}`);
+  const ref = prRef(pr?.url);
+  if (!ref) throw new Error("No se pudo leer el PR en GitHub");
+  return {
+    kind: "link",
+    actor,
+    actorId,
+    prNumber: ref.number,
+    prUrl: pr.url,
+    branch: pr.headRefName || null,
+    // Whether the PR comes from the run's own branch (its worktree) or from another one.
+    sameBranch: runBranch && pr.headRefName ? pr.headRefName === runBranch : null,
+    headShaAtLink: pr.headRefOid || null,
+    note: note ? String(note).slice(0, 1000) : null,
+  };
+}
+
+// The PRs linked by hand, shaped like a final.json so sync and record treat them alike. They have no
+// commit of the factory's: nothing in them counts as delivered as is.
+export function linkedFinals(rootRunId, runsRoot = undefined) {
+  const own = new Set(runFinals(rootRunId, runsRoot).map((f) => f?.pr?.url).filter(Boolean));
+  const last = runFinals(rootRunId, runsRoot).pop() || null;
+  const byUrl = new Map();
+  for (const r of readOutcomes(rootRunId, runsRoot)) {
+    if (r.kind !== "link" || own.has(r.prUrl) || byUrl.has(r.prUrl)) continue;
+    byUrl.set(r.prUrl, { iteration: last?.iteration ?? null, baseBranch: last?.baseBranch ?? null, linked: true, pr: { number: r.prNumber, url: r.prUrl, commitSha: null } });
+  }
+  return [...byUrl.values()];
+}
+
+// Every PR that is a result of the run: the factory's first, then the linked ones.
+export const prsOfRun = (rootRunId, runsRoot = undefined) => [...finalsByPr(rootRunId, runsRoot), ...linkedFinals(rootRunId, runsRoot)];
+
+// Tie a PR to a run, once. `runIds` are all the runs: one PR is the result of one run only.
+export function linkPr({ rootRunId, pr, actor, actorId, note, runBranch, runIds = [], runsRoot = undefined, lock = withRunLock }) {
+  const record = linkRecord({ actor, actorId, note, pr, runBranch });
+  const has = (id) => prsOfRun(id, runsRoot).find((f) => f.pr.url === record.prUrl);
+  const owner = runIds.find((id) => id !== rootRunId && has(id));
+  if (owner) throw new Error(`El PR #${record.prNumber} ya es de otro run (${owner})`);
+  return lock(rootRunId, runsRoot, () => {
+    const mine = has(rootRunId);
+    if (mine && !mine.linked) throw new Error(`El PR #${record.prNumber} lo abrió este run: no hace falta enlazarlo`);
+    return mine ? { rootRunId, pr: record.prNumber, logged: false } : { ...appendOutcome(rootRunId, record, runsRoot), logged: true };
+  });
+}
+
 // The PR as GitHub sees it now, against what the factory delivered.
 // `pr` is `gh pr view --json state,mergedAt,closedAt,headRefOid,mergeCommit,isDraft,url,baseRefName`.
 // `prCommits` is the PR's full commit list with parents (REST, paginated): `[{ sha, parents: [sha] }]`.
@@ -234,7 +283,7 @@ export const REVERT_WINDOW_DAYS = 30;
 // reads happen first; the per-run lock only covers read-dedupe-append, a few milliseconds.
 export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = withRunLock, now = Date.now() }) {
   const ref = prRef(final?.pr?.url);
-  if (!ref || !final?.pr?.commitSha) return { rootRunId, skipped: "sin PR" };
+  if (!ref || (!final?.pr?.commitSha && !final?.linked)) return { rootRunId, skipped: "sin PR" };
   const pr = JSON.parse(gh(["pr", "view", final.pr.url, "--json", "state,mergedAt,closedAt,headRefOid,mergeCommit,isDraft,url,baseRefName"]));
   const prCommits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", PR_COMMIT_JQ]);
   let obs = forgeObservation(pr, final.pr.commitSha, prCommits);
@@ -254,6 +303,8 @@ export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = with
     }
     obs = forgeObservation(pr, final.pr.commitSha, prCommits, { baseUpdateVerified: verified });
   }
+  // The supervisor finished it: every commit is someone's, and that is not a change to a delivery.
+  if (final.linked && obs.disposition.startsWith("merged")) obs = { ...obs, disposition: "merged_finished_by_supervisor" };
   const seenBefore = readOutcomes(rootRunId, runsRoot);
   let revertSha = undefined;
   const base = obs.baseBranch || final.baseBranch;
