@@ -192,6 +192,7 @@ export function definePreflightWorkflow(ctx) {
           catch: (err) => new Error(String(err?.message || err)),
         }),
       );
+      const devuelta = validacion.value.veredicto === "fueraDeAlcance";
       yield* Effect.sync(() => {
         writeArtifact(rootRunId, "handoff.json", validacion.value);
         writeArtifact(rootRunId, "policy.json", politicaInicial);
@@ -199,8 +200,9 @@ export function definePreflightWorkflow(ctx) {
           policySource: politicaInicial.policySource,
           policyHash: policyHashOf(politicaInicial.policySource),
           taskId: politicaInicial.taskId || null,
-          branch: politicaInicial.branch,
-          riskLevel: politicaInicial.riskLevel,
+          // A returned task has no plan: no branch and no risk to record.
+          branch: devuelta ? null : politicaInicial.branch,
+          riskLevel: devuelta ? null : politicaInicial.riskLevel,
         });
         appendEventOnce(rootRunId, `${run.id}:preflight.verified`, "preflight.verified", {
           veredicto: validacion.value.veredicto,
@@ -212,8 +214,9 @@ export function definePreflightWorkflow(ctx) {
       });
       // 1c'. Fuera de alcance: nobody is asked here. The run ends in Encargo and the reason goes to the
       // supervisor (final.json), who decides whether to ask Santi, split it, answer it or drop it.
-      if (validacion.value.veredicto === "fueraDeAlcance" && validacion.value.fueraDeAlcance) {
-        const fuera = validacion.value.fueraDeAlcance;
+      if (devuelta && validacion.value.fueraDeAlcance) {
+        const { partes, ...rest } = validacion.value.fueraDeAlcance;
+        const fuera = Array.isArray(partes) && partes.length ? { ...rest, partes } : rest;
         yield* Effect.sync(() =>
           appendEventOnce(rootRunId, `${run.id}:preflight.out-of-scope`, "preflight.out-of-scope", {
             motivo: fuera.motivo,
@@ -227,7 +230,8 @@ export function definePreflightWorkflow(ctx) {
           listaParaEjecutar: false,
           verificacion,
           politica: politicaInicial,
-          conflictosPr: { status: "unknown", error: "no comprobado: fuera de alcance", openPrCount: null, conflicts: [] },
+          // Not checked (there is no plan); "clear" so no reader turns it into a review question.
+          conflictosPr: { status: "clear", error: "no comprobado: fuera de alcance", openPrCount: null, conflicts: [] },
           asesorias: [],
           validacion: {
             veredicto: "fueraDeAlcance",

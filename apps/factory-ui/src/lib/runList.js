@@ -40,11 +40,16 @@ export const BEAD_TYPE_LABEL = { bug: "Bug", feature: "Feature", task: "Tarea", 
 
 const ACTIVE = new Set(["running", "waiting"]);
 
+// The Tech Lead returned the task as out of scope: stopped on purpose, for the supervisor to decide.
+export function isReturned(run) {
+  return run.status === "stopped" && /^fuera de alcance/i.test(String(run.reason || ""));
+}
+
 export function isQueued(run) {
   return run.status === "stopped" && /encolad/i.test(String(run.reason || ""));
 }
 
-// "needs_you" | "running" | "paused" | "done" | "queued" | "failed" | "cancelled"
+// "needs_you" | "running" | "paused" | "done" | "queued" | "returned" | "failed" | "cancelled"
 export function runState(run) {
   if (run.needsYou) return "needs_you";
   if (ACTIVE.has(run.status)) return "running";
@@ -52,6 +57,7 @@ export function runState(run) {
   if (run.status === "completed") return "done";
   if (run.status === "cancelled") return "cancelled";
   if (isQueued(run)) return "queued";
+  if (isReturned(run)) return "returned";
   if (run.status === "stopped" || run.status === "failed") return "failed";
   return "done";
 }
@@ -101,6 +107,13 @@ export function statusLine(run) {
   }
   if (state === "cancelled") return run.reason ? `Cancelado: ${shortReason(run.reason)}` : "Cancelado";
   if (state === "queued") return `Encolado: ${shortReason(run.reason)}`;
+  if (state === "returned") {
+    // "fuera de alcance (épica sin partir): why" -> "Devuelto · épica sin partir: why"
+    const r = String(run.reason || "");
+    const m = /^fuera de alcance(?: \(([^)]*)\))?:?\s*/i.exec(r);
+    const rest = r.slice(m ? m[0].length : 0);
+    return `Devuelto · ${m?.[1] || "fuera de alcance"}${rest ? `: ${shortReason(rest)}` : ""}`;
+  }
   if (state === "paused") return `Pausado${run.reason ? `: ${shortReason(run.reason)}` : ""} · se reintenta solo`;
   return shortReason(run.reason) || "Parado";
 }
@@ -288,11 +301,12 @@ export const TRACK_STATE_WORD = {
   skipped: "no llegó",
   notneeded: "no se ejecutó",
   queued: "encolada",
+  returned: "devuelta",
   cancelled: "cancelada",
 };
 
 // Only the station that needs attention keeps its name; the rest collapse to their icon.
-const TRACK_EXPANDED = new Set(["running", "waiting", "paused", "failed", "queued"]);
+const TRACK_EXPANDED = new Set(["running", "waiting", "paused", "failed", "queued", "returned"]);
 
 function runIsActive(run) {
   return Boolean(run.needsYou) || ["running", "waiting", "paused"].includes(run.status);
@@ -300,6 +314,8 @@ function runIsActive(run) {
 
 function trackState(stage, run) {
   const cs = stage.status;
+  // The Encargo finished its job, which was to return the task: not a green "done".
+  if (cs === "completed" && isReturned(run)) return "returned";
   if (cs === "completed") return "done";
   if (cs === "cancelled") return "cancelled";
   if (cs === "stopped" && isQueued(run)) return "queued";

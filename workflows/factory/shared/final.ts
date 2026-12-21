@@ -55,6 +55,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
 
 export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null }) {
   const politica = preflight?.politica || null;
+  const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
     id: d.id,
     pregunta: d.pregunta || null,
@@ -98,11 +99,12 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     stopReason,
     // The Tech Lead returned the task (closed reason, what would make it doable, an epic's parts).
     fueraDeAlcance: preflight?.fueraDeAlcance ?? null,
-    riesgo: politica?.riskLevel ?? null,
-    riesgoSugerido: politica?.riskSuggested ?? null,
-    riesgoSuelo: politica?.riskFloor ?? null,
+    // A task returned as out of scope has no plan: no risk and no worker to report.
+    riesgo: sinPlan ? null : politica?.riskLevel ?? null,
+    riesgoSugerido: sinPlan ? null : politica?.riskSuggested ?? null,
+    riesgoSuelo: sinPlan ? null : politica?.riskFloor ?? null,
     techLead: preflight?.model || null,
-    worker: politica?.worker ? { instanceId: politica.worker.instanceId, model: politica.worker.model } : null,
+    worker: !sinPlan && politica?.worker ? { instanceId: politica.worker.instanceId, model: politica.worker.model } : null,
     factory: manifest
       ? { commit: manifest.factoryCommit || null, workflowHash: manifest.workflowHash || null, policyHash: manifest.policyHash || null }
       : null,

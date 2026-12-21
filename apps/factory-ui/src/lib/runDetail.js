@@ -30,6 +30,7 @@ export const STAGE_STATUS_WORD = {
   skipped: "no llegó",
   notneeded: "no se ejecutó",
   queued: "encolada",
+  returned: "devuelta",
   cancelled: "cancelada",
 };
 
@@ -104,6 +105,7 @@ export const FUERA_DE_ALCANCE_MOTIVOS = {
   epica: "épica sin partir",
   consulta: "solo consulta",
   no_verificable: "no verificable",
+  fuera_del_repo: "fuera del repo",
 };
 
 const VEREDICTOS = { implementar: "implementar", revisar: "revisar", yaResuelto: "ya resuelto", fueraDeAlcance: "fuera de alcance" };
@@ -177,6 +179,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
 const STARTED = new Set(["completed", "running", "paused", "waiting", "failed"]);
 
 const QUEUED_RE = /encolad/i;
+const RETURNED_RE = /^fuera de alcance/i;
 
 function stageStatusOf(steps, child, run, laterStarted) {
   const st = steps.map((s) => s.status);
@@ -186,7 +189,8 @@ function stageStatusOf(steps, child, run, laterStarted) {
   if (st.includes("failed")) return "failed";
   const started = steps.some((s) => s.live);
   const cs = child?.status;
-  if (cs === "completed") return "done";
+  // The Encargo completed by returning the task as out of scope: the run stopped there on purpose.
+  if (cs === "completed") return run.status === "stopped" && RETURNED_RE.test(String(run.detail || "")) ? "returned" : "done";
   if (cs === "cancelled") return "cancelled";
   // Queued behind an open PR: the stage stopped on purpose, it did not fail.
   if (cs === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
@@ -261,7 +265,7 @@ export function buildRunTrace(run, topology) {
     const status = stageStatusOf(steps, child, run, laterStarted);
     const started = steps.some((s) => s.live || s.status === "waiting");
     let visible = started ? steps : [];
-    if (status === "done") visible = visible.filter((s) => s.live);
+    if (status === "done" || status === "returned") visible = visible.filter((s) => s.live);
     // Steps that never ran but sit before steps that did belong to another workflow version: hide them.
     const lastRan = visible.findLastIndex((s) => s.live || s.status === "waiting");
     visible = visible.filter((s, i) => s.live || s.status === "waiting" || i > lastRan);
@@ -279,12 +283,15 @@ export function buildRunTrace(run, topology) {
 
   const all = stages.flatMap((s) => s.steps);
   const failedStage = stages.find((s) => s.status === "failed");
+  const returnedStage = stages.find((s) => s.status === "returned");
   const live = all.find((s) => s.status === "running" || s.status === "paused");
   const focus =
     all.find((s) => s.status === "waiting") ||
     // While the run is alive, what it is doing now matters more than an earlier recoverable failure.
     (isRunActive(run) ? live : null) ||
     all.findLast((s) => s.status === "failed") ||
+    // Returned as out of scope: the Tech Lead's step says why and what would make it doable.
+    (returnedStage ? returnedStage.steps.findLast((s) => s.id.startsWith("tech-lead")) : null) ||
     live ||
     // Stopped inside a stage without a step that says why: point at the last step that ran there.
     (failedStage ? failedStage.steps.findLast((s) => s.live) : null) ||

@@ -10,6 +10,7 @@ import {
   LoaderCircle,
   Plus,
   Search,
+  Undo2,
   Workflow,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
@@ -47,6 +48,7 @@ export function StateIcon({ state, className }) {
   if (state === "failed") return <CircleX aria-label="Parado" className={cn(cls, "text-destructive")} />;
   if (state === "paused") return <CirclePause aria-label="Pausado" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
   if (state === "queued") return <CircleDashed aria-label="Encolado" className={cn(cls, "text-muted-foreground")} />;
+  if (state === "returned") return <Undo2 aria-label="Devuelto" className={cn(cls, "text-amber-600 dark:text-amber-400")} />;
   return <Ban aria-label="Cancelado" className={cn(cls, "text-muted-foreground")} />;
 }
 

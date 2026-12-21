@@ -2,13 +2,14 @@ import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { FUERA_DE_ALCANCE_MOTIVOS as UI_MOTIVOS, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
+import { FUERA_DE_ALCANCE_MOTIVOS as UI_MOTIVOS, buildRunTrace, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
+import { runState, stageTrack, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 import { buildRunsIndex } from "../workflows/factory/shared/runs-index.ts";
 import { FUERA_DE_ALCANCE_MOTIVOS, MAX_PARTES, MOTIVO_IDS, formatFueraDeAlcance } from "../workflows/factory/shared/out-of-scope.ts";
 import { verifyFeasibility } from "../workflows/factory/stages/preflight/apply-policy.ts";
-import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
-import { verifyFueraDeAlcance, verifyHandoff, verifyPr } from "../workflows/factory/stages/preflight/verify-handoff.ts";
+import { buildTechLeadPrompt, makeTechLeadNode } from "../workflows/factory/stages/preflight/tech-lead.ts";
+import { verifyFicha, verifyFueraDeAlcance, verifyHandoff, verifyPr } from "../workflows/factory/stages/preflight/verify-handoff.ts";
 
 const ROOT = path.resolve(import.meta.dir, "..");
 const ficha = { tipo: "feature", impacto: "cliente", objetivo: "Rehacer el panel de facturación", porQue: null, origen: null };
@@ -38,6 +39,32 @@ describe("the Tech Lead can return a task as out of scope", () => {
     expect(prompt).toContain("`fueraDeAlcance`");
     for (const id of MOTIVO_IDS) expect(prompt).toContain(`\`${id}\``);
     expect(prompt).toContain("si basta con decidir, usa `revisar`");
+    expect(prompt).toContain("`allowedPaths: []`, sin `pr`");
+    expect(prompt).toContain("vacío `[]` solo si `yaResuelto` o `fueraDeAlcance`");
+    expect(prompt).toContain("obligatoria salvo con `fueraDeAlcance`");
+  });
+
+  test("the single fix turn is told what a verdict change requires", () => {
+    const node = makeTechLeadNode({ T3: { agent: (_name: string, opts: any) => opts }, schemas: { ValidacionSchema: {} }, defaultModels: {} } as any);
+    const brief = (node.fix("thread", ["x"]) as any).brief;
+    expect(brief).toContain("Si para corregirlos cambias de `veredicto`");
+    expect(brief).toContain("`fueraDeAlcance` lleva `allowedPaths: []` y no lleva `bloqueantes` ni `pr`");
+  });
+
+  test("every broken rule is reported at once, so the one fix turn can fix them all", () => {
+    const b = { id: "b1", pregunta: "¿?", consecuenciaSiFalla: "x", opciones: ["a", "b"], recomendada: "a", contexto: "c" };
+    const errs = verifyFueraDeAlcance(plan({ fueraDeAlcance: undefined, bloqueantes: [b], allowedPaths: ["src/a.ts"] })).join(" | ");
+    expect(errs).toMatch(/no lleva bloqueantes/);
+    expect(errs).toMatch(/deja allowedPaths vacío/);
+    expect(errs).toMatch(/requiere `fueraDeAlcance`/);
+    expect(errs).toMatch(/con pr, allowedPaths y ficha, sin fueraDeAlcance/);
+  });
+
+  test("no plan is needed: a stray PR is ignored and the ficha is optional", () => {
+    expect(verifyPr(plan({ pr: { titulo: "", resumen: "" } }), { prTitlePattern: "^feat" }).errores).toEqual([]);
+    expect(verifyFicha(plan({ ficha: undefined }))).toEqual([]);
+    expect(verifyFicha(plan({ ficha: { ...ficha, objetivo: " " } }))[0]).toMatch(/objetivo vacío/);
+    expect(verifyFicha({ veredicto: "implementar" })[0]).toMatch(/Falta `ficha`/);
   });
 
   test("a well-formed out-of-scope plan passes the lint without a PR", () => {
@@ -99,6 +126,15 @@ describe("the reason reaches the supervisor", () => {
     });
     expect(r.fueraDeAlcance).toEqual(epica);
     expect(r.listoParaMerge).toBe(false);
+    // No plan: no risk and no worker, whatever the policy computed.
+    const withPolicy = buildFinalReport({
+      rootRunId: "r",
+      estado: "stopped",
+      preflight: { politica: { approvalRules: [], riskLevel: 2, riskSuggested: 2, riskFloor: 2, worker: { instanceId: "w", model: "m" } }, fueraDeAlcance: epica },
+    });
+    expect([withPolicy.riesgo, withPolicy.riesgoSugerido, withPolicy.riesgoSuelo, withPolicy.worker]).toEqual([null, null, null, null]);
+    const planned = buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: { politica: { riskLevel: 2, worker: { instanceId: "w", model: "m" } } } });
+    expect([planned.riesgo, planned.worker?.model]).toEqual([2, "m"]);
     expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: { politica: {} } }).fueraDeAlcance).toBeNull();
   });
 
@@ -125,6 +161,11 @@ describe("the reason reaches the supervisor", () => {
     expect(out).toBeGreaterThan(pre.indexOf('"aplicar-politica"'));
     expect(out).toBeLessThan(pre.indexOf('"detectar-conflictos"'));
     expect(out).toBeLessThan(pre.indexOf("humanReview(bloqueantes)"));
+    // No branch or risk recorded for a task without plan; empty parts dropped; no fake PR question.
+    expect(pre).toContain("branch: devuelta ? null : politicaInicial.branch");
+    expect(pre).toContain("riskLevel: devuelta ? null : politicaInicial.riskLevel");
+    expect(pre).toContain("partes.length ? { ...rest, partes } : rest");
+    expect(pre).toContain('conflictosPr: { status: "clear", error: "no comprobado: fuera de alcance"');
   });
 });
 
@@ -132,6 +173,34 @@ describe("the UI shows it in plain words", () => {
   test("same closed list as the factory", () => {
     expect(UI_MOTIVOS).toEqual(FUERA_DE_ALCANCE_MOTIVOS);
   });
+  test("a returned run reads devuelto, not parado, and its Encargo is not a green done", () => {
+    const reason = formatFueraDeAlcance(epica);
+    const listed = { status: "stopped", reason, needsYou: false, stages: [{ id: "preflight", status: "completed", startedAt: "2026-12-20T10:00:00Z", durationMs: 1000 }] };
+    expect(runState(listed)).toBe("returned");
+    expect(statusLine(listed).startsWith("Devuelto · épica sin partir: Son tres cambios")).toBe(true);
+    expect(statusLine({ ...listed, reason: "fuera de alcance (solo consulta)" })).toBe("Devuelto · solo consulta");
+    const track = stageTrack(listed)!;
+    expect(track[0]).toMatchObject({ state: "returned", expanded: true });
+    // An ordinary stop is still a failure.
+    expect(runState({ ...listed, reason: "verify-diff falló" })).toBe("failed");
+    const topology = JSON.parse(fs.readFileSync(path.join(ROOT, "workflows/factory/topology.json"), "utf8"));
+    const st = (name: string, result: any) => ({ name, kind: "step", status: "completed", attempts: 1, startedAt: "2026-12-20T10:00:00Z", endedAt: "2026-12-20T10:00:01Z", durationMs: 1000, result });
+    const trace = buildRunTrace(
+      {
+        status: "stopped",
+        detail: reason,
+        openWaits: [],
+        childSteps: [st("cargar-politica", { ok: true }), st("tech-lead", { veredicto: "fueraDeAlcance", fueraDeAlcance: epica, bloqueantes: [] }), st("verificar-handoff", { ok: true, errores: [] }), st("aplicar-politica", {})],
+        children: [{ workflow: "pre-check", parentWait: "preflight", status: "completed" }],
+      },
+      topology,
+    );
+    expect(trace.stages[0].status).toBe("returned");
+    expect(trace.focusStepId).toBe("tech-lead");
+    // Only what ran: no pending PR-conflicts step in a returned Encargo.
+    expect(trace.stages[0].steps.every((s: any) => s.live)).toBe(true);
+  });
+
   test("the Tech Lead step says which reason", () => {
     expect(stepSummary("tech-lead", { veredicto: "fueraDeAlcance", fueraDeAlcance: { motivo: "no_verificable" } }, "completed")).toBe("fuera de alcance: no verificable");
     expect(stepSummary("tech-lead", { veredicto: "yaResuelto", bloqueantes: [] }, "completed")).toBe("ya resuelto");

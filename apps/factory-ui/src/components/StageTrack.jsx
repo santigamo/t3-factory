@@ -1,5 +1,5 @@
 import React, { memo } from "react";
-import { CircleDashed, CirclePause, ClipboardList, Clock, FlaskConical, Hammer, LoaderCircle, X } from "lucide-react";
+import { CircleDashed, CirclePause, ClipboardList, Clock, FlaskConical, Hammer, LoaderCircle, Undo2, X } from "lucide-react";
 import { Stepper, StepperIndicator, StepperItem } from "@/components/reui/stepper";
 import { cn } from "@/lib/utils";
 import { fmtDuration, stageTrack } from "@/lib/runList.js";
@@ -21,6 +21,7 @@ const STATE_ICON = {
   paused: CirclePause,
   failed: X,
   queued: CircleDashed,
+  returned: Undo2,
 };
 
 // Translucent fills so the chevrons sit on the card (and its hover) in light and dark.
@@ -31,6 +32,7 @@ const FILL = {
   paused: "bg-amber-500/15",
   failed: "bg-destructive/15",
   queued: "bg-muted-foreground/15",
+  returned: "bg-amber-500/15",
   cancelled: "bg-muted-foreground/15",
   pending: "bg-muted-foreground/10",
   skipped: "bg-muted-foreground/10",
@@ -43,6 +45,7 @@ const TEXT = {
   paused: "text-amber-700 dark:text-amber-400",
   failed: "text-destructive",
   queued: "text-muted-foreground",
+  returned: "text-amber-700 dark:text-amber-400",
   cancelled: "text-muted-foreground",
   pending: "text-muted-foreground/80",
   skipped: "text-muted-foreground/70",

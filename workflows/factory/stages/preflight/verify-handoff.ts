@@ -157,6 +157,8 @@ export function verifyScope(validacion) {
 // Limits carry some slack over the prompt's so a few extra characters don't force a fix turn.
 export function verifyFicha(validacion) {
   const f = validacion?.ficha;
+  // A consultation or an ambiguous request has no change to describe yet.
+  if (!f && validacion?.veredicto === "fueraDeAlcance") return [];
   if (!f) return ["Falta `ficha` (tipo, impacto, objetivo, porQue, origen)."];
   const errores = [];
   const limits = { objetivo: 200, porQue: 220, origen: 180 };
@@ -178,9 +180,21 @@ export function verifyFicha(validacion) {
 export function verifyFueraDeAlcance(validacion) {
   const f = validacion?.fueraDeAlcance;
   const es = validacion?.veredicto === "fueraDeAlcance";
-  if (!es) return f ? ['`fueraDeAlcance` solo va con veredicto "fueraDeAlcance".'] : [];
-  if (!f) return ['veredicto "fueraDeAlcance" requiere `fueraDeAlcance` (motivo, explicacion, siguientePaso).'];
+  if (!es) return f ? ['`fueraDeAlcance` solo va con veredicto "fueraDeAlcance" (quítalo si el veredicto es otro).'] : [];
   const errores = [];
+  // Every rule is reported at once: the single fix turn only fixes what it is told.
+  if ((validacion.bloqueantes || []).length > 0) {
+    errores.push(
+      `Incoherencia: veredicto "fueraDeAlcance" no lleva bloqueantes (${validacion.bloqueantes.length}). Si basta con decidir, usa "revisar" (con pr, allowedPaths y ficha, sin fueraDeAlcance).`,
+    );
+  }
+  if ((validacion.allowedPaths || []).length > 0) {
+    errores.push(`veredicto "fueraDeAlcance" no lleva plan: deja allowedPaths vacío (hay ${validacion.allowedPaths.length}).`);
+  }
+  if (!f) {
+    errores.push('veredicto "fueraDeAlcance" requiere `fueraDeAlcance` (motivo, explicacion, siguientePaso).');
+    return errores;
+  }
   if (!MOTIVO_IDS.includes(f.motivo)) errores.push(`fueraDeAlcance.motivo inválido: "${f.motivo}" (usa ${MOTIVO_IDS.join(", ")}).`);
   for (const [k, max] of [["explicacion", 360], ["siguientePaso", 300]]) {
     const v = typeof f[k] === "string" ? f[k].trim() : "";
@@ -198,9 +212,6 @@ export function verifyFueraDeAlcance(validacion) {
   } else if (partes.length) {
     errores.push('fueraDeAlcance.partes solo va con motivo "epica".');
   }
-  if ((validacion.bloqueantes || []).length > 0) {
-    errores.push(`Incoherencia: veredicto "fueraDeAlcance" no lleva bloqueantes (${validacion.bloqueantes.length}); si basta con decidir, usa "revisar".`);
-  }
   return errores;
 }
 
@@ -210,8 +221,9 @@ export function verifyPr(validacion, policy = {}) {
   const errores = [];
   const avisos = [];
   const pr = validacion?.pr;
-  // Nothing will be published for a task closed as solved or returned as out of scope.
-  if (!pr && (validacion?.veredicto === "yaResuelto" || validacion?.veredicto === "fueraDeAlcance")) return { errores, avisos };
+  // Nothing will be published for a task returned as out of scope (a stray pr is ignored), nor closed as solved.
+  if (validacion?.veredicto === "fueraDeAlcance") return { errores, avisos };
+  if (!pr && validacion?.veredicto === "yaResuelto") return { errores, avisos };
   if (!pr) return { errores: ["Falta `pr` (titulo y resumen del PR que se abrirá)."], avisos };
   const titulo = typeof pr.titulo === "string" ? pr.titulo.trim() : "";
   const resumen = typeof pr.resumen === "string" ? pr.resumen.trim() : "";

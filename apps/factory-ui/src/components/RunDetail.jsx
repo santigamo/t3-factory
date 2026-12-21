@@ -10,6 +10,7 @@ import {
   CircleX,
   Clock,
   LoaderCircle,
+  Undo2,
 } from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -62,6 +63,7 @@ const RUN_STATE_WORD = {
   paused: "Pausado",
   done: "Completado",
   queued: "Encolado",
+  returned: "Devuelto",
   failed: "Parado",
   cancelled: "Cancelado",
 };
@@ -72,6 +74,7 @@ function StatusGlyph({ status }) {
   if (status === "waiting") return <Clock className="text-amber-600 dark:text-amber-400" />;
   if (status === "paused") return <CirclePause className="text-amber-600 dark:text-amber-400" />;
   if (status === "failed") return <CircleX />;
+  if (status === "returned") return <Undo2 className="text-amber-600 dark:text-amber-400" />;
   if (status === "cancelled") return <Ban />;
   if (status === "skipped" || status === "notneeded") return <CircleMinus />;
   return <CircleDashed />;
@@ -192,7 +195,7 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
     () =>
       new Set(
         trace.stages
-          .filter((s) => ["running", "paused", "waiting", "failed"].includes(s.status) || s.id === stageOf(initialStep))
+          .filter((s) => ["running", "paused", "waiting", "failed", "returned"].includes(s.status) || s.id === stageOf(initialStep))
           .map((s) => s.id),
       ),
   );
@@ -325,7 +328,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   const taskId = extractTaskId(run);
   const pol = extractPolitica(run);
   const ficha = extractFicha(run);
-  const reason = ["failed", "paused", "cancelled", "queued"].includes(state) ? shortReason(stopReason(run)) : "";
+  const reason = ["failed", "paused", "cancelled", "queued", "returned"].includes(state) ? shortReason(stopReason(run)) : "";
   const reasonIsFailure = state === "failed";
   const failedStep = trace.stages.flatMap((s) => s.steps).findLast((s) => s.status === "failed");
   const escapeRe = (t) => t.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");

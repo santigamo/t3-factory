@@ -7,6 +7,7 @@ export const FUERA_DE_ALCANCE_MOTIVOS = {
   epica: "épica sin partir",
   consulta: "solo consulta",
   no_verificable: "no verificable",
+  fuera_del_repo: "fuera del repo",
 };
 
 export const MOTIVO_IDS = Object.keys(FUERA_DE_ALCANCE_MOTIVOS);
