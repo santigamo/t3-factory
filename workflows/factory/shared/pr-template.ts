@@ -16,54 +16,72 @@ export const PR_TEMPLATE_PATHS = [
   "docs/PULL_REQUEST_TEMPLATE.md",
 ];
 export const PR_TEMPLATE_MAX_CHARS = 4000;
-export const PR_SECTION_MAX_CHARS = 700;
-export const PR_SECTIONS_MAX_CHARS = 2600;
+// The Tech Lead's whole JSON must stay under 6800 bytes (verify-handoff): the sections get ~1.9 KB.
+export const PR_SECTION_MAX_CHARS = 450;
+export const PR_SECTIONS_MAX_CHARS = 1800;
 
 // `##` headings outside fenced code, in order, without trailing `#`s.
-export function templateHeadings(text) {
+// Lines outside fenced code (``` or ~~~) and HTML comments, which GitHub does not render.
+export function visibleLines(text) {
   const out = [];
-  let fence = false;
-  for (const line of String(text || "").split("\n")) {
-    if (/^\s*```/.test(line)) {
-      fence = !fence;
+  let fence = null;
+  const src = String(text || "").replace(/<!--[\s\S]*?-->/g, "");
+  for (const line of src.split("\n")) {
+    const f = /^\s{0,3}(```|~~~)/.exec(line);
+    if (f) {
+      if (!fence) fence = f[1];
+      else if (fence === f[1]) fence = null;
       continue;
     }
-    if (fence) continue;
-    // `###` never matches: after `##` comes `#`, not a space.
-    const m = /^##\s+(.+?)\s*#*\s*$/.exec(line);
+    if (!fence) out.push(line);
+  }
+  return out;
+}
+
+// `##` headings in order; a closing run of `#` counts only after a space (so "## C#" stays "C#").
+// `###` never matches: after `##` comes `#`, not a space.
+export function templateHeadings(text) {
+  const out = [];
+  for (const line of visibleLines(text)) {
+    const m = /^ {0,3}##\s+(.+?)(?:\s+#+)?\s*$/.exec(line);
     if (m) out.push(m[1].trim());
   }
   return out;
 }
 
 // The template as it is on the base branch (what the PR will target), else in the checkout.
+// Every place on origin/<base> first, then on <base>, and the checkout last: a local file (another
+// branch, uncommitted, or a case-insensitive disk matching another name) never hides the base's.
 export function readPrTemplate(projectDir, baseBranch = "main", { run = gitTry } = {}) {
-  for (const rel of PR_TEMPLATE_PATHS) {
-    let text = null;
-    for (const ref of [`origin/${baseBranch}`, baseBranch]) {
+  const sources = [
+    ...[`origin/${baseBranch}`, baseBranch].map((ref) => (rel) => {
       const res = run(projectDir, ["show", `${ref}:${rel}`], 15000);
-      if (res.ok) {
-        text = res.stdout;
-        break;
-      }
-    }
-    if (text === null) {
+      return res.ok ? res.stdout : null;
+    }),
+    (rel) => {
       const p = join(projectDir, rel);
-      if (existsSync(p)) text = readFileSync(p, "utf8");
+      return existsSync(p) ? readFileSync(p, "utf8") : null;
+    },
+  ];
+  for (const source of sources) {
+    for (const rel of PR_TEMPLATE_PATHS) {
+      const text = source(rel);
+      if (text === null) continue;
+      const headings = templateHeadings(text);
+      if (headings.length === 0) continue;
+      return { path: rel, text: text.slice(0, PR_TEMPLATE_MAX_CHARS), headings };
     }
-    if (text === null) continue;
-    const headings = templateHeadings(text);
-    if (headings.length === 0) continue;
-    return { path: rel, text: text.slice(0, PR_TEMPLATE_MAX_CHARS), headings };
   }
   return null;
 }
 
 // The PR body from the Tech Lead's sections, with the checks the factory ran under `seccionChecks`.
 export function buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer }) {
-  const blocks = secciones.map(({ titulo, texto }) => {
+  const target = String(seccionChecks || "").trim();
+  const blocks = secciones.map(({ titulo: raw, texto }) => {
+    const titulo = String(raw || "").trim();
     let body = String(texto || "").trim();
-    if (titulo === seccionChecks) {
+    if (titulo === target) {
       body = `${body}\n\nChecked locally by the factory:\n\n${checkLines.join("\n") || "- (no checks)"}${negative}`.trim();
     }
     return `## ${titulo}\n\n${body}`;

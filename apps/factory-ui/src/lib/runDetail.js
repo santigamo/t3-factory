@@ -120,7 +120,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
   if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
   if (id === "wait-ci" && status === "running") return "esperando a la CI";
   if (id === "leer-plantilla-pr" && status === "completed") {
-    return r?.path ? `${r.path} · ${plural(r.headings?.length || 0, "sección", "secciones")}` : "el repo no tiene plantilla: formato propio";
+    return r?.path ? `${r.path} · ${plural(r.headings?.length || 0, "sección", "secciones")}` : "el repo no tiene plantilla con secciones ##: formato propio";
   }
   if (!r) return "";
   if (id === "advise-blockers") return Array.isArray(r) ? plural(r.length, "consejo", "consejos") : "";

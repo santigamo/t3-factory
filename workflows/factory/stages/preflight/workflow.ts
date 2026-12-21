@@ -110,6 +110,14 @@ export function reviewBlockers(techLeadBlockers, conflictosPr) {
   return bloqueantes;
 }
 
+// Sections only travel to draft-pr when this run read the repo's template: a model that fills them
+// anyway in a repo without `prTemplate` must not switch a public repo's PR to the template body.
+export function prForPublish(pr, withTemplate) {
+  if (withTemplate) return pr;
+  const { secciones, seccionChecks, ...rest } = pr;
+  return rest;
+}
+
 export function definePreflightWorkflow(ctx) {
   const { T3, Effect, schemas } = ctx;
   const { workflow, step, stop, title, tags } = T3;
@@ -135,6 +143,8 @@ export function definePreflightWorkflow(ctx) {
             source: ctx.Schema.NullOr(ctx.Schema.String),
             baseBranch: ctx.Schema.NullOr(ctx.Schema.String),
             forge: ctx.Schema.NullOr(ctx.Schema.String),
+            // Journaled so a replay asks for the PR template only if the first run did (optional: older runs).
+            prTemplate: ctx.Schema.optional(ctx.Schema.Boolean),
             hasChecks: ctx.Schema.Boolean,
             allowNoChecks: ctx.Schema.Boolean,
             error: ctx.Schema.NullOr(ctx.Schema.String),
@@ -170,6 +180,7 @@ export function definePreflightWorkflow(ctx) {
               source: loaded.source,
               baseBranch: typeof p.baseBranch === "string" ? p.baseBranch : "main",
               forge: p.forge === "none" ? "none" : "github",
+              prTemplate: p.prTemplate === true,
               hasChecks,
               allowNoChecks,
               error: null,
@@ -198,7 +209,7 @@ export function definePreflightWorkflow(ctx) {
         return yield* stop(`Política inválida: ${String(err?.message || err)}`);
       }
       // The repo's PR template, when its policy asks for it: the Tech Lead fills it and the lint checks it.
-      if (repoPolicy.prTemplate === true && loadedPolicy.forge !== "none") {
+      if (loadedPolicy.prTemplate === true && loadedPolicy.forge !== "none") {
         const spec = yield* step(
           "leer-plantilla-pr",
           {
@@ -399,7 +410,7 @@ export function definePreflightWorkflow(ctx) {
           confirmables,
           notas,
           fuentesConsultadas,
-          ...(validacion.value.pr ? { pr: validacion.value.pr } : {}),
+          ...(validacion.value.pr ? { pr: prForPublish(validacion.value.pr, Boolean(repoPolicy.prTemplateSpec)) } : {}),
         },
         revision,
         planCorregido,

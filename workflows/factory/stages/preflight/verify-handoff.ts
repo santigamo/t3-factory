@@ -1,6 +1,6 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
 import { MAX_PARTES, MOTIVO_IDS } from "../../shared/out-of-scope.ts";
-import { PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS } from "../../shared/pr-template.ts";
+import { PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS, visibleLines } from "../../shared/pr-template.ts";
 import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -242,6 +242,7 @@ export function verifyPr(validacion, policy = {}) {
   const leaks = [...textFindings(titulo, "pr.titulo", { prose: true }), ...textFindings(resumen, "pr.resumen", { prose: true })];
   const spec = policy?.prTemplateSpec;
   if (spec) errores.push(...verifyPrSections(pr, spec, leaks));
+  else if (pr.secciones !== undefined || pr.seccionChecks !== undefined) avisos.push("pr.secciones ignoradas: el repo no pide su plantilla de PR.");
   if (leaks.length) errores.push(`pr no es publicable: ${describeFindings(leaks)}.`);
   return { errores, avisos };
 }
@@ -263,7 +264,7 @@ export function verifyPrSections(pr, spec, leaks = []) {
     total += texto.length;
     if (!texto) errores.push(`pr.secciones "${titulo}": texto vacío.`);
     else if (texto.length > PR_SECTION_MAX_CHARS + 100) errores.push(`pr.secciones "${titulo}": demasiado largo (${texto.length} > ${PR_SECTION_MAX_CHARS} caracteres).`);
-    if (/^#{1,2}\s/m.test(texto)) errores.push(`pr.secciones "${titulo}": no puede llevar encabezados \`#\` ni \`##\` dentro.`);
+    if (visibleLines(texto).some((l) => /^ {0,3}#{1,2}\s/.test(l))) errores.push(`pr.secciones "${titulo}": no puede llevar encabezados \`#\` ni \`##\` dentro.`);
     leaks.push(...textFindings(texto, `pr.secciones "${titulo}"`, { prose: true }));
   }
   if (total > PR_SECTIONS_MAX_CHARS + 200) errores.push(`pr.secciones demasiado largas en total (${total} > ${PR_SECTIONS_MAX_CHARS} caracteres).`);
@@ -327,7 +328,7 @@ export function verifyHandoff(projectDir, validacion, policy = {}) {
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
   if (bytes > 6800) {
     errores.push(
-      `Salida JSON demasiado grande (${bytes} bytes > 6800, sobran ${bytes - 6800}): acorta notas, contexto, efectos, hoy, confirmables y fuentesConsultadas para evitar truncado en T3.`,
+      `Salida JSON demasiado grande (${bytes} bytes > 6800, sobran ${bytes - 6800}): acorta notas, contexto, efectos, hoy, confirmables, fuentesConsultadas y, si las hay, pr.secciones para evitar truncado en T3.`,
     );
   }
 
