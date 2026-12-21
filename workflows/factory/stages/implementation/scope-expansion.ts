@@ -87,7 +87,7 @@ export function judgePath({ path, diff = "", medida = null }, { politica, riskRu
   if (strict.length) return { via: "humano", razon: `entra en una zona nueva de riesgo: ${strict.map((r) => r.reason || (r.match || []).join(", ")).join("; ")}` };
   const dudoso = (razon) => ({ via: cfg.advisor ? "asesor" : "humano", razon });
   if (!cfg.autoMatch.some((g) => matchGlob(g, path))) return dudoso("no es un archivo de ampliación automática");
-  if (medida?.borrado) return dudoso("borra el archivo");
+  if (medida?.borrado) return dudoso("borra el archivo o no es texto");
   const lines = medida || diffLines(diff);
   const total = lines.added.length + lines.removed.length;
   if (total === 0 && !medida) return dudoso("sin diff que medir");
