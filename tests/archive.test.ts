@@ -2,8 +2,11 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { archiveRun, freezeRunData } from "../workflows/factory/shared/archive.ts";
-import { appendOutcome, forgeObservation, MAX_LOGGED_COMMITS } from "../workflows/factory/shared/outcomes.ts";
+import { archiveRun, freezeOnce, freezeRunData } from "../workflows/factory/shared/archive.ts";
+import { appendOutcome, forgeObservation, forgeRecordIfChanged, MAX_LOGGED_COMMITS } from "../workflows/factory/shared/outcomes.ts";
+import { buildFinalReport } from "../workflows/factory/shared/final.ts";
+import { textFindings } from "../workflows/factory/shared/publish-guard.ts";
+import { redactSecrets } from "../workflows/factory/shared/telemetry.ts";
 import { buildRunsIndex, writeRunsIndex } from "../workflows/factory/shared/runs-index.ts";
 
 const dirs: string[] = [];
@@ -37,6 +40,14 @@ describe("freezing never fails the run", () => {
     expect(await freezeRunData("r", { script, run })).toEqual({ ok: true, summary: { rootRunId: "r", turns: 3 } });
     expect(calls[0]).toEqual(["python3", [script, "freeze", "r"]]);
   });
+  test("a cancelled run can kill the child: the signal reaches it", async () => {
+    const script = path.join(tmp(), "archive.py");
+    fs.writeFileSync(script, "");
+    const ac = new AbortController();
+    let seen: any = null;
+    await freezeRunData("r", { script, signal: ac.signal, run: (_c: string, _a: string[], opts: any, cb: any) => ((seen = opts.signal), cb(null, '{"rootRunId":"r"}', "")) });
+    expect(seen).toBe(ac.signal);
+  });
   test("a missing script, a crash, an error line or a throw are reported, not raised", async () => {
     expect((await freezeRunData("r", { script: path.join(tmp(), "nope.py") })).ok).toBe(false);
     const script = path.join(tmp(), "archive.py");
@@ -49,13 +60,88 @@ describe("freezing never fails the run", () => {
     };
     expect(await freezeRunData("r", { script, run: throwing as any })).toEqual({ ok: false, error: "spawn failed" });
   });
-  test("the index is rebuilt even when the freeze failed", async () => {
+  test("at close, freeze and index run in another process and both results are read", async () => {
+    const cli = path.join(tmp(), "outcomes.ts");
+    fs.writeFileSync(cli, "");
+    const calls: any[] = [];
+    const ok = await archiveRun("r", {
+      cli,
+      run: (cmd: string, args: string[], _o: any, cb: any) => (calls.push([cmd, args]), cb(null, '{"rootRunId":"r","turns":2}\n{"index":{"path":"p","runs":4}}\n', "")),
+    });
+    expect(calls[0]).toEqual(["node", ["--experimental-strip-types", cli, "freeze", "r"]]);
+    expect(ok).toEqual({ frozen: { ok: true, summary: { rootRunId: "r", turns: 2 } }, index: { ok: true, path: "p", runs: 4 } });
+    const half = await archiveRun("r", { cli, run: (_c: string, _a: string[], _o: any, cb: any) => cb(new Error("exit 1"), '{"rootRunId":"r","error":"db"}\n{"index":{"path":"p","runs":4}}\n', "") });
+    expect(half).toEqual({ frozen: { ok: false, error: "db" }, index: { ok: true, path: "p", runs: 4 } });
+    expect((await archiveRun("r", { cli: path.join(tmp(), "none.ts") })).frozen.ok).toBe(false);
+  });
+  test("outcomes sync freezes every run first (cancelled, crashed or held runs never froze themselves)", () => {
+    const home = tmp();
+    fs.mkdirSync(path.join(home, "factory-runs", "r1"), { recursive: true });
+    const res = Bun.spawnSync(["node", "--experimental-strip-types", "scripts/outcomes.ts", "sync"], {
+      cwd: `${import.meta.dir}/..`,
+      env: { ...process.env, T3_HOME: home, T3CODE_HOME: "" },
+    });
+    expect(res.stderr.toString()).toContain("[freeze]"); // archive.py ran (and found no T3 database here)
+    expect(res.stderr.toString()).toContain("[index]");
+  });
+  test("outcomes freeze rebuilds the index even when the freeze fails", () => {
+    const home = tmp();
+    fs.mkdirSync(path.join(home, "factory-runs", "r1"), { recursive: true });
+    const res = Bun.spawnSync(["node", "--experimental-strip-types", "scripts/outcomes.ts", "freeze", "r1"], {
+      cwd: `${import.meta.dir}/..`,
+      env: { ...process.env, T3_HOME: home, T3CODE_HOME: "" },
+    });
+    expect(res.exitCode).toBe(1); // no T3 database here
+    const last = res.stdout.toString().trim().split("\n").pop() || "{}";
+    expect(JSON.parse(last).index).toMatchObject({ runs: 1 });
+    expect(fs.existsSync(path.join(home, "factory-runs", "index.jsonl"))).toBe(true);
+  });
+});
+
+// The smallest Effect the workflow helpers need: effects are iterable and run in order.
+const mk = (run: () => Promise<any>) => {
+  const e: any = { run, *[Symbol.iterator]() { return yield e; } };
+  return e;
+};
+const E = {
+  gen: (f: any) => mk(async () => {
+    const it = f();
+    let r = it.next();
+    while (!r.done) r = it.next(await r.value.run());
+    return r.value;
+  }),
+  sync: (f: any) => mk(async () => f()),
+  promise: (f: any) => mk(() => f(new AbortController().signal)),
+};
+
+describe("a freeze inside a workflow runs once", () => {
+  test("a success is not repeated on replay; a failure is retried", async () => {
     const runsRoot = tmp();
-    fs.mkdirSync(path.join(runsRoot, "r1"));
-    const res = await archiveRun("r1", { script: path.join(runsRoot, "missing.py"), runsRoot });
-    expect(res.frozen.ok).toBe(false);
-    expect(res.index).toMatchObject({ ok: true, runs: 1 });
-    expect(fs.existsSync(path.join(runsRoot, "index.jsonl"))).toBe(true);
+    const prev = process.env.T3_HOME;
+    process.env.T3_HOME = runsRoot.replace(/\/factory-runs$/, "");
+    process.env.T3CODE_HOME = "";
+    try {
+      fs.mkdirSync(path.join(runsRoot, "factory-runs", "r"), { recursive: true });
+      let calls = 0;
+      let result: any = { ok: false, error: "busy" };
+      const archive = async (signal: AbortSignal) => {
+        calls++;
+        expect(signal).toBeInstanceOf(AbortSignal);
+        return result;
+      };
+      const step = () => freezeOnce(E, { rootRunId: "r", key: "run1:archived", event: "x.archived", archive }).run();
+      await step();
+      result = { ok: true, summary: { turns: 1 } };
+      await step();
+      await step();
+      expect(calls).toBe(2);
+      const events = fs.readFileSync(path.join(runsRoot, "factory-runs", "r", "events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+      expect(events.map((e) => e.event)).toEqual(["x.archived.failed", "x.archived"]);
+      expect(events[1]).toMatchObject({ eventKey: "run1:archived", frozen: { turns: 1 } });
+    } finally {
+      if (prev === undefined) delete process.env.T3_HOME;
+      else process.env.T3_HOME = prev;
+    }
   });
 });
 
@@ -75,8 +161,14 @@ describe("global run index", () => {
       "manifest.json": { startedAt: "2026-12-20T10:00:00Z", project: "/p", taskId: "t-2" },
       "artifacts/final.json": { iteration: 1, estado: "stopped", stopStage: "preflight", listoParaMerge: false, bloqueosMerge: ["x"], startedAt: "2026-12-20T10:00:00Z" },
       "artifacts/iter-2/final.json": {
-        iteration: 2, estado: "ci_passed", listoParaMerge: true, bloqueosMerge: [], startedAt: "2026-12-20T10:00:00Z",
-        ticketId: "t-2", pr: { number: 7, url: "https://github.com/o/r/pull/7" }, ci: { verdict: "passing", rounds: 2 }, changedPaths: ["a", "b"],
+        ...buildFinalReport({
+          rootRunId: "b",
+          iteration: 2,
+          estado: "ci_passed",
+          preflight: { politica: { approvalRules: [], taskId: "t-2" } },
+          validation: { diff: { ok: true, changedPaths: ["a", "b"] }, ci: { verdict: "passing", rounds: 2, commitSha: "c" }, publish: { prNumber: 7, prUrl: "https://github.com/o/r/pull/7", commitSha: "c" } },
+        }),
+        startedAt: "2026-12-20T10:00:00Z",
       },
       "artifacts/metrics.json": { frozenAt: "f", totals: { usageStatus: "complete", turns: 4, inputTokens: 1000, outputTokens: 50, byModel: { m: { turns: 4 } } } },
     });
@@ -85,6 +177,9 @@ describe("global run index", () => {
     appendOutcome("b", { kind: "forge", actor: "forge", prNumber: 7, disposition: "open" }, runsRoot);
     appendOutcome("b", { kind: "forge", actor: "forge", prNumber: 7, disposition: "merged_as_is", extraCommitsAfterFactory: 0 }, runsRoot);
     appendOutcome("b", { kind: "decision", actor: "supervisor", decision: "approve" }, runsRoot);
+    // An earlier iteration's PR changes later: the row's forge fields stay about the row's PR.
+    appendOutcome("b", { kind: "forge", actor: "forge", prNumber: 5, disposition: "closed_unmerged" }, runsRoot);
+    fs.writeFileSync(path.join(runsRoot, "b", "artifacts", "final.json"), JSON.stringify({ iteration: 1, estado: "stopped", pr: { number: 5 } }));
     const rows = buildRunsIndex(runsRoot);
     expect(rows.map((r) => r.rootRunId)).toEqual(["z", "m", "b"]);
     expect(rows[0]).toMatchObject({ ticketId: "t-1", iterations: 0, estado: null, listoParaMerge: null, turns: null });
@@ -93,6 +188,9 @@ describe("global run index", () => {
       prNumber: 7, ciVerdict: "passing", ciRounds: 2, turns: 4, inputTokens: 1000, usageStatus: "complete",
       forgeDisposition: "merged_as_is", decisions: 1, lastDecision: { actor: "supervisor", decision: "approve" },
     });
+    expect(rows[2].prs).toEqual([{ number: 5, disposition: "closed_unmerged", revertedBy: null }, { number: 7, disposition: "merged_as_is", revertedBy: null }]);
+    // A row whose last iteration opened no PR has no forge fields.
+    expect(rows[1]).toMatchObject({ prNumber: null, forgeDisposition: null, prs: [] });
     const written = writeRunsIndex(runsRoot);
     expect(written.runs).toBe(3);
     const lines = fs.readFileSync(path.join(runsRoot, "index.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
@@ -106,6 +204,14 @@ describe("global run index", () => {
     const listed = fs.readdirSync(runsRoot);
     listed.forEach((id, i) => run(runsRoot, id, { "manifest.json": { startedAt: `2026-12-2${9 - i}T00:00:00Z` } }));
     expect(buildRunsIndex(runsRoot).map((r) => r.rootRunId)).toEqual([...listed].reverse());
+  });
+  test("two rebuilds of the index take turns", () => {
+    const runsRoot = tmp();
+    fs.mkdirSync(path.join(runsRoot, "r1"));
+    fs.writeFileSync(path.join(runsRoot, "index.lock"), JSON.stringify({ pid: process.pid, token: "other" }));
+    expect(() => writeRunsIndex(runsRoot, { attempts: 2 })).toThrow(/ocupado/);
+    fs.rmSync(path.join(runsRoot, "index.lock"));
+    expect(writeRunsIndex(runsRoot).runs).toBe(1);
   });
   test("no runs folder, no index", () => {
     expect(writeRunsIndex(path.join(tmp(), "missing"))).toEqual({ path: null, runs: 0 });
@@ -127,6 +233,15 @@ describe("commits added to the PR after the factory", () => {
     expect(obs.commitsAfterFactory[1].subject).toHaveLength(200);
     expect(forgeObservation({ ...pr, headRefOid: F }, F, [commits[0]]).commitsAfterFactory).toEqual([]);
   });
+  test("a record from before commits were logged gets them once", () => {
+    const meta = { iteration: 1, prNumber: 12, factoryCommitSha: F };
+    const commits = [{ sha: F, parents: ["p"] }, { sha: "c1", parents: [F], author: "ana" }];
+    const obs = forgeObservation({ state: "MERGED", headRefOid: "c1", url: "u" }, F, commits);
+    const old = { kind: "forge", ...meta, ...obs, revertedBy: null, commitsAfterFactory: undefined };
+    const rec = forgeRecordIfChanged([old], obs, meta);
+    expect(rec?.commitsAfterFactory).toHaveLength(1);
+    expect(forgeRecordIfChanged([old, rec], obs, meta)).toBeNull();
+  });
   test("a force-push logs the whole PR, capped", () => {
     const many = Array.from({ length: MAX_LOGGED_COMMITS + 20 }, (_, i) => ({ sha: `s${i}`, parents: ["p"] }));
     const obs = forgeObservation(pr, F, many);
@@ -146,10 +261,29 @@ describe("the factory freezes at every exit and before a person's wait", () => {
     const done = src.slice(src.indexOf("const final = yield*"), src.lastIndexOf("return {"));
     expect(done.indexOf("archiveAtClose(")).toBeGreaterThan(done.indexOf("writeFinalReport("));
   });
+  test("the worker's turns are frozen right after the workshop, before checks and CI", () => {
+    const src = read("workflows/factory.ts");
+    const freeze = src.indexOf("archived:implementation");
+    expect(freeze).toBeGreaterThan(src.indexOf('stopWith("implementation"'));
+    expect(freeze).toBeLessThan(src.indexOf('runStage(\n      "validation"'));
+  });
   test("the Tech Lead's turns are frozen before waiting for the human review", () => {
     const src = read("workflows/factory/stages/preflight/workflow.ts");
-    const freeze = src.indexOf("freezeRunData(rootRunId)");
+    const freeze = src.indexOf("preflight.archived");
     expect(freeze).toBeGreaterThan(src.indexOf("adviseBlockers(payload"));
     expect(freeze).toBeLessThan(src.indexOf("humanReview(bloqueantes)"));
+  });
+});
+
+describe("secret patterns stay linear on long outputs", () => {
+  test("the URL-with-password pattern does not rescan every letter", () => {
+    for (const text of ["a".repeat(300000), `${"word".repeat(40)} `.repeat(2000)]) {
+      const t0 = Date.now();
+      redactSecrets(text);
+      textFindings(text);
+      expect(Date.now() - t0).toBeLessThan(500);
+    }
+    expect(redactSecrets("see xhttps://me:pw@host")).toBe("see xhttps://me:[REDACTED]@host");
+    expect(textFindings("see xhttps://me:secret@host").length).toBeGreaterThan(0);
   });
 });

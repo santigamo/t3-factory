@@ -23,7 +23,8 @@ const FACTORY_MODULE_DIR = dirname(fileURLToPath(import.meta.url));
 
 const SECRET_PATTERNS = [
   [/-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g, "[REDACTED_PRIVATE_KEY]"],
-  [/([a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/]+:)[^@\s/]+(@)/g, "$1[REDACTED]$2"],
+  // Scheme only at the start of a run, bounded: unanchored, a long word makes this quadratic.
+  [/((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^:\s/]+:)[^@\s/]+(@)/g, "$1[REDACTED]$2"],
   [/\bsk-[A-Za-z0-9_-]{20,}\b/g, "[REDACTED_KEY]"],
   [/\bgh[pousr]_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
   [/\bgithub_pat_[A-Za-z0-9_]{20,}\b/g, "[REDACTED_GH_TOKEN]"],
@@ -208,6 +209,11 @@ function hasEventKey(eventsPath, key) {
     // ignore
   }
   return false;
+}
+
+export function hasEvent(rootRunId, eventKey, runsRoot = getRunsRoot()) {
+  const runDir = getRunDir(rootRunId, runsRoot);
+  return Boolean(runDir) && hasEventKey(join(runDir, "events.jsonl"), eventKey);
 }
 
 export function appendEvent(rootRunId, event, data = {}, runsRoot = getRunsRoot()) {

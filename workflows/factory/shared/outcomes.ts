@@ -214,6 +214,8 @@ export function forgeRecordIfChanged(previous, observation, { iteration, prNumbe
       r.extraCommitsAfterFactory,
       r.factoryCommitInPr,
       r.revertedBy,
+      // Records from before commits were logged get them once.
+      Array.isArray(r.commitsAfterFactory) ? r.commitsAfterFactory.length : 0,
     ]);
   if (lastForge && key(lastForge) === key(record)) return null;
   return record;
@@ -348,11 +350,15 @@ function reapStale(lockPath) {
 // Exclusive per-run lock. The lock file appears whole and at once (written aside, then hard-linked
 // into place, which fails if one exists). A stale lock (dead process, or older than 2 minutes while
 // the guarded section takes milliseconds) is reaped; the holder removes only its own lock.
-export function withRunLock(rootRunId, runsRoot, fn, { attempts = 100 } = {}) {
+export function withRunLock(rootRunId, runsRoot, fn, opts = {}) {
   const dir = getRunDir(rootRunId, runsRoot);
   if (!dir) throw new Error(`rootRunId inválido: ${rootRunId}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const lockPath = join(dir, "outcomes.lock");
+  return withFileLock(join(dir, "outcomes.lock"), fn, opts);
+}
+
+// The same exclusive lock on any lock file (the global run index uses one too).
+export function withFileLock(lockPath, fn, { attempts = 100 } = {}) {
   const token = randomUUID();
   const tmp = `${lockPath}.${token}.tmp`;
   let ino = null;
@@ -371,7 +377,7 @@ export function withRunLock(rootRunId, runsRoot, fn, { attempts = 100 } = {}) {
   } finally {
     rmSync(tmp, { force: true });
   }
-  if (ino === null) throw new Error(`outcomes.jsonl ocupado por otro proceso (${lockPath})`);
+  if (ino === null) throw new Error(`ocupado por otro proceso (${lockPath})`);
   try {
     return fn();
   } finally {

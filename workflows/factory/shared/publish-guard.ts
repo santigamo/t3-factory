@@ -27,7 +27,7 @@ const SECRET_RES = [
   [/\bAIza[0-9A-Za-z_-]{35}\b/, "clave de Google"],
   [/\bxox[baprs]-[A-Za-z0-9-]{10,}/, "token de Slack"],
   [/\beyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/, "JWT"],
-  [/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/[^:\s/@]+:[^@\s/]{3,}@/, "URL con contraseña"],
+  [/(?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,31}:\/\/[^:\s/@]+:[^@\s/]{3,}@/, "URL con contraseña"],
   [/(?:^|[\s"'`(=])\/(?:Users|home)\/[A-Za-z0-9._-]+\//, "ruta local de una máquina"],
 ];
 

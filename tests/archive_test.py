@@ -6,7 +6,10 @@ import json
 import pathlib
 import sqlite3
 import sys
+import fcntl
 import tempfile
+import threading
+import time
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -41,7 +44,7 @@ class Fixture:
     def __init__(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.runs_root = pathlib.Path(self.tmp.name)
-        self.conn = sqlite3.connect(":memory:")
+        self.conn = sqlite3.connect(":memory:", check_same_thread=False)
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
         self.metrics = {}
@@ -94,6 +97,57 @@ class FreezeTest(unittest.TestCase):
         t1 = next(t for t in self.f.doc()["steps"][0]["metrics"]["turnsDetail"] if t["providerTurnId"] == "t1")
         self.assertEqual(t1["outputTokens"], 99)
 
+    def test_counts_of_vanished_items_and_live_snapshots_do_not_overwrite(self):
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1", toolCalls=7, toolMs=900, errors=1)]}}
+        self.f.freeze()
+        # The turn's items are gone: the counts read 0, which is not the truth.
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1", toolCalls=0, toolMs=0, errors=0)]}}
+        self.f.freeze()
+        t1 = self.f.doc()["steps"][0]["metrics"]["turnsDetail"][0]
+        self.assertEqual((t1["toolCalls"], t1["toolMs"], t1["errors"]), (7, 900, 1))
+        # Frozen while running (live snapshot), then finished without totals: the snapshot is not the total.
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t2", status="running", usageStatus="pending", inputTokens=40)]}}
+        self.f.freeze()
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t2", usageStatus="unavailable", inputTokens=None, cachedInputTokens=None, outputTokens=None, reasoningTokens=None, cacheHitRatio=None)]}}
+        self.f.freeze()
+        t2 = next(t for t in self.f.doc()["steps"][0]["metrics"]["turnsDetail"] if t["providerTurnId"] == "t2")
+        self.assertEqual((t2["usageStatus"], t2["inputTokens"], t2["outputTokens"]), ("unavailable", None, None))
+
+    def test_a_recovered_turn_keeps_its_place(self):
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1", ordinal=1, contextUsed=1000), turn("t2", ordinal=2, contextUsed=9000)]}}
+        self.f.freeze()
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t2", ordinal=2, contextUsed=9000)]}}
+        self.f.freeze()
+        m = self.f.doc()["steps"][0]["metrics"]
+        self.assertEqual([t["providerTurnId"] for t in m["turnsDetail"]], ["t1", "t2"])
+        self.assertEqual(m["usedTokens"], 9000)
+
+    def test_runs_t3_no_longer_lists_are_kept(self):
+        self.f.freeze()
+        self.f.conn.execute("DELETE FROM workflow_runs WHERE run_id = 'pre'")
+        self.f.freeze()
+        self.assertEqual(sorted(r["runId"] for r in self.f.doc()["runs"]), ["pre", "root"])
+
+    def test_a_failed_read_fails_the_freeze_instead_of_freezing_nothing(self):
+        with self.assertRaises(sqlite3.Error):
+            archive.server._rows(self.f.conn, "SELECT * FROM missing_table", [])
+
+    def test_two_freezes_of_a_run_take_turns(self):
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1")]}}
+        self.f.freeze()
+        lock = open(self.f.runs_root / "root/artifacts/.freeze.lock", "a")
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        conn2 = self.f.conn
+        done = []
+        th = threading.Thread(target=lambda: done.append(archive.freeze_run(conn2, "root", self.f.runs_root)))
+        th.start()
+        time.sleep(0.3)
+        self.assertEqual(done, [])  # waiting for the other freeze
+        fcntl.flock(lock, fcntl.LOCK_UN)
+        lock.close()
+        th.join(5)
+        self.assertEqual(len(done), 1)
+
     def test_a_step_t3_no_longer_lists_is_kept(self):
         self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1")]}}
         self.f.freeze()
@@ -115,7 +169,13 @@ class FreezeTest(unittest.TestCase):
         self.assertEqual((t["agentSteps"], t["turns"], t["turnsWithUsage"], t["inputTokens"], t["toolCalls"]), (2, 3, 2, 400, 6))
         self.assertEqual(t["usageStatus"], "partial")
         self.assertEqual(t["byModel"]["m2"]["inputTokens"], 300)
-        self.assertEqual(t["byModel"]["m1"]["turns"], 2)
+        self.assertEqual((t["byModel"]["m1"]["turns"], t["byModel"]["m1"]["turnsWithUsage"]), (2, 1))
+
+    def test_a_model_without_reported_usage_is_not_counted_as_zero(self):
+        self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1", model="mx", inputTokens=None, cachedInputTokens=None, outputTokens=None, reasoningTokens=None)]}}
+        self.f.freeze()
+        mx = self.f.doc()["totals"]["byModel"]["mx"]
+        self.assertEqual((mx["turns"], mx["turnsWithUsage"], mx["inputTokens"], mx["outputTokens"]), (1, 0, None, None))
 
     def test_every_iteration_and_its_children_belong_to_the_root(self):
         self.f.run("iter2", input_json=json.dumps({"rootRunId": "root", "iteration": 2}))
@@ -136,6 +196,33 @@ class FreezeTest(unittest.TestCase):
         for bad in ["../x", "a/b", "..", "", "x" * 81]:
             with self.assertRaises(ValueError):
                 archive.run_dir(bad, self.f.runs_root)
+
+
+class CancelTest(unittest.TestCase):
+    def test_a_run_cancelled_from_the_ui_is_frozen_under_its_root(self):
+        f = Fixture()
+        try:
+            f.run("root")
+            f.run("iter2", input_json=json.dumps({"rootRunId": "root", "iteration": 2}))
+            f.step("iter2", "implement", "thread:w")
+            f.metrics = {("iter2", "implement"): {"turnsDetail": [turn("t1")]}}
+            srv = archive.server
+            saved = (srv.connect_ro, srv.FACTORY_RUNS_DIR)
+            srv.connect_ro, srv.FACTORY_RUNS_DIR = (lambda: f.conn), f.runs_root
+            try:
+                res = srv.freeze_after_cancel("iter2")
+            finally:
+                srv.connect_ro, srv.FACTORY_RUNS_DIR = saved
+            self.assertEqual(res.get("rootRunId"), "root")
+            self.assertEqual(f.doc("root")["totals"]["turns"], 1)
+            # A failure never turns the done cancel into an error.
+            srv.connect_ro = lambda: (_ for _ in ()).throw(sqlite3.OperationalError("locked"))
+            try:
+                self.assertIn("error", srv.freeze_after_cancel("iter2"))
+            finally:
+                srv.connect_ro = saved[0]
+        finally:
+            f.tmp.cleanup()
 
 
 class ConversationTest(unittest.TestCase):
@@ -172,9 +259,29 @@ class ConversationTest(unittest.TestCase):
         self.assertLess(len(payload["big"]), archive.STRING_CAP + 200)
         self.assertIn("recortados", payload["big"])
 
+    def test_redacting_a_huge_output_takes_linear_time(self):
+        for text in ("a" * 300000, ("word" * 40 + " ") * 2000):
+            t0 = time.time()
+            archive.server.redact_secrets(text)
+            self.assertLess(time.time() - t0, 0.5)
+        self.assertEqual(archive.server.redact_secrets("go to xhttps://me:pw@host"), "go to xhttps://me:[REDACTED]@host")
+
+    def test_a_secret_split_by_the_cut_is_still_redacted(self):
+        jwt = "eyJ" + "a" * 20 + "." + "b" * 20 + "." + "c" * 20
+        cap = archive.STRING_CAP
+        # One JWT straddling the head cut, one straddling the tail cut.
+        text = "x " * (cap // 4 - 20) + jwt + " " + "y " * (cap * 2) + jwt + " " + "z " * (cap // 8 - 40)
+        self.f.item("i1", "thread:tl", 1, {"output": text}, "command_execution")
+        self.f.freeze()
+        out = self.conversation()[0]["payload"]["output"]
+        for piece in ("a" * 12, "b" * 12, "c" * 12):
+            self.assertNotIn(piece, out)
+
     def test_files_are_private_to_the_user(self):
         self.f.item("i1", "thread:tl", 1, {"text": "x"})
         self.f.freeze()
+        for d in ("root", "root/artifacts", "root/artifacts/conversations"):
+            self.assertEqual((self.f.runs_root / d).stat().st_mode & 0o777, 0o700, d)
         art = self.f.runs_root / "root/artifacts"
         self.assertEqual((art / "metrics.json").stat().st_mode & 0o777, 0o600)
         rel = self.f.doc()["steps"][0]["conversation"]

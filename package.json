@@ -11,6 +11,6 @@
     "ui:build": "cd apps/factory-ui && bun install && bun run build",
     "ui": "python3 apps/factory-ui/server.py",
     "outcomes": "node --experimental-strip-types scripts/outcomes.ts",
-    "freeze": "python3 apps/factory-ui/archive.py freeze"
+    "freeze": "node --experimental-strip-types scripts/outcomes.ts freeze"
   }
 }

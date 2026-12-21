@@ -60,14 +60,14 @@ bun run outcomes index                # rebuild the global index (sync and recor
 
 ### Data kept for later analysis
 
-T3 Code compacts its event log about a day later, and a deleted thread takes its conversation along. So the factory freezes each run's data next to its artifacts before waiting on the human review and again at every exit (best effort, it never changes how a run ends):
+T3 Code compacts its event log about a day later, and a deleted thread takes its conversation along. So the factory freezes each run's data next to its artifacts before waiting on the human review, right after the workshop and at every exit; cancelling from the UI freezes too, and `outcomes sync` freezes every run first (for runs cancelled from elsewhere, crashed or held). It is best effort and runs in child processes: it never changes how a run ends nor blocks the T3 server.
 
 - `artifacts/metrics.json`: per-turn metrics of every agent step (tokens, cache, context, tools, speed, models) and run totals by model. Each freeze merges into the last: a value once captured is never replaced by a missing one.
 - `artifacts/conversations/*.jsonl`: every item of each agent thread (messages, reasoning, tool calls and output), secrets redacted and very long strings cut.
 - `<runs>/index.jsonl` (`~/.t3/factory-runs/index.jsonl`): one line per run (outcome, PR, CI, signals, tokens, what happened to the PR, last decision), rebuilt from the runs' own files.
 
 ```bash
-bun run freeze <rootRunId…> | --all   # freeze by hand (e.g. runs from before this existed)
+bun run freeze <rootRunId…> | --all   # freeze by hand, then rebuild the index
 ```
 
 All of it stays on this machine under `~/.t3/factory-runs/` (folders `0700`, files `0600`); nothing is published.

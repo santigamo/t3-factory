@@ -105,7 +105,9 @@ SECRET_PATTERNS = [
     (re.compile(r"\bEAA[A-Za-z0-9]{20,}\b"), "[REDACTED_META_TOKEN]"),
     # Only the header form: "basic <word>" in prose is not a credential.
     (re.compile(r"(Authorization[\"']?\s*[:=]\s*[\"']?Basic\s+)[A-Za-z0-9+/=]{8,}", re.I), r"\1[REDACTED_BASIC]"),
-    (re.compile(r"([a-zA-Z][a-zA-Z0-9+.-]*://[^:\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
+    # The scheme starts only where a run of scheme characters starts, and is bounded: otherwise every
+    # letter of a long word restarts the scan and a 100 KB output takes seconds (quadratic).
+    (re.compile(r"((?<![a-zA-Z0-9+.-])[a-zA-Z][a-zA-Z0-9+.-]{0,31}://[^:\s/]+:)[^@\s/]+(@)"), r"\1[REDACTED]\2"),
     (re.compile(r"\bsk-[A-Za-z0-9_-]{20,}\b"), "[REDACTED_KEY]"),
     (re.compile(r"\bgh[pousr]_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
     (re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"), "[REDACTED_GH_TOKEN]"),
@@ -387,11 +389,17 @@ def _int(v: Any) -> int | None:
     return None
 
 
+# archive.py sets this: a frozen copy must not record a failed read as "no data".
+STRICT_QUERIES = False
+
+
 def _rows(conn: sqlite3.Connection, sql: str, params: list[Any]) -> list[sqlite3.Row]:
     """Enrichment queries degrade to nothing (older T3 schema, a malformed row) instead of failing the page."""
     try:
         return conn.execute(sql, params).fetchall()
     except sqlite3.Error:
+        if STRICT_QUERIES:
+            raise
         return []
 
 
@@ -1982,7 +1990,8 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                     "reason": reason,
                 },
             )
-            return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+            frozen = freeze_after_cancel(run_id)
+            return self.send_json(HTTPStatus.OK, {"ok": True, "output": out, "frozen": frozen})
 
         if parsed.path == "/api/ask":
             try:
@@ -2030,6 +2039,23 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             return self.send_json(HTTPStatus.OK, {"ok": True, "run": parse_json(out) or out})
 
         self.send_json(HTTPStatus.NOT_FOUND, {"error": "Ruta no encontrada"})
+
+
+def freeze_after_cancel(run_id: str) -> dict[str, Any]:
+    """A cancelled run never reaches the factory's own freeze: keep its metrics and conversations now,
+    before T3 compacts its events. Best effort: the cancel already happened."""
+    try:
+        import archive  # same folder; imported here because it imports this module
+
+        with connect_ro() as conn:
+            row = conn.execute(
+                "SELECT CASE WHEN json_valid(input_json) THEN json_extract(input_json, '$.rootRunId') END AS root FROM workflow_runs WHERE run_id = ?",
+                (run_id,),
+            ).fetchone()
+            root = (row["root"] if row and row["root"] else None) or run_id
+            return archive.freeze_run(conn, root, FACTORY_RUNS_DIR)
+    except Exception as exc:  # never turn a done cancel into an error
+        return {"error": str(exc)[:300]}
 
 
 def main() -> None:

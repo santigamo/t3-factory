@@ -3,7 +3,7 @@
 // them. Meant for later analysis (pandas, DuckDB, jq); the per-run files keep the detail.
 import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readOutcomes, runFinals } from "./outcomes.ts";
+import { readOutcomes, runFinals, withFileLock } from "./outcomes.ts";
 import { getRunDir } from "./telemetry.ts";
 import { getRunsRoot } from "./paths.ts";
 
@@ -26,7 +26,10 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
   const metrics = readJson(join(dir, "artifacts", "metrics.json"));
   const outcomes = readOutcomes(rootRunId, runsRoot);
   const forge = outcomes.filter((r) => r.kind === "forge");
-  const lastForge = forge.length ? forge[forge.length - 1] : null;
+  const lastForgeOf = (n) => [...forge].reverse().find((r) => r.prNumber === n) || null;
+  // The row's forge fields are about the row's PR (the last iteration's); every PR is in prs.
+  const lastForge = final?.pr?.number != null ? lastForgeOf(final.pr.number) : null;
+  const prNumbers = [...new Set(finals.map((f) => f?.pr?.number).filter((n) => n != null))];
   const decisions = outcomes.filter((r) => r.kind === "decision");
   const lastDecision = decisions.length ? decisions[decisions.length - 1] : null;
   const t = metrics?.totals || null;
@@ -54,7 +57,7 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     prNumber: final?.pr?.number ?? null,
     prUrl: final?.pr?.url ?? null,
     ciVerdict: final?.ci?.verdict ?? null,
-    ciRounds: final?.ci?.rounds ?? null,
+    ciRounds: final?.ci?.rounds ?? final?.senales?.ciRondas ?? null,
     senales: final?.senales ?? null,
     metricsFrozenAt: metrics?.frozenAt ?? null,
     usageStatus: t?.usageStatus ?? null,
@@ -74,6 +77,10 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     forgeObservedAt: lastForge?.observedAt ?? null,
     extraCommitsAfterFactory: lastForge?.extraCommitsAfterFactory ?? null,
     revertedBy: lastForge?.revertedBy ?? null,
+    prs: prNumbers.map((n) => {
+      const f = lastForgeOf(n);
+      return { number: n, disposition: f?.disposition ?? null, revertedBy: f?.revertedBy ?? null };
+    }),
     decisions: decisions.length,
     lastDecision: lastDecision ? { actor: lastDecision.actor, decision: lastDecision.decision, reasonCode: lastDecision.reasonCode ?? null, observedAt: lastDecision.observedAt ?? null } : null,
   };
@@ -90,16 +97,23 @@ export function buildRunsIndex(runsRoot = getRunsRoot()) {
   return rows.sort((a, b) => String(a.startedAt || "").localeCompare(String(b.startedAt || "")) || a.rootRunId.localeCompare(b.rootRunId));
 }
 
-export function writeRunsIndex(runsRoot = getRunsRoot()) {
-  const rows = buildRunsIndex(runsRoot);
+// Read and written under one lock: two processes rebuilding at once cannot leave the older picture.
+export function writeRunsIndex(runsRoot = getRunsRoot(), lockOpts = {}) {
   if (!existsSync(runsRoot)) return { path: null, runs: 0 };
-  const path = join(runsRoot, "index.jsonl");
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    writeFileSync(tmp, rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""), { mode: 0o600 });
-    renameSync(tmp, path);
-  } finally {
-    rmSync(tmp, { force: true });
-  }
-  return { path, runs: rows.length };
+  return withFileLock(
+    join(runsRoot, "index.lock"),
+    () => {
+      const rows = buildRunsIndex(runsRoot);
+      const path = join(runsRoot, "index.jsonl");
+      const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+      try {
+        writeFileSync(tmp, rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""), { mode: 0o600 });
+        renameSync(tmp, path);
+      } finally {
+        rmSync(tmp, { force: true });
+      }
+      return { path, runs: rows.length };
+    },
+    lockOpts,
+  );
 }

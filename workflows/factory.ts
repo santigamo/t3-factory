@@ -4,7 +4,7 @@
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
 import { makeSchemas } from "./factory/schemas.ts";
-import { archiveRun } from "./factory/shared/archive.ts";
+import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
 import { writeFinalReport } from "./factory/shared/final.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
@@ -40,15 +40,11 @@ const validation = defineValidationWorkflow(ctx);
 // T3 compacts its event log after about a day: freeze the run's metrics and conversations at every
 // exit (best effort, never changes how the run ends) and refresh the global index.
 function archiveAtClose(rootRunId, runId, exit) {
-  return Effect.gen(function* () {
-    const res = yield* Effect.promise(() => archiveRun(rootRunId));
-    yield* Effect.sync(() =>
-      appendEventOnce(rootRunId, `${runId}:archived:${exit}`, "factory.archived", {
-        exit,
-        frozen: res.frozen.ok ? res.frozen.summary : { error: res.frozen.error },
-        index: res.index.ok ? { runs: res.index.runs } : { error: res.index.error },
-      }),
-    );
+  return freezeOnce(Effect, {
+    rootRunId,
+    key: `${runId}:archived:${exit}`,
+    event: "factory.archived",
+    archive: (signal) => archiveRun(rootRunId, { signal }),
   });
 }
 
@@ -123,6 +119,8 @@ T3.workflow(
       { rootRunId, runId: run.id, stage: "implementation", label: "Taller" },
     );
     if (!impl.ok) return yield* stopWith("implementation", impl.reason);
+    // The worker's turns are the costliest: freeze them before checks and a CI wait that can be long.
+    yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation`, event: "implementation.archived" });
 
     // 03 · Pruebas (validation: local checks, then a draft PR and its CI)
     const val = yield* runStage(

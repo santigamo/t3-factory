@@ -16,6 +16,7 @@ Reads T3's SQLite read-only; never fails the factory (the caller treats it as be
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
@@ -28,6 +29,9 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server  # noqa: E402  (same folder; importing it starts nothing)
+
+# A failed read (busy database, changed schema) fails the freeze instead of being frozen as "no data".
+server.STRICT_QUERIES = True
 
 SCHEMA_VERSION = 1
 STRING_CAP = 16 * 1024  # longer strings keep their head and tail
@@ -48,8 +52,18 @@ def run_dir(root_run_id: str, runs_root: Path) -> Path:
     return target
 
 
+def private_dirs(path: Path, root: Path) -> None:
+    """Create path and every missing folder down from root as 0700 (mkdir's mode only applies to the leaf)."""
+    missing = []
+    p = path
+    while p != root and not p.exists():
+        missing.append(p)
+        p = p.parent
+    for d in reversed(missing):
+        d.mkdir(mode=0o700, exist_ok=True)
+
+
 def write_atomic(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     try:
@@ -100,34 +114,54 @@ def factory_run_rows(conn: sqlite3.Connection, root_run_id: str) -> list[sqlite3
     ).fetchall()
 
 
+# Counted from the turn's items: a later 0 means the items are gone, not that there were none.
+ITEM_COUNTS = ("toolCalls", "toolMs", "errors")
+# Token figures of a running turn are a live snapshot, not the turn's totals.
+USAGE_FIELDS = ("inputTokens", "cachedInputTokens", "cacheCreationTokens", "outputTokens", "reasoningTokens", "cacheHitRatio")
+
+
 def merge_turn(prev: dict[str, Any] | None, cur: dict[str, Any]) -> dict[str, Any]:
     if not prev:
         return cur
     out = dict(prev)
+    if prev.get("usageStatus") == "pending" and cur.get("usageStatus") != "pending":
+        for k in USAGE_FIELDS:
+            out[k] = None
     for k, v in cur.items():
+        if k in ITEM_COUNTS and not v and prev.get(k):
+            continue
         if v is not None or k not in out:
             out[k] = v
     return out
+
+
+def turn_order(t: dict[str, Any]) -> tuple:
+    o = t.get("ordinal")
+    return (o is None, o if isinstance(o, int) else 0, t.get("startedAt") or "", t.get("providerTurnId") or "")
 
 
 def merge_turns(prev_turns: list[dict[str, Any]], cur_turns: list[dict[str, Any]]) -> list[dict[str, Any]]:
     prev_by_id = {t.get("providerTurnId"): t for t in prev_turns if t.get("providerTurnId")}
     merged = [merge_turn(prev_by_id.get(t.get("providerTurnId")), t) for t in cur_turns]
     seen = {t.get("providerTurnId") for t in cur_turns}
-    # A turn T3 no longer reports stays as it was captured.
+    # A turn T3 no longer reports stays as it was captured, in its place (the step's context is its last turn's).
     merged += [t for t in prev_turns if t.get("providerTurnId") not in seen]
-    return merged
+    return sorted(merged, key=turn_order)
 
 
 def totals(steps: list[dict[str, Any]]) -> dict[str, Any]:
     turns = [t for s in steps for t in (s.get("metrics") or {}).get("turnsDetail", [])]
     with_usage = [t for t in turns if t.get("inputTokens") is not None]
-    by_model: dict[str, dict[str, int]] = {}
+    by_model: dict[str, dict[str, Any]] = {}
+    token_keys = ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens")
     for t in turns:
-        m = by_model.setdefault(t.get("model") or "?", {"turns": 0, "inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningTokens": 0})
+        m = by_model.setdefault(t.get("model") or "?", {"turns": 0, "turnsWithUsage": 0, **{k: None for k in token_keys}})
         m["turns"] += 1
-        for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens"):
-            m[k] += t.get(k) or 0
+        if t.get("inputTokens") is None:
+            continue  # no usage reported: never counted as 0
+        m["turnsWithUsage"] += 1
+        for k in token_keys:
+            m[k] = (m[k] or 0) + (t.get(k) or 0)
 
     def total(key: str) -> int | None:
         return sum(t.get(key) or 0 for t in with_usage) if with_usage else None
@@ -146,6 +180,15 @@ def totals(steps: list[dict[str, Any]]) -> dict[str, Any]:
         "turnDurationMs": sum(t.get("durationMs") or 0 for t in turns),
         "byModel": by_model,
     }
+
+
+def merge_runs(prev_runs: list[Any], rows: list[sqlite3.Row]) -> list[dict[str, Any]]:
+    cur = [
+        {"runId": r["run_id"], "workflow": r["workflow"], "status": r["status"], "startedAt": r["started_at"], "endedAt": r["ended_at"], "parentRunId": r["parent_run_id"]}
+        for r in rows
+    ]
+    seen = {r["runId"] for r in cur}
+    return cur + [r for r in prev_runs if isinstance(r, dict) and r.get("runId") not in seen]
 
 
 def conversation_items(conn: sqlite3.Connection, thread_id: str) -> list[dict[str, Any]]:
@@ -170,7 +213,8 @@ def conversation_items(conn: sqlite3.Connection, thread_id: str) -> list[dict[st
                 "type": it["type"],
                 "status": it["status"],
                 "updatedAt": it["updated_at"],
-                "payload": server.redact_value(cap_strings(payload)),
+                # Redact first: a cut could split a secret and leave part of it unmatched.
+                "payload": cap_strings(server.redact_value(payload)),
             }
         )
     return items
@@ -194,10 +238,22 @@ def merge_conversation(path: Path, items: list[dict[str, Any]]) -> int:
 
 
 def freeze_run(conn: sqlite3.Connection, root_run_id: str, runs_root: Path) -> dict[str, Any]:
-    art = run_dir(root_run_id, runs_root) / "artifacts"
+    rdir = run_dir(root_run_id, runs_root)
     runs = factory_run_rows(conn, root_run_id)
     if not runs:
         return {"rootRunId": root_run_id, "skipped": "sin runs en T3"}
+    private_dirs(rdir / "artifacts" / "conversations", runs_root.resolve())
+    # One freeze of a run at a time: each one reads, merges and rewrites the files.
+    with open(rdir / "artifacts" / ".freeze.lock", "a") as lock:
+        os.chmod(lock.name, 0o600)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            return _freeze_locked(conn, root_run_id, rdir / "artifacts", runs)
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def _freeze_locked(conn: sqlite3.Connection, root_run_id: str, art: Path, runs: list[sqlite3.Row]) -> dict[str, Any]:
     run_ids = [r["run_id"] for r in runs]
     workflow_by_run = {r["run_id"]: r["workflow"] for r in runs}
     ph = ",".join("?" for _ in run_ids)
@@ -257,10 +313,7 @@ def freeze_run(conn: sqlite3.Connection, root_run_id: str, runs_root: Path) -> d
         "rootRunId": root_run_id,
         "firstFrozenAt": previous.get("firstFrozenAt") or now_iso(),
         "frozenAt": now_iso(),
-        "runs": [
-            {"runId": r["run_id"], "workflow": r["workflow"], "status": r["status"], "startedAt": r["started_at"], "endedAt": r["ended_at"], "parentRunId": r["parent_run_id"]}
-            for r in runs
-        ],
+        "runs": merge_runs(previous.get("runs", []), runs),
         "totals": totals(steps),
         "steps": steps,
     }
