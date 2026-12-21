@@ -68,6 +68,47 @@ export function applyConflictDecisions(politicaInicial, revision, conflictosPr) 
   return { politica, accionFinal };
 }
 
+// Every blocker the human review asks about: the Tech Lead's, plus the synthetic PR ones. Fixed option
+// ids belong only to the PR blockers; any the Tech Lead sent are dropped.
+export function reviewBlockers(techLeadBlockers, conflictosPr) {
+  const bloqueantes = (techLeadBlockers || []).map(({ optionIds, ...b }) => b);
+  if (conflictosPr.status === "conflict") {
+    bloqueantes.push({
+      id: "pr-conflict",
+      pregunta: `Hay ${conflictosPr.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
+      consecuenciaSiFalla: "Riesgo de conflictos de merge o pisar cambios en vuelo de otro PR.",
+      hoy: `Otro PR abierto ya está cambiando archivos que este plan va a tocar.`,
+      opciones: PR_CONFLICT_OPTIONS.map((o) => o.label),
+      efectos: [
+        "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
+        "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
+        "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
+      ],
+      optionIds: PR_CONFLICT_OPTIONS,
+      recomendada: PR_CONFLICT_OPTIONS[0].label,
+      contexto: conflictosPr.conflicts
+        .map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`)
+        .join("; "),
+    });
+  } else if (conflictosPr.status === "unknown") {
+    bloqueantes.push({
+      id: "pr-conflict-unknown",
+      pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
+      consecuenciaSiFalla: "Podríamos editar archivos ya modificados en otro PR abierto.",
+      hoy: "No se pudo comprobar si hay otros PRs abiertos tocando los mismos archivos.",
+      opciones: PR_UNKNOWN_OPTIONS.map((o) => o.label),
+      efectos: [
+        "La tarea sigue ya; si otro PR toca lo mismo, aparecerá como conflicto al fusionar.",
+        "El run se para encolado; hay que relanzarlo cuando se pueda comprobar.",
+      ],
+      optionIds: PR_UNKNOWN_OPTIONS,
+      recomendada: PR_UNKNOWN_OPTIONS[1].label,
+      contexto: conflictosPr.error || "gh pr list falló",
+    });
+  }
+  return bloqueantes;
+}
+
 export function definePreflightWorkflow(ctx) {
   const { T3, Effect, schemas } = ctx;
   const { workflow, step, stop, title, tags } = T3;
@@ -267,42 +308,7 @@ export function definePreflightWorkflow(ctx) {
       );
 
       const { veredicto, confirmables, notas, fuentesConsultadas } = validacion.value;
-      // Fixed option ids belong only to the synthetic PR blockers below; drop any the Tech Lead sent.
-      const bloqueantes = validacion.value.bloqueantes.map(({ optionIds, ...b }) => b);
-      if (conflictosPr.status === "conflict") {
-        bloqueantes.push({
-          id: "pr-conflict",
-          pregunta: `Hay ${conflictosPr.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
-          consecuenciaSiFalla: "Riesgo de conflictos de merge o pisar cambios en vuelo de otro PR.",
-          hoy: `Otro PR abierto ya está cambiando archivos que este plan va a tocar.`,
-          opciones: PR_CONFLICT_OPTIONS.map((o) => o.label),
-          efectos: [
-            "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
-            "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
-            "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
-          ],
-          optionIds: PR_CONFLICT_OPTIONS,
-          recomendada: PR_CONFLICT_OPTIONS[0].label,
-          contexto: conflictosPr.conflicts
-            .map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`)
-            .join("; "),
-        });
-      } else if (conflictosPr.status === "unknown") {
-        bloqueantes.push({
-          id: "pr-conflict-unknown",
-          pregunta: "No se pudieron comprobar los PRs abiertos con gh. ¿Continuamos igual?",
-          consecuenciaSiFalla: "Podríamos editar archivos ya modificados en otro PR abierto.",
-          hoy: "No se pudo comprobar si hay otros PRs abiertos tocando los mismos archivos.",
-          opciones: PR_UNKNOWN_OPTIONS.map((o) => o.label),
-          efectos: [
-            "La tarea sigue ya; si otro PR toca lo mismo, aparecerá como conflicto al fusionar.",
-            "El run se para encolado; hay que relanzarlo cuando se pueda comprobar.",
-          ],
-          optionIds: PR_UNKNOWN_OPTIONS,
-          recomendada: PR_UNKNOWN_OPTIONS[1].label,
-          contexto: conflictosPr.error || "gh pr list falló",
-        });
-      }
+      const bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr);
 
       // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
@@ -324,6 +330,9 @@ export function definePreflightWorkflow(ctx) {
       // 1f. Revisión humana. Waiting for a person can outlast T3's event log (about a day): freeze the
       // Tech Lead's and the advisors' turns first. Best effort, it never blocks the review.
       if (requiereRevision) {
+        // What the review asks, PR blockers included (handoff.json only has the Tech Lead's): the
+        // supervisor relays these to the human.
+        yield* Effect.sync(() => writeArtifact(rootRunId, "blockers.json", bloqueantes));
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:preflight.archived`, event: "preflight.archived" });
       }
       const revision = requiereRevision ? yield* humanReview(bloqueantes) : null;

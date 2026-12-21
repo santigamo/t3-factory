@@ -1,11 +1,43 @@
 ---
 name: t3-factory
-description: Operate the t3-factory durable workflow via the official `t3 workflow` CLI — check/init repo policies, launch runs, inspect progress/artifacts, answer `revision-humana`, and cancel runs safely. Use when asked to run a task through the factory, check a factory run, or configure a repo policy.
+description: Supervise and operate the t3-factory durable workflow via the official `t3 workflow` CLI. Covers the supervisor's role (what it decides alone, what it asks the human), writing a task, launching runs, relaying the human's answers to `revision-humana`, reading `final.json`, recording what happened to the PR, policies and cancelling. Use when asked to run a task through the factory, check or supervise a factory run, or configure a repo policy.
 ---
 
 # Operating t3-factory
 
 Use the official **`t3 workflow` CLI** directly. The Factory UI (`http://127.0.0.1:4319`) is for humans inspecting graphs and answering review gates — agents should not go through the UI HTTP API.
+
+## 0. The supervisor's role
+
+The factory takes one clear task to a draft PR with its CI read (01 Encargo → 02 Taller → 03 Pruebas) and stops. The **supervisor** is the agent outside the factory that launches runs, follows them, reads their result and is the human's only interlocutor. Merging, staging and production are the supervisor's side, under the repo's own rules, never the factory's.
+
+**Decides alone**
+- Launch a run the human asked for (one task, one run), and follow it with `t3 workflow list/show`.
+- Read `final.json` and report it (section 7). Run `outcomes sync` and record its own decisions (section 8).
+- Recover a run hit by infrastructure (a provider timeout, a crashed T3 server, a network error), saying so in the report. First look at its state: a run that is `paused` (a failed step, often with no `final.json`) is resumed with `t3 workflow resume <runId>`, never launched again beside it. Only a run that is `stopped` before publishing anything (`final.json` with no `pr`, and no branch on origin) may be launched again once, with a new `--key`. If it already pushed a branch or opened a PR, ask: a second run would collide with it. A stop caused by the task, the plan, the checks or CI is not retried blindly.
+- Cancel a run the human asked to stop, or a duplicate it launched by mistake.
+
+**Asks the human, always**
+- Every `revision-humana` blocker. The supervisor relays the question and the human's answer (section 4); it never picks an option itself, not even when the Tech Lead and the advisor agree.
+- What to do with a returned task (`fueraDeAlcance`): refine it with the human, then launch the result as new runs (section 7).
+- Anything `final.json` puts in `motivosAprobacion` (paths that need a human approval), and any merge the repo's rules do not already allow the supervisor to do.
+- Changing a policy (any file in the lookup order of section 1): it runs commands and moves risk floors.
+
+**Never**
+- Merges because `listoParaMerge` is true. It is necessary, not sufficient: the repo's own review process (reviews, verifiers, risk levels) still applies on top, and the supervisor follows it.
+- Applies `changes.patch`, pushes to the factory's branch while a run is live, or edits the run's artifacts. `final.json` is never rewritten; what happens later goes to `outcomes.jsonl`.
+- Pastes task text, decisions or notes into a PR: the factory keeps them out on purpose (the repo may be public).
+
+## Writing a task
+
+The Tech Lead plans from the task text alone (plus the repo and what the task cites), so the brief carries what a new colleague would need:
+
+- **Branch name:** pass `label` (`^[a-z0-9][a-z0-9._-]{2,48}$`, case-insensitive) to choose it: `feat/<label>` (`fix/<label>` for `kind: "review-fixes"`), with `.` and `_` turned into `-`. `label` wins over the first line. Without it, a first line `# Task <id>: <title>` (`<id>` letters and digits only) gives `feat/<id>-<title slug, 32 chars>`, a tracker id such as `eccos-4kvx` in the first line gives `feat/eccos-4kvx`, and otherwise `feat/task-<hash>`.
+- **What and why:** the change, who notices it and where it comes from (ticket, design doc and section). The Tech Lead never infers `porQue` or `origen`.
+- **Acceptance criteria** that can be checked inside the repo (tests, checks, a reproducible command). Criteria only checkable elsewhere get the task returned as `no_verificable`.
+- **Scope hints:** the folders it should touch and the ones it must not. The policy's risk floors, checks, negative tests and worker are chosen from the plan's `allowedPaths`, which the diff verifier then enforces; only the human-approval rules are checked again on the real diff, in `final.json`.
+- **One decision per run.** Several deliverables are an epic: split them first, or the Tech Lead returns the task as `epica` with its parts.
+- Design docs outside the repo can be cited by absolute path; the Tech Lead reads them, the PR never quotes them.
 
 ## 1. Check or initialize the repo policy first
 
@@ -21,7 +53,7 @@ bun run policy:init /abs/path/to/repo
 
 Policy lookup order:
 1. `<repo>/.t3/factory.policy.json`
-2. `$T3_HOME/factory/policies/<repo-name>.json`
+2. `$T3_HOME/factory/policies/<repo-name>.json` (`$T3_HOME` is `$T3CODE_HOME`, else `$T3_HOME`, else `~/.t3`)
 3. `$T3_HOME/workflows/factory/policies/<repo-name>.json`
 4. Zero-config inference (`source: "inferred"`)
 
@@ -50,24 +82,38 @@ t3 workflow show <runId>
 t3 workflow questions
 ```
 
-Redacted run artifacts live under `$T3_HOME/factory-runs/<rootRunId>/` (`manifest.json`, `events.jsonl`, `artifacts/handoff.json`, `policy.json`, `advice.json`, `worker.json`, `diff.json`, `changes.patch`, `checks/`).
+Redacted run artifacts live under `$T3_HOME/factory-runs/<rootRunId>/` (`manifest.json`, `events.jsonl`, `artifacts/handoff.json`, `blockers.json`, `policy.json`, `advice.json`, `final.json`, `worker.json`, `diff.json`, `changes.patch`, `checks/`).
 
 **Warning:** `changes.patch` is redacted for review — **never apply or commit it directly.** Inspect the real git worktree reported in `checkout.json` / `implementation` step output instead.
 
-## 4. Answer `revision-humana`
+## 4. Relay `revision-humana`
 
-When a `pre-check` child run waits on `revision-humana`, target the **`pre-check` child run ID** (not the parent `factory` run ID):
+The review opens when the Tech Lead's verdict is not `implementar` (`revisar` or `yaResuelto`) or when there is any blocker: its own (product, data, security or scope decisions it cannot take) or a synthetic PR one (an open PR touches the same files, or `gh` could not check). The wait lasts **2 days**; after that the run stops.
+
+1. **Find it.** The waiting run is the `pre-check` child of the factory run: `t3 workflow list --json`, the entry with `workflow == "pre-check"` and `parentRunId == <rootRunId>`.
+2. **Read the blockers** in `$T3_HOME/factory-runs/<rootRunId>/artifacts/blockers.json`: the full list the review asks about, PR blockers included (`handoff.json` only has the Tech Lead's, and is written before the PR check). Each has `id`, `pregunta` (a product question), `hoy` (how things are today), `opciones` with their `efectos` (what each changes for the customer or operator), `recomendada` (the Tech Lead's pick), `contexto` (technical detail) and, for PR blockers only, `optionIds`. Read the verdict in `handoff.json` (`veredicto`).
+   - `advice.json` has the advisor's pick per blocker (`blockerId`, `opcionRecomendada`, `confianza`, `explicacion`), made without seeing the Tech Lead's. It is a second opinion only when `ok === true` and `sustituida` is not set: otherwise `opcionRecomendada` is the Tech Lead's pick copied in (the advisor failed, or proposed something outside the options, kept in `opcionPropuesta`). Never present that as two agreeing.
+   - `yaResuelto`: the Tech Lead thinks the task is already done, usually with no blockers and no paths. Ask the human whether to close it (`cerrar`) or stop (`parar`); `implementar` with empty `allowedPaths` stops on scope.
+3. **Ask the human** in their words: the question, today's situation, each option with its effect, and who recommends what. Do not add a recommendation of your own unless asked, and do not shorten options into jargon.
+4. **Send exactly their answer.** One of the `opciones` verbatim, or their own answer as `"personalizada": true` (not allowed when the blocker has `optionIds`). Put any condition they add in `nota`: the worker treats it as binding, within the plan's paths. If the answer needs paths outside the plan, say so to the human: the run cannot widen its scope, so it is `parar` and a new run.
+
+Target the **`pre-check` child run ID** (not the parent `factory` run ID):
 
 ```bash
 t3 workflow signal \
   --run <preCheckChildRunId> \
   --wait revision-humana \
-  '{"accion":"implementar","decisiones":[{"id":"b1","respuesta":"<exact label from opciones>","nota":"..."}]}'
+  --id "<rootRunId>:revision" \
+  '{"accion":"implementar","decisiones":[{"id":"b1","pregunta":"<the blocker pregunta>","respuesta":"<exact label from opciones>","nota":""}]}'
 ```
 
-- Valid `accion`: `"implementar"`, `"parar"`, or `"cerrar"` (only when `veredicto === "yaResuelto"`).
+- Every decision needs `id`, `pregunta` (copy the blocker's) and `respuesta`, and `nota` (`""` when there is none): without them the signal does not decode.
+- Valid `accion`: `"implementar"`, `"parar"`, or `"cerrar"` (only when `veredicto === "yaResuelto"`). `parar` and `cerrar` still send `"decisiones": []`.
+- Own answer: `{"id":"b1","pregunta":"…","respuesta":"<the human's words>","personalizada":true,"nota":""}`. With `implementar`, every blocker needs a valid decision, or the run stops as an invalid review.
+- Optional `"calidad"` per decision, only when the human says it: `"necesario"`, `"resoluble_agente"` (the Tech Lead could have decided it) or `"incorrecto"`. It is data for measuring the factory later.
+- `--id` makes sending twice the same signal.
 - When a blocker includes `optionIds` (e.g. `pr-conflict` / `pr-conflict-unknown`), include `"optionId": "<id>"` and make sure `"respuesta"` matches that option's exact `label`.
-- **Never** auto-approve real product, security, scope, or data-integrity blockers without explicit human direction.
+- **Never** answer a blocker without the human's explicit answer, including PR-conflict blockers.
 
 ## 5. Cancel or resume
 
@@ -80,3 +126,40 @@ t3 workflow resume <runId>
 
 - `.t3/factory.policy.json` executes commands (`checks` and `structuredChecks`). Treat policy edits like CI config edits and review them carefully.
 - After editing internal modules under `workflows/factory/`, run `bun run check:syntax && bun test` and restart the T3 server if changes are not picked up automatically.
+
+## 7. Read `final.json`
+
+Every run that finishes or stops writes `$T3_HOME/factory-runs/<rootRunId>/artifacts/final.json` (`iter-<n>/final.json` from iteration 2). The factory writes it once and never rewrites it. A run that was **cancelled** or is **paused** on a failed step has none: read `t3 workflow show <runId>` instead. Report from it, not from memory of the run:
+
+| `estado` | What it means | What the supervisor does |
+|---|---|---|
+| `ci_passed` | Draft PR open, CI green on the published commit | Check `listoParaMerge` and `bloqueosMerge`, then follow the repo's review process before any merge |
+| `pr_ready` | Draft PR open, the repo runs no CI on it | Review by hand; never treat it as green |
+| `committed_local` | `forge: "none"`: local commit, no push or PR | Report the branch and worktree |
+| `local_validation_passed` | Checks passed but nothing published (a plan from before PR texts existed) | Report it; relaunch if the human wants a PR |
+| `stopped` | Stopped at `stopStage` with `stopReason` | See below |
+
+On `stopped`:
+- **`fueraDeAlcance` set** (stage `preflight`): the Tech Lead returned the task. `motivo` is one of `ambigua`, `epica`, `consulta`, `no_verificable`, `fuera_del_repo`; `explicacion` says why, `siguientePaso` what would make it doable and, for `epica`, `partes` lists 2 to 6 runs. Take it to the human as a returned task, not as a failure, refine it with them and launch the agreed parts as new runs. A `consulta` is answered directly, without the factory.
+- **Stage `preflight`, no `fueraDeAlcance`:** read `stopReason`. Stopped by the human (`parado por revisión humana`), closed as already done (`ticket cerrado como ya resuelto`), queued after a PR conflict (`encolado tras revisión de conflictos PR`: launch it again once that PR is merged, or once `gh` works), an invalid review, the plan's lint or the policy (feasibility, scope).
+- **Stage `implementation`:** the worker failed or left the worktree in a bad state. `worktreePath` points at the worktree.
+- **Stage `validation`:** a check, the diff verifier, the publish guard (secrets, local paths) or CI stopped it. When a PR was opened, `pr` is set and `ci.verdict` says why: `failing` (names in `ci.failing`), `timeout` (checks that never showed up in `ci.missing`), `closed` (the PR was closed or merged during the wait) or `moved` (someone pushed another commit to the branch).
+
+Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).
+
+There is no rework loop yet (04 Inspección is planned): fixing a factory PR after review is not a new iteration of the same run. Ask the human whether it is a new run or a fix by hand.
+
+## 8. After the run: what happened to the PR
+
+From the t3-factory checkout:
+
+```bash
+bun run outcomes sync [rootRunId…]   # reads each PR on GitHub (0 tokens); also freezes every run's data first
+bun run outcomes record <rootRunId> --decision approve|request_changes|close|defer \
+  [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"] [--actor supervisor|human] [--pr <n>]
+bun run outcomes show <rootRunId>
+```
+
+- Run `sync` after any merge, close or revert of a factory PR. "Merged as delivered" comes from GitHub (the PR head right before the merge is the factory's commit), never from the supervisor's word.
+- `record` the decisions taken on the PR: `--actor human` when the human decided, `--actor supervisor` (the default) when the supervisor did under the repo's rules. `--reason` is required with `close` and `request_changes`. It only works on runs that opened a PR (the last one, or `--pr <n>`). Keep `--note` free of private data.
+- Run data (`metrics.json`, `conversations/`, the global `index.jsonl`) is frozen by the factory at every exit; `bun run freeze <rootRunId>` only if a run was killed outside it.
