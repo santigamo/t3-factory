@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "test": "bun test",
-    "check:syntax": "find workflows -name '*.ts' -not -name '*.d.ts' -print0 | xargs -0 -n1 node --experimental-strip-types --check && python3 -m py_compile apps/factory-ui/server.py",
+    "check:syntax": "find workflows -name '*.ts' -not -name '*.d.ts' -print0 | xargs -0 -n1 node --experimental-strip-types --check && python3 -m py_compile apps/factory-ui/server.py apps/factory-ui/archive.py",
     "policy:check": "node --experimental-strip-types scripts/policy-check.ts",
     "policy:init": "node --experimental-strip-types scripts/policy-init.ts",
     "ui:build": "cd apps/factory-ui && bun install && bun run build",
     "ui": "python3 apps/factory-ui/server.py",
-    "outcomes": "node --experimental-strip-types scripts/outcomes.ts"
+    "outcomes": "node --experimental-strip-types scripts/outcomes.ts",
+    "freeze": "python3 apps/factory-ui/archive.py freeze"
   }
 }

@@ -441,6 +441,36 @@ def step_usage_status(turns: list[dict[str, Any]]) -> str:
     return "partial"
 
 
+def step_metrics_from_turns(turns: list[dict[str, Any]]) -> dict[str, Any]:
+    """A step's totals from the detail of its turns (also used on a frozen copy, see archive.py)."""
+    with_usage = [t for t in turns if t["inputTokens"] is not None]
+    sum_in = sum(t["inputTokens"] or 0 for t in with_usage)
+    sum_cached = sum(t["cachedInputTokens"] or 0 for t in with_usage)
+    last_ctx = next((t for t in reversed(turns) if t["contextUsed"] is not None), None)
+    models: list[str] = []
+    providers: list[str] = []
+    for t in turns:
+        if t["model"] and t["model"] not in models:
+            models.append(t["model"])
+        if t["provider"] and t["provider"] not in providers:
+            providers.append(t["provider"])
+    return {
+        "inputTokens": sum_in if with_usage else None,
+        "cachedInputTokens": sum_cached if with_usage else None,
+        "outputTokens": sum(t["outputTokens"] or 0 for t in with_usage) if with_usage else None,
+        "reasoningTokens": sum(t["reasoningTokens"] or 0 for t in with_usage) if with_usage else None,
+        "usageStatus": step_usage_status(turns),
+        "cacheHitRatio": (sum_cached / sum_in) if sum_in else None,
+        "usedTokens": last_ctx["contextUsed"] if last_ctx else None,
+        "maxTokens": last_ctx["contextMax"] if last_ctx else None,
+        "models": models,
+        "providers": providers,
+        "turnDurationMs": sum(t["durationMs"] or 0 for t in turns),
+        "turns": len(turns),
+        "turnsDetail": turns,
+    }
+
+
 def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> dict[tuple[str, str], dict[str, Any]]:
     """Metrics per agent step (keyed by (run_id, name)), with the detail of each turn it owns."""
     agent_rows = [r for r in step_rows if r["thread_id"]]
@@ -653,32 +683,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
                 )
         if not turns:
             continue
-        with_usage = [t for t in turns if t["inputTokens"] is not None]
-        sum_in = sum(t["inputTokens"] or 0 for t in with_usage)
-        sum_cached = sum(t["cachedInputTokens"] or 0 for t in with_usage)
-        last_ctx = next((t for t in reversed(turns) if t["contextUsed"] is not None), None)
-        models: list[str] = []
-        providers: list[str] = []
-        for t in turns:
-            if t["model"] and t["model"] not in models:
-                models.append(t["model"])
-            if t["provider"] and t["provider"] not in providers:
-                providers.append(t["provider"])
-        out[step_key(r)] = {
-            "inputTokens": sum_in if with_usage else None,
-            "cachedInputTokens": sum_cached if with_usage else None,
-            "outputTokens": sum(t["outputTokens"] or 0 for t in with_usage) if with_usage else None,
-            "reasoningTokens": sum(t["reasoningTokens"] or 0 for t in with_usage) if with_usage else None,
-            "usageStatus": step_usage_status(turns),
-            "cacheHitRatio": (sum_cached / sum_in) if sum_in else None,
-            "usedTokens": last_ctx["contextUsed"] if last_ctx else None,
-            "maxTokens": last_ctx["contextMax"] if last_ctx else None,
-            "models": models,
-            "providers": providers,
-            "turnDurationMs": sum(t["durationMs"] or 0 for t in turns),
-            "turns": len(turns),
-            "turnsDetail": turns,
-        }
+        out[step_key(r)] = step_metrics_from_turns(turns)
     return out
 
 

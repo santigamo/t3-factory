@@ -6,13 +6,15 @@
 //        [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"]
 //        [--actor supervisor|human] [--actor-id <who>] [--pr <number>]
 //   bun run outcomes show <rootRunId>
+//   bun run outcomes index                      rebuild <runs>/index.jsonl (sync and record also do it)
 import { existsSync, readdirSync } from "node:fs";
 import { appendOutcome, decisionRecord, finalsByPr, readOutcomes, syncPr } from "../workflows/factory/shared/outcomes.ts";
 import { getRunsRoot } from "../workflows/factory/shared/paths.ts";
+import { writeRunsIndex } from "../workflows/factory/shared/runs-index.ts";
 import { getRunDir } from "../workflows/factory/shared/telemetry.ts";
 import { ghRunner } from "../workflows/factory/stages/validation/publish.ts";
 
-const USAGE = "Uso: outcomes sync [rootRunId…] | record <rootRunId> --decision … | show <rootRunId>";
+const USAGE = "Uso: outcomes sync [rootRunId…] | record <rootRunId> --decision … | show <rootRunId> | index";
 const [cmd, ...rest] = process.argv.slice(2);
 
 // --name value or --name=value; a missing value is an error, never the next flag.
@@ -40,7 +42,7 @@ function runId(id) {
 try {
   if (cmd === "sync") {
     const ids = rest.filter((a) => !a.startsWith("--"));
-    const all = existsSync(getRunsRoot()) ? readdirSync(getRunsRoot()) : [];
+    const all = existsSync(getRunsRoot()) ? readdirSync(getRunsRoot(), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name) : [];
     const gh = ghRunner(process.cwd());
     for (const id of ids.length ? ids : all) {
       for (const final of finalsByPr(id)) {
@@ -51,6 +53,7 @@ try {
         }
       }
     }
+    console.error(`[index] ${JSON.stringify(writeRunsIndex())}`);
   } else if (cmd === "record") {
     const id = runId(rest[0]);
     const want = flag("pr");
@@ -66,6 +69,9 @@ try {
       final,
     });
     console.log(JSON.stringify(appendOutcome(id, rec)));
+    console.error(`[index] ${JSON.stringify(writeRunsIndex())}`);
+  } else if (cmd === "index") {
+    console.log(JSON.stringify(writeRunsIndex()));
   } else if (cmd === "show") {
     for (const r of readOutcomes(runId(rest[0]))) console.log(JSON.stringify(r));
   } else {

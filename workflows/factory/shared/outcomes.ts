@@ -72,6 +72,11 @@ export function decisionRecord({ actor, actorId = null, decision, reasonCode = n
 // `merged_after_base_update` only when the history is exactly the factory's commit followed by a
 // straight chain of merges whose other parent comes from outside the PR, ending at the merged head;
 // syncPr then checks the net change still equals the factory's (a hand-resolved conflict does not).
+// What each PR commit carries into the log: enough to tell later who changed what after the factory.
+const PR_COMMIT_JQ =
+  '.[] | {sha, parents: [.parents[].sha], author: (.author.login // .commit.author.name), committedAt: .commit.committer.date, subject: (.commit.message | split("\\n")[0])} | @json';
+export const MAX_LOGGED_COMMITS = 100;
+
 export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpdateVerified = null } = {}) {
   const commits = (Array.isArray(prCommits) ? prCommits : []).filter((c) => c?.sha);
   const idx = factoryCommitSha ? commits.findIndex((c) => c.sha === factoryCommitSha) : -1;
@@ -114,6 +119,14 @@ export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpd
     // The other parent of the last base merge: the base tip the PR was brought up to.
     lastBaseTip: straightBaseMerges ? after[after.length - 1].parents[1] : null,
     factoryCommitInPr: idx >= 0,
+    // Who changed what after the factory (or the whole PR after a force-push), for later analysis.
+    commitsAfterFactory: after.slice(0, MAX_LOGGED_COMMITS).map((c) => ({
+      sha: c.sha,
+      parents: Array.isArray(c.parents) ? c.parents : [],
+      author: c.author ?? null,
+      committedAt: c.committedAt ?? null,
+      subject: typeof c.subject === "string" ? c.subject.slice(0, 200) : null,
+    })),
     mergedAt: pr?.mergedAt || null,
     closedAt: pr?.closedAt || null,
     evidenceUrl: pr?.url || null,
@@ -221,7 +234,7 @@ export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = with
   const ref = prRef(final?.pr?.url);
   if (!ref || !final?.pr?.commitSha) return { rootRunId, skipped: "sin PR" };
   const pr = JSON.parse(gh(["pr", "view", final.pr.url, "--json", "state,mergedAt,closedAt,headRefOid,mergeCommit,isDraft,url,baseRefName"]));
-  const prCommits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", ".[] | {sha, parents: [.parents[].sha]} | @json"]);
+  const prCommits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", PR_COMMIT_JQ]);
   let obs = forgeObservation(pr, final.pr.commitSha, prCommits);
   if (obs.baseUpdateCandidate && String(pr?.state || "").toUpperCase() === "MERGED") {
     let verified = false;

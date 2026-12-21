@@ -53,9 +53,24 @@ What happens to the PR afterwards goes to `outcomes.jsonl` in the run's folder, 
 bun run outcomes sync [rootRunId…]   # read each PR on GitHub (0 tokens): merged as delivered or with extra commits, closed, reverted
 bun run outcomes record <rootRunId> --decision approve|request_changes|close|defer [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"] [--actor supervisor|human]
 bun run outcomes show <rootRunId>
+bun run outcomes index                # rebuild the global index (sync and record do it too)
 ```
 
-"Merged as delivered" comes from GitHub, never from the supervisor's word: the PR's head right before the merge must be the factory's commit.
+"Merged as delivered" comes from GitHub, never from the supervisor's word: the PR's head right before the merge must be the factory's commit. Commits someone added after the factory's are logged too (sha, author, date, subject).
+
+### Data kept for later analysis
+
+T3 Code compacts its event log about a day later, and a deleted thread takes its conversation along. So the factory freezes each run's data next to its artifacts before waiting on the human review and again at every exit (best effort, it never changes how a run ends):
+
+- `artifacts/metrics.json`: per-turn metrics of every agent step (tokens, cache, context, tools, speed, models) and run totals by model. Each freeze merges into the last: a value once captured is never replaced by a missing one.
+- `artifacts/conversations/*.jsonl`: every item of each agent thread (messages, reasoning, tool calls and output), secrets redacted and very long strings cut.
+- `<runs>/index.jsonl` (`~/.t3/factory-runs/index.jsonl`): one line per run (outcome, PR, CI, signals, tokens, what happened to the PR, last decision), rebuilt from the runs' own files.
+
+```bash
+bun run freeze <rootRunId…> | --all   # freeze by hand (e.g. runs from before this existed)
+```
+
+All of it stays on this machine under `~/.t3/factory-runs/` (folders `0700`, files `0600`); nothing is published.
 
 Planned stations declared in `workflows/factory/topology.json`:
 - `cleanup` in `validation`
@@ -80,6 +95,10 @@ t3-factory/
 │       │   ├── glob.ts             # Path normalization & glob matching
 │       │   ├── forge.ts            # Minimal Forge port (github via gh | none)
 │       │   ├── schemas.ts          # Common schemas
+│       │   ├── final.ts            # final.json: the run's contract for the supervisor
+│       │   ├── outcomes.ts         # outcomes.jsonl: what happened to the PR, decisions
+│       │   ├── archive.ts          # Freezes metrics and conversations at close (via archive.py)
+│       │   ├── runs-index.ts       # Global index of runs (index.jsonl)
 │       │   └── telemetry.ts        # Replay-safe events, iteration-scoped redacted artifacts
 │       └── stages/
 │           ├── preflight/
@@ -87,6 +106,7 @@ t3-factory/
 │           └── validation/
 ├── apps/
 │   └── factory-ui/                 # Local SQLite-backed dashboard: task list, run trace, human review
+│                                   # (archive.py freezes a run's metrics and conversations)
 ├── tests/                          # Unit tests (bun test)
 └── scripts/
     └── install.sh                  # Safe symlink installer (--backup) + dep check

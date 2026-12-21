@@ -1,4 +1,5 @@
 // Stage 1 (preflight): registered as child workflow "pre-check".
+import { freezeRunData } from "../../shared/archive.ts";
 import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
 import { applyPolicy, loadRepoPolicy } from "./apply-policy.ts";
@@ -283,7 +284,14 @@ export function definePreflightWorkflow(ctx) {
         });
       });
 
-      // 1f. Revisión humana
+      // 1f. Revisión humana. Waiting for a person can outlast T3's event log (about a day): freeze the
+      // Tech Lead's and the advisors' turns first. Best effort, it never blocks the review.
+      if (requiereRevision) {
+        const frozen = yield* Effect.promise(() => freezeRunData(rootRunId));
+        yield* Effect.sync(() =>
+          appendEventOnce(rootRunId, `${run.id}:preflight.archived`, "preflight.archived", frozen.ok ? frozen.summary : { error: frozen.error }),
+        );
+      }
       const revision = requiereRevision ? yield* humanReview(bloqueantes) : null;
       if (revision) {
         yield* Effect.sync(() => {

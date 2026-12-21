@@ -1,0 +1,105 @@
+// Global index of factory runs: one line per run in <runsRoot>/index.jsonl, rebuilt whole from each
+// run's own files (final.json, metrics.json, outcomes.jsonl, manifest.json), so it never drifts from
+// them. Meant for later analysis (pandas, DuckDB, jq); the per-run files keep the detail.
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { readOutcomes, runFinals } from "./outcomes.ts";
+import { getRunDir } from "./telemetry.ts";
+import { getRunsRoot } from "./paths.ts";
+
+export const INDEX_SCHEMA_VERSION = 1;
+
+function readJson(p) {
+  try {
+    return JSON.parse(readFileSync(p, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
+  const dir = getRunDir(rootRunId, runsRoot);
+  if (!dir || !existsSync(dir)) return null;
+  const manifest = readJson(join(dir, "manifest.json")) || {};
+  const finals = runFinals(rootRunId, runsRoot);
+  const final = finals.length ? finals.reduce((a, b) => ((b.iteration ?? 0) >= (a.iteration ?? 0) ? b : a)) : null;
+  const metrics = readJson(join(dir, "artifacts", "metrics.json"));
+  const outcomes = readOutcomes(rootRunId, runsRoot);
+  const forge = outcomes.filter((r) => r.kind === "forge");
+  const lastForge = forge.length ? forge[forge.length - 1] : null;
+  const decisions = outcomes.filter((r) => r.kind === "decision");
+  const lastDecision = decisions.length ? decisions[decisions.length - 1] : null;
+  const t = metrics?.totals || null;
+  return {
+    schemaVersion: INDEX_SCHEMA_VERSION,
+    rootRunId,
+    ticketId: final?.ticketId ?? manifest.taskId ?? null,
+    project: final?.project ?? manifest.project ?? null,
+    kind: final?.kind ?? manifest.kind ?? null,
+    startedAt: final?.startedAt ?? manifest.startedAt ?? null,
+    completedAt: final?.completedAt ?? null,
+    durationMs: final?.durationMs ?? null,
+    iterations: finals.length,
+    estado: final?.estado ?? null,
+    stopStage: final?.stopStage ?? null,
+    stopReason: final?.stopReason ?? null,
+    listoParaMerge: final ? final.listoParaMerge === true : null,
+    bloqueosMerge: Array.isArray(final?.bloqueosMerge) ? final.bloqueosMerge.length : null,
+    requiereAprobacionHumana: final?.requiereAprobacionHumana ?? null,
+    riesgo: final?.riesgo ?? manifest.riskLevel ?? null,
+    techLead: final?.techLead ?? null,
+    worker: final?.worker ?? null,
+    factoryCommit: final?.factory?.commit ?? manifest.factoryCommit ?? null,
+    changedFiles: Array.isArray(final?.changedPaths) ? final.changedPaths.length : null,
+    prNumber: final?.pr?.number ?? null,
+    prUrl: final?.pr?.url ?? null,
+    ciVerdict: final?.ci?.verdict ?? null,
+    ciRounds: final?.ci?.rounds ?? null,
+    senales: final?.senales ?? null,
+    metricsFrozenAt: metrics?.frozenAt ?? null,
+    usageStatus: t?.usageStatus ?? null,
+    agentSteps: t?.agentSteps ?? null,
+    turns: t?.turns ?? null,
+    turnsWithUsage: t?.turnsWithUsage ?? null,
+    inputTokens: t?.inputTokens ?? null,
+    cachedInputTokens: t?.cachedInputTokens ?? null,
+    outputTokens: t?.outputTokens ?? null,
+    reasoningTokens: t?.reasoningTokens ?? null,
+    toolCalls: t?.toolCalls ?? null,
+    agentErrors: t?.errors ?? null,
+    turnDurationMs: t?.turnDurationMs ?? null,
+    tokensByModel: t?.byModel ?? null,
+    forgeDisposition: lastForge?.disposition ?? null,
+    forgePrState: lastForge?.prState ?? null,
+    forgeObservedAt: lastForge?.observedAt ?? null,
+    extraCommitsAfterFactory: lastForge?.extraCommitsAfterFactory ?? null,
+    revertedBy: lastForge?.revertedBy ?? null,
+    decisions: decisions.length,
+    lastDecision: lastDecision ? { actor: lastDecision.actor, decision: lastDecision.decision, reasonCode: lastDecision.reasonCode ?? null, observedAt: lastDecision.observedAt ?? null } : null,
+  };
+}
+
+export function buildRunsIndex(runsRoot = getRunsRoot()) {
+  if (!existsSync(runsRoot)) return [];
+  const rows = [];
+  for (const entry of readdirSync(runsRoot, { withFileTypes: true })) {
+    if (!entry.isDirectory()) continue;
+    const row = indexRow(entry.name, runsRoot);
+    if (row) rows.push(row);
+  }
+  return rows.sort((a, b) => String(a.startedAt || "").localeCompare(String(b.startedAt || "")) || a.rootRunId.localeCompare(b.rootRunId));
+}
+
+export function writeRunsIndex(runsRoot = getRunsRoot()) {
+  const rows = buildRunsIndex(runsRoot);
+  if (!existsSync(runsRoot)) return { path: null, runs: 0 };
+  const path = join(runsRoot, "index.jsonl");
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  try {
+    writeFileSync(tmp, rows.map((r) => JSON.stringify(r)).join("\n") + (rows.length ? "\n" : ""), { mode: 0o600 });
+    renameSync(tmp, path);
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+  return { path, runs: rows.length };
+}

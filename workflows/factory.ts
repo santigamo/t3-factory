@@ -4,6 +4,7 @@
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
 import { makeSchemas } from "./factory/schemas.ts";
+import { archiveRun } from "./factory/shared/archive.ts";
 import { writeFinalReport } from "./factory/shared/final.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
@@ -35,6 +36,21 @@ const ctx = {
 const preflight = definePreflightWorkflow(ctx);
 const implementation = defineImplementationWorkflow(ctx);
 const validation = defineValidationWorkflow(ctx);
+
+// T3 compacts its event log after about a day: freeze the run's metrics and conversations at every
+// exit (best effort, never changes how the run ends) and refresh the global index.
+function archiveAtClose(rootRunId, runId, exit) {
+  return Effect.gen(function* () {
+    const res = yield* Effect.promise(() => archiveRun(rootRunId));
+    yield* Effect.sync(() =>
+      appendEventOnce(rootRunId, `${runId}:archived:${exit}`, "factory.archived", {
+        exit,
+        frozen: res.frozen.ok ? res.frozen.summary : { error: res.frozen.error },
+        index: res.index.ok ? { runs: res.index.runs } : { error: res.index.error },
+      }),
+    );
+  });
+}
 
 function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = () => true, formatStop }) {
   return Effect.gen(function* () {
@@ -85,6 +101,7 @@ T3.workflow(
         );
         // A PR opened before the stop (red CI, timeout) is what the run is about: link it here too.
         if (report.pr?.url && typeof T3.subject === "function") yield* T3.subject(report.pr.url);
+        yield* archiveAtClose(rootRunId, run.id, `stopped:${stopStage}`);
         return yield* T3.stop(reason);
       });
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
@@ -138,6 +155,7 @@ T3.workflow(
     const final = yield* Effect.sync(() =>
       writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: pre.value, checkout: impl.value.checkout, validation: val.value }),
     );
+    yield* archiveAtClose(rootRunId, run.id, "completed");
 
     return {
       estado: val.value.status,
