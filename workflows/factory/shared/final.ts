@@ -4,7 +4,7 @@
 // the PR later goes to outcomes.jsonl (shared/outcomes.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { matchGlob } from "./glob.ts";
+import { matchGlob, normalizeRelPath } from "./glob.ts";
 import { getRunDir, scopedArtifactPath, writeArtifact } from "./telemetry.ts";
 
 export const FINAL_SCHEMA_VERSION = 2;
@@ -33,7 +33,7 @@ export function approvalsFor(rules, changedPaths) {
 
 // Why the supervisor may not merge yet. Empty means it may. Fail-closed: anything the report cannot
 // vouch for (no PR, no green reading, a policy from before approval rules existed) blocks.
-export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null }) {
+export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null, diffOk = null }) {
   const out = [];
   if (estado === "pr_ready") out.push("el repo no corre CI en este PR: revisarlo a mano");
   else if (estado !== "ci_passed") out.push(`la factory no terminó en CI verde (${estado})`);
@@ -41,8 +41,12 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
     if (!pr?.number || !pr?.commitSha) out.push("sin PR ni commit publicados en el informe");
     if (ci?.verdict !== "passing") out.push(`sin lectura de CI en verde (${ci?.verdict ?? "ninguna"})`);
     else if (!ci?.commitSha || ci.commitSha !== pr?.commitSha) out.push("la lectura de CI no es del commit publicado");
-    // Approval rules can only be checked against a verified diff.
-    if (!Array.isArray(changedPaths) || changedPaths.length === 0) out.push("sin diff verificado: no se pueden comprobar las aprobaciones");
+    // Approval rules can only be checked against a verified diff of clean relative paths.
+    if (!Array.isArray(changedPaths) || changedPaths.length === 0 || diffOk === false) {
+      out.push("sin diff verificado: no se pueden comprobar las aprobaciones");
+    } else if (!changedPaths.every((p) => normalizeRelPath(p).ok && normalizeRelPath(p).path === p)) {
+      out.push("el diff trae rutas no normalizadas: no se pueden comprobar las aprobaciones");
+    }
     if (!Array.isArray(politica?.approvalRules)) out.push("la política de este run no evaluó las aprobaciones humanas (run anterior al contrato)");
   }
   for (const a of approvals) out.push(`requiere aprobación humana: ${a.motivo} (${a.rutas.slice(0, 5).join(", ")}${a.rutas.length > 5 ? ", …" : ""})`);
@@ -70,6 +74,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     pr: publish ? { number: publish.prNumber, commitSha: publish.commitSha } : null,
     ci: ciResult,
     changedPaths: Array.isArray(diffResult?.changedPaths) ? diffResult.changedPaths : null,
+    diffOk: typeof diffResult?.ok === "boolean" ? diffResult.ok : null,
   });
   const checksOk = (validation?.checks || checks)?.ok ?? null;
   const startedAt = manifest?.startedAt || null;

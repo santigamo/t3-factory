@@ -7,7 +7,7 @@
 // right before the merge with the commit the factory delivered (the merge commit would mislead
 // with squash or rebase).
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getRunDir } from "./telemetry.ts";
 
@@ -82,7 +82,6 @@ export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpd
   let prev = factoryCommitSha;
   const straightBaseMerges =
     idx >= 0 &&
-    idx === commits.length - 1 - after.length &&
     after.length > 0 &&
     after.every((c) => {
       const ok = Array.isArray(c.parents) && c.parents.length === 2 && c.parents[0] === prev && !inPr.has(c.parents[1]);
@@ -121,16 +120,46 @@ export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpd
   };
 }
 
-// Same files with the same added/removed line counts: the merges brought the base in and nothing
-// else. A hand-resolved conflict or an edit inside a merge changes some count.
+// GitHub's compare API lists at most 300 files: beyond that it cannot be verified.
+export const COMPARE_FILE_LIMIT = 300;
+
+function changedLines(patch) {
+  return String(patch)
+    .split("\n")
+    .filter((l) => (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"));
+}
+
+// The merges only brought the base in: every file the factory delivered ends up the same in the net
+// change. Same blob = identical file. Different blob (the base touched other lines of it) = same
+// added and removed lines in the patch. Anything unverifiable (binary or huge file without patch,
+// truncated list) is not verified.
 export function sameNetChange(factoryFiles, netFiles) {
-  const norm = (fs) =>
-    JSON.stringify(
-      (Array.isArray(fs) ? fs : [])
-        .map((f) => [f.filename, f.status, f.additions, f.deletions])
-        .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
-    );
-  return Array.isArray(factoryFiles) && Array.isArray(netFiles) && factoryFiles.length > 0 && norm(factoryFiles) === norm(netFiles);
+  if (!Array.isArray(factoryFiles) || !Array.isArray(netFiles) || factoryFiles.length === 0) return false;
+  if (factoryFiles.length >= COMPARE_FILE_LIMIT || netFiles.length >= COMPARE_FILE_LIMIT) return false;
+  if (factoryFiles.length !== netFiles.length) return false;
+  const net = new Map(netFiles.map((f) => [f.filename, f]));
+  for (const f of factoryFiles) {
+    const n = net.get(f.filename);
+    if (!n || n.status !== f.status || (n.previous_filename ?? null) !== (f.previous_filename ?? null)) return false;
+    if (f.sha && n.sha && f.sha === n.sha) continue;
+    if (typeof f.patch !== "string" || typeof n.patch !== "string") return false;
+    if (JSON.stringify(changedLines(f.patch)) !== JSON.stringify(changedLines(n.patch))) return false;
+  }
+  return true;
+}
+
+// Where the factory's delivered change starts: the base tip of the last base merge before its commit
+// (iteration 2 after an earlier update), or the parent of the PR's first commit.
+export function deliveredStart(prCommits, factoryCommitSha) {
+  const commits = (Array.isArray(prCommits) ? prCommits : []).filter((c) => c?.sha);
+  const idx = commits.findIndex((c) => c.sha === factoryCommitSha);
+  if (idx < 0) return null;
+  const inPr = new Set(commits.map((c) => c.sha));
+  for (let i = idx; i >= 0; i--) {
+    const c = commits[i];
+    if (Array.isArray(c.parents) && c.parents.length === 2 && !inPr.has(c.parents[1])) return c.parents[1];
+  }
+  return commits[0]?.parents?.[0] || null;
 }
 
 const escapeRe = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -197,10 +226,11 @@ export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = with
     try {
       // What the factory delivered as a whole: from the PR's starting point to its commit (one commit
       // in a first iteration, several after review fixes).
-      const start = prCommits[0]?.parents?.[0];
+      const start = deliveredStart(prCommits, final.pr.commitSha);
       if (!start) throw new Error("PR sin punto de partida");
-      const factoryFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${start}...${final.pr.commitSha}`, "--jq", "[.files[] | {filename, status, additions, deletions}]"]));
-      const netFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${obs.lastBaseTip}...${obs.headSha}`, "--jq", "[.files[] | {filename, status, additions, deletions}]"]));
+      const fields = "[.files[] | {filename, previous_filename, status, sha, patch}]";
+      const factoryFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${start}...${final.pr.commitSha}`, "--jq", fields]));
+      const netFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${obs.lastBaseTip}...${obs.headSha}`, "--jq", fields]));
       verified = sameNetChange(factoryFiles, netFiles);
     } catch {
       verified = false; // cannot verify: count it as someone's change
@@ -239,49 +269,91 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
+const LOCK_TTL_MS = 120000;
+
 function lockIsStale(lockPath) {
+  let held = null;
   try {
-    const held = JSON.parse(readFileSync(lockPath, "utf8") || "{}");
-    if (Number.isInteger(held.pid)) {
-      try {
-        process.kill(held.pid, 0);
-      } catch (err) {
-        if (err?.code === "ESRCH") return true; // its process is gone
-      }
-    }
-    return Date.now() - statSync(lockPath).mtimeMs > 120000;
+    held = JSON.parse(readFileSync(lockPath, "utf8") || "null");
   } catch {
-    return false; // gone or half-written: retry
+    held = null; // unreadable: only its age can tell
+  }
+  if (Number.isInteger(held?.pid)) {
+    try {
+      process.kill(held.pid, 0);
+    } catch (err) {
+      if (err?.code === "ESRCH") return true; // its process is gone
+    }
+  }
+  try {
+    return Date.now() - statSync(lockPath).mtimeMs > LOCK_TTL_MS;
+  } catch {
+    return false; // gone meanwhile: just retry
   }
 }
 
-// Exclusive per-run lock (O_EXCL file holding pid + token). A lock whose process is dead, or older
-// than 2 minutes, is taken over; only the holder's own token is ever removed.
+// Remove a stale lock, one remover per lock inode, re-checking it is still the same file.
+function reapStale(lockPath) {
+  let ino;
+  try {
+    ino = statSync(lockPath).ino;
+  } catch {
+    return;
+  }
+  const reaper = `${lockPath}.reap.${ino}`;
+  try {
+    if (Date.now() - statSync(reaper).mtimeMs > LOCK_TTL_MS) rmSync(reaper, { force: true }); // left by a dead reaper
+  } catch {
+    // no reaper yet
+  }
+  let fd;
+  try {
+    fd = openSync(reaper, "wx", 0o600);
+  } catch {
+    return; // someone else is reaping this one
+  }
+  try {
+    if (statSync(lockPath).ino === ino && lockIsStale(lockPath)) rmSync(lockPath, { force: true });
+  } catch {
+    // gone meanwhile
+  } finally {
+    closeSync(fd);
+    rmSync(reaper, { force: true });
+  }
+}
+
+// Exclusive per-run lock. The lock file appears whole and at once (written aside, then hard-linked
+// into place, which fails if one exists). A stale lock (dead process, or older than 2 minutes while
+// the guarded section takes milliseconds) is reaped; the holder removes only its own lock.
 export function withRunLock(rootRunId, runsRoot, fn) {
   const dir = getRunDir(rootRunId, runsRoot);
   if (!dir) throw new Error(`rootRunId inválido: ${rootRunId}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockPath = join(dir, "outcomes.lock");
   const token = randomUUID();
-  let held = false;
-  for (let i = 0; i < 100 && !held; i++) {
-    try {
-      const fd = openSync(lockPath, "wx", 0o600);
-      writeSync(fd, JSON.stringify({ pid: process.pid, token }));
-      closeSync(fd);
-      held = true;
-    } catch (err) {
-      if (err?.code !== "EEXIST") throw err;
-      if (lockIsStale(lockPath)) rmSync(lockPath, { force: true });
-      else sleepMs(50);
+  const tmp = `${lockPath}.${token}.tmp`;
+  let ino = null;
+  writeFileSync(tmp, JSON.stringify({ pid: process.pid, token }), { mode: 0o600 });
+  try {
+    for (let i = 0; i < 100 && ino === null; i++) {
+      try {
+        linkSync(tmp, lockPath);
+        ino = statSync(lockPath).ino;
+      } catch (err) {
+        if (err?.code !== "EEXIST") throw err;
+        if (lockIsStale(lockPath)) reapStale(lockPath);
+        else sleepMs(50);
+      }
     }
+  } finally {
+    rmSync(tmp, { force: true });
   }
-  if (!held) throw new Error(`outcomes.jsonl ocupado por otro proceso (${lockPath})`);
+  if (ino === null) throw new Error(`outcomes.jsonl ocupado por otro proceso (${lockPath})`);
   try {
     return fn();
   } finally {
     try {
-      if (JSON.parse(readFileSync(lockPath, "utf8")).token === token) rmSync(lockPath, { force: true });
+      if (statSync(lockPath).ino === ino && JSON.parse(readFileSync(lockPath, "utf8")).token === token) rmSync(lockPath, { force: true });
     } catch {
       // already gone
     }
