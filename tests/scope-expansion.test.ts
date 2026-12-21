@@ -164,6 +164,12 @@ describe("the widened plan", () => {
     // Without the repo's template the body may be public: no reasons.
     expect(pub).not.toContain("the list");
     expect(buildPrBody({ ...base, ampliaciones: scopeExpansions, secciones: [{ titulo: "Why", texto: "x" }] })).toContain("(approved by automatic rule): the list changed");
+    // A reason that cannot be published is left out instead of stopping the PR.
+    const local = buildPrBody({ ...base, ampliaciones: [{ ...scopeExpansions[0], motivo: "see /home/someone/repo/x.ts" }], secciones: [{ titulo: "Why", texto: "x" }] });
+    expect(local).toContain("(approved by automatic rule)");
+    expect(local).not.toContain("/home/");
+    // The repo's headings, and no others.
+    expect(local.match(/^#+ .*$/gm)).toEqual(["## Why"]);
     expect(buildPrBody(base)).not.toContain("Added to the plan");
   });
   test("a run that stops later still reports what was widened", () => {

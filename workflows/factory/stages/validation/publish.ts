@@ -206,9 +206,12 @@ export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus,
   // Files the plan did not have. The worker's reason goes only where the body may carry decisions (template).
   const by = { juez: "automatic rule", asesor: "advisor", humano: "a person" };
   const conMotivo = Array.isArray(secciones) && secciones.length > 0;
-  const widened = (ampliaciones || []).map(
-    (e) => `- \`${e.path}\` (approved by ${by[e.por]})${conMotivo ? `: ${String(e.motivo || "").replace(/\s+/g, " ").trim().slice(0, 300)}` : ""}`,
-  );
+  const widened = (ampliaciones || []).map((e) => {
+    const motivo = String(e.motivo || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    // A reason with a local path or a secret is left out: it must not stop the whole PR (final.json has it).
+    const publicable = conMotivo && motivo && textFindings(motivo, "", { prose: true }).length === 0;
+    return `- \`${e.path}\` (approved by ${by[e.por]})${publicable ? `: ${motivo}` : ""}`;
+  });
   const widenedBlock = widened.length ? `**Added to the plan during the work**\n\n${widened.join("\n")}` : "";
   // The repo's own template (policy `prTemplate: true`): its sections as the Tech Lead filled them.
   if (Array.isArray(secciones) && secciones.length > 0) {
