@@ -38,11 +38,11 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     lensPaths: Schema.Record(Schema.String, Schema.String),
   });
   const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String) });
-  // Counts only: the findings are in each seat's answer, and T3 cuts long step results.
+  // The findings are in each seat's answer: here, how many and which ones were dropped.
   const PanelSchema = Schema.Struct({
     asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), hallazgos: Schema.Number })),
     hallazgos: Schema.Number,
-    descartados: Schema.Number,
+    descartados: Schema.Array(Schema.Struct({ id: Schema.String, motivo: Schema.String })),
   });
   const VerdictsSchema = Schema.Struct({
     veredictos: Schema.Array(

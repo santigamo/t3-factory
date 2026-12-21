@@ -6,7 +6,7 @@ import { git, gitTry } from "../../shared/git.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT } from "./config.ts";
-import { batches, collectFindings, commitReader, isSerious, mergeVerdicts, reviewVerdict, unreadParts } from "./findings.ts";
+import { batches, commitReader, dropReasons, isSerious, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
 import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
@@ -91,19 +91,28 @@ export function defineReviewWorkflow(ctx) {
         ),
         { concurrency: 4 },
       );
-      const { hallazgos, descartados } = yield* Effect.sync(() =>
-        collectFindings(reports, { read: commitReader(checkout.path), baseSha: checkout.baseSha, commitSha: publish.commitSha, changedPaths: payload.changedPaths }),
-      );
       const asientos = reports.map(({ hallazgos: _, ...a }) => a);
-      yield* step(
+      const items = numberFindings(reports);
+      // Journaled: the batches of the verifier hang on it, so a replay must not decide it again.
+      const panel = yield* step(
         "review-panel",
         { returns: schemas.PanelSchema },
-        Effect.sync(() => ({
-          asientos: reports.map((r) => ({ ...r, hallazgos: r.hallazgos.length })),
-          hallazgos: hallazgos.length,
-          descartados: descartados.length,
-        })),
+        Effect.try({
+          try: () => ({
+            asientos: reports.map((r) => ({ ...r, hallazgos: r.hallazgos.length })),
+            hallazgos: items.length,
+            descartados: dropReasons(items, {
+              read: commitReader(payload.project),
+              baseSha: checkout.baseSha,
+              commitSha: publish.commitSha,
+              changedPaths: payload.changedPaths,
+              worktree: checkout.path,
+            }),
+          }),
+          catch: (err) => new Error(String(err?.message || err)),
+        }),
       );
+      const { hallazgos, descartados } = splitFindings(items, panel.descartados);
 
       // 4b. Blockers and majors are checked in the code by someone who did not find them.
       const serious = hallazgos.filter(isSerious);

@@ -29,8 +29,10 @@ export const isLensFile = (l) => /[/.]/.test(l);
 // the repo are looked up in the base branch as this machine last saw it.
 export function missingLenses(review, projectDir = "", baseBranch = "main") {
   const files = Object.values(review?.levels || {}).flatMap((l) => l.seats.flatMap((s) => s.lenses));
-  const refs = [`origin/${baseBranch}`, baseBranch];
-  return [...new Set(files)].filter((l) => !refs.some((ref) => readLens(projectDir, ref, l)?.trim()));
+  // The branch the worktree will start from: origin's when there is one, even if the local is ahead.
+  const remote = files.length > 0 && projectDir && gitTry(projectDir, ["show-ref", "--verify", "--quiet", `refs/remotes/origin/${baseBranch}`]).ok;
+  const ref = remote ? `origin/${baseBranch}` : baseBranch;
+  return [...new Set(files)].filter((l) => !readLens(projectDir, ref, l)?.trim());
 }
 
 // Text of a lens, or null when it cannot be read.
@@ -46,6 +48,6 @@ export function readLens(projectDir, baseSha, lens) {
   }
   const n = normalizeRelPath(lens);
   if (!n.ok) return null;
-  const res = gitTry(projectDir, ["show", `${baseSha}:${n.path}`]);
+  const res = gitTry(projectDir, ["cat-file", "blob", `${baseSha}:${n.path}`]);
   return res.ok ? res.stdout : null;
 }

@@ -42,7 +42,7 @@ export function buildSeatPrompt(plan, seat, change) {
     "- `origen`: `introducido`, `empeorado` (ya estaba y el cambio lo agrava o se apoya en ello) o `heredado` (ya estaba y el cambio no lo toca; se descartará). Compáralo con el commit base.\n" +
     "- `arreglo`: una frase con la dirección.\n\nSEVERIDAD:\n" +
     SEVERITY +
-    "\nNo rellenes: una lista vacía es una respuesta válida. Como mucho 12 hallazgos, primero los graves, y menos de 6.000 bytes de JSON. `sinRevisar`: archivos del diff que no hayas leído, y `[]` si los leíste todos; con uno solo la inspección cuenta como incompleta. Los lockfiles y el código generado no hacen falta. Escribe en español.\n\n" +
+    "\nNo rellenes: una lista vacía es una respuesta válida. Como mucho 12 hallazgos, primero los graves, y menos de 6.000 bytes de JSON. `sinRevisar`: archivos del diff que no hayas leído, y `[]` si los leíste todos; con uno solo la inspección cuenta como incompleta. Lockfiles, binarios y código generado ni se leen ni se ponen en `sinRevisar`. Escribe en español.\n\n" +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
   );
 }
@@ -59,7 +59,7 @@ export function buildVerifierPrompt(plan, batch, others, change) {
     "- `falso`: el código demuestra que no ocurre. Di en `motivo` qué línea lo impide. También si ya ocurría igual en el commit base y el cambio ni lo agrava ni se apoya en ello: dilo así.\n" +
     "- `no_comprobable`: leyendo no se puede saber. Ante la duda es este, nunca `falso`.\n" +
     "- `tocaDiseno`: `true` si arreglarlo exige cambiar un contrato, el modelo de datos, permisos o una decisión de producto; `false` si basta un arreglo local.\n" +
-    "- `duplicadoDe`: el id de otro hallazgo con la misma causa, o `null`. Nunca encadenes ni cruces duplicados: deja uno principal con `null`.\n" +
+    "- `duplicadoDe`: el id de otro hallazgo con la misma causa, o `null`. Un duplicado de un fallo real lleva `veredicto: \"confirmado\"`, nunca `falso`. No encadenes ni cruces duplicados: deja uno principal con `null`.\n" +
     "- Un veredicto por id, todos. `motivo`: 1-2 frases con `ruta:línea`, en español; menos de 6.000 bytes de JSON en total.\n\nSEVERIDAD:\n" +
     SEVERITY +
     `\nHALLAZGOS:\n${JSON.stringify(batch.map(show), null, 1)}\n` +

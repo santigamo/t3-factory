@@ -7,29 +7,46 @@ const squash = (s) => String(s || "").replace(/\s+/g, " ").trim();
 export const isSerious = (h) => h.severidad === "blocker" || h.severidad === "major";
 
 // Files as they are in a commit: what was published, whatever a reviewer did to the worktree since.
+// null only when the commit has no such file. Any other failure throws: "could not read" must never
+// look like "is not there", which would drop a real finding.
 export function commitReader(cwd) {
   const cache = new Map();
+  const cat = (args) => gitTry(cwd, ["cat-file", ...args], 30000, 200 * 1024 * 1024);
   return (sha, path) => {
     const key = `${sha}:${path}`;
     if (!cache.has(key)) {
-      const res = gitTry(cwd, ["cat-file", "blob", key]);
+      const res = cat(["blob", key]);
+      if (!res.ok && !(res.status === 128 && cat(["-e", `${sha}^{commit}`]).ok)) throw new Error(`No se pudo leer ${path} en ${sha.slice(0, 12)}: ${String(res.stderr).slice(0, 200)}`);
       cache.set(key, res.ok ? squash(res.stdout) : null);
     }
     return cache.get(key);
   };
 }
 
+// The path as the repo knows it: reviewers also write it absolute, with "./" or with a diff's a/ and b/.
+export function repoPath(raw, { read, commitSha, baseSha, worktree = "" }) {
+  let p = String(raw || "").trim();
+  if (worktree && p.startsWith(`${worktree}/`)) p = p.slice(worktree.length + 1);
+  p = p.replace(/^(?:\.\/)+/, "");
+  const n = normalizeRelPath(p);
+  if (!n.ok || n.path.endsWith("/")) return null;
+  const there = (x) => read(commitSha, x) !== null || read(baseSha, x) !== null;
+  const bare = n.path.replace(/^[ab]\//, "");
+  return bare !== n.path && !there(n.path) && there(bare) ? bare : n.path;
+}
+
 // A finding that cites code that is not there is dropped: the reviewer did not read what it says it read.
 // Code the change removed counts too, in the files it touched: what is missing can be the failure.
-export function citationProblem(h, { read, baseSha, commitSha, changedPaths }) {
-  const n = normalizeRelPath(h.archivo);
-  if (!n.ok || n.path.endsWith("/")) return "ruta inválida";
-  const sources = [read(commitSha, n.path), changedPaths.includes(n.path) ? read(baseSha, n.path) : null].filter((t) => t !== null);
+export function citationProblem(h, ctx) {
+  const { read, baseSha, commitSha, changedPaths } = ctx;
+  const path = repoPath(h.archivo, ctx);
+  if (!path) return "ruta inválida";
+  const sources = [read(commitSha, path), changedPaths.includes(path) ? read(baseSha, path) : null].filter((t) => t !== null);
   if (!sources.length) return "el archivo no existe";
   const cita = squash(h.cita);
   if (cita.length < 8) return "sin cita del código";
-  // Copied from a diff with its mark: the code is the same.
-  const bare = cita.replace(/^[+-]\s*/, "");
+  // Copied from a diff with its marks, one per line: the code is the same.
+  const bare = squash(String(h.cita).split(/\r?\n/).map((l) => l.replace(/^\s*[+-]/, "")).join("\n"));
   if (!sources.some((t) => t.includes(cita) || (bare.length >= 8 && t.includes(bare)))) return "la cita no está en el archivo";
   if (squash(h.escenario).length < 30) return "sin escenario de fallo";
   return null;
@@ -37,33 +54,42 @@ export function citationProblem(h, { read, baseSha, commitSha, changedPaths }) {
 
 const cut = (s, n) => (String(s || "").length > n ? `${String(s).slice(0, n - 1)}…` : String(s || ""));
 
-// Every seat's findings in one list with ids, and the ones dropped with why. The seat is kept for the
-// report but never shown to the verifier. Pure over the commits: a replay gets the same list.
-export function collectFindings(seats, ctx) {
-  const hallazgos = [];
-  const descartados = [];
-  for (const s of seats) {
-    for (const h of s.hallazgos || []) {
-      const why = h.origen === "heredado" ? "ya estaba en la base y el cambio no depende de ello" : citationProblem(h, ctx);
-      const item = {
-        ...h,
-        id: `H${hallazgos.length + descartados.length + 1}`,
-        asiento: s.id,
-        titulo: cut(h.titulo, 160),
-        cita: cut(h.cita, 240),
-        escenario: cut(h.escenario, 700),
-        arreglo: cut(h.arreglo, 300),
-      };
-      if (why) descartados.push({ ...item, motivo: why });
-      else hallazgos.push(item);
-    }
-  }
-  return { hallazgos, descartados };
+// Every seat's findings in one list with ids. The seat is kept for the report but never shown to the
+// verifier. Pure: a replay gets the same ids.
+export function numberFindings(seats) {
+  return seats
+    .flatMap((s) => (s.hallazgos || []).map((h) => ({ h, asiento: s.id })))
+    .map(({ h, asiento }, i) => ({ ...h, id: `H${i + 1}`, asiento }));
 }
 
-// What a seat says it did not read. "ninguna" and the like are an empty answer.
+// Which ones are dropped and why: [{ id, motivo }]. Reads git, so it runs once, inside a step.
+export function dropReasons(items, ctx) {
+  return items
+    .map((h) => ({ id: h.id, motivo: h.origen === "heredado" ? "ya estaba en la base y el cambio no depende de ello" : citationProblem(h, ctx) }))
+    .filter((d) => d.motivo);
+}
+
+export function splitFindings(items, drops) {
+  const why = new Map(drops.map((d) => [d.id, d.motivo]));
+  const short = items.map((h) => ({ ...h, titulo: cut(h.titulo, 160), cita: cut(h.cita, 240), escenario: cut(h.escenario, 700), arreglo: cut(h.arreglo, 300) }));
+  return { hallazgos: short.filter((h) => !why.has(h.id)), descartados: short.filter((h) => why.has(h.id)).map((h) => ({ ...h, motivo: why.get(h.id) })) };
+}
+
+const NOTHING_RE = /^(?:ningun[oa]?|nada|none|nothing|no aplica|n\/?a|-|todos? (?:le[ií]d|revisad)\w*)(?:\s*$|\s*[.,;:(–—-])/i;
+const BUT_RE = /\b(?:salvo|excepto|menos|except|but|pero)\b|\w\/\w|\w\.[a-z]{1,5}\b/i;
+// Nobody needs to read these, and the brief says so.
+const UNREADABLE_RE = /(?:^|[\s/`"'])(?:package-lock\.json|npm-shrinkwrap\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|[\w-]+\.lock|go\.sum|[^\s/]+\.(?:png|jpe?g|gif|webp|ico|pdf|woff2?|ttf|zip|gz|parquet|wasm|snap))(?=$|[\s`"',;:).])/i;
+
+// What a seat says it did not read, without empty answers in words, lockfiles and binaries.
 export function unreadParts(list) {
-  return (list || []).map((x) => squash(x)).filter((x) => x && !/^(?:ningun[oa]?|nada|none|n\/?a|-)\.?$/i.test(x)).map((x) => cut(x, 200));
+  return (list || [])
+    .map((x) => squash(x))
+    .filter((x) => {
+      if (!x || UNREADABLE_RE.test(x)) return false;
+      const m = NOTHING_RE.exec(x);
+      return !m || BUT_RE.test(x.slice(m[0].length));
+    })
+    .map((x) => cut(x, 200));
 }
 
 export function batches(list, size = VERIFY_BATCH) {
@@ -88,7 +114,10 @@ export function mergeVerdicts(hallazgos, verdicts) {
     }
     const v = byId.get(h.id);
     const comprobacion = cut(v?.motivo, 500);
-    if (v?.veredicto === "falso") out.descartados.push({ ...h, motivo: comprobacion });
+    // "False" and "same as another" at once is what a model says of a real duplicate: it does not close it.
+    if (v?.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== h.id) {
+      out.sinComprobar.push({ ...h, comprobacion: `el verificador lo dio por falso y por duplicado de ${v.duplicadoDe} a la vez: ${comprobacion}` });
+    } else if (v?.veredicto === "falso") out.descartados.push({ ...h, motivo: comprobacion });
     else if (v?.veredicto === "confirmado") {
       const item = { ...h, severidad: v.severidad, tocaDiseno: v.tocaDiseno === true, comprobacion };
       if (isSerious(item) || item.tocaDiseno) out.confirmados.push(item);

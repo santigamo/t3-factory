@@ -199,7 +199,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "preparar-inspeccion":
       return `nivel ${r.nivel}, ${plural(r.seats?.length || 0, "revisor", "revisores")}`;
     case "review-panel":
-      return `${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
+      return `${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
     case "filter-findings": {
       const open = (r.confirmados?.length || 0) + (r.sinComprobar?.length || 0);
       if (r.veredicto === "limpia") return "nada grave abierto";

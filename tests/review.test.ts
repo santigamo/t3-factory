@@ -6,7 +6,7 @@ import path from "node:path";
 import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel } from "../workflows/factory/stages/review/config.ts";
-import { batches, citationProblem, collectFindings, commitReader, mergeVerdicts, reviewVerdict, unreadParts } from "../workflows/factory/stages/review/findings.ts";
+import { batches, citationProblem, commitReader, dropReasons, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
@@ -139,6 +139,14 @@ describe("lenses", () => {
     review.levels["1"].seats[1].lenses = ["docs/lens.md"];
     expect(missingLenses(review, dir, "feat/x")).toEqual([]);
     expect(missingLenses(review, dir, "no-such-branch")).toEqual(["docs/lens.md"]);
+    // A folder is not a lens, and origin's branch is the one the worktree starts from.
+    expect(readLens(dir, payload.checkout.baseSha, ".t3")).toBeNull();
+    write("docs/new.md", "NEW\n");
+    execFileSync("git", ["update-ref", "refs/remotes/origin/feat/x", "HEAD"], { cwd: dir });
+    execFileSync("git", ["add", "docs/new.md"], { cwd: dir });
+    execFileSync("git", ["commit", "-qm", "local only"], { cwd: dir });
+    review.levels["1"].seats[1].lenses = ["docs/new.md"];
+    expect(missingLenses(review, dir, "feat/x")).toEqual(["docs/new.md"]);
     expect(missingLenses(undefined)).toEqual([]);
   });
 });
@@ -160,7 +168,8 @@ describe("the filter", () => {
     // What was published counts, not what a reviewer left in the worktree.
     s.write("src/a.ts", "nothing here\n");
     expect(problem()).toBeNull();
-    const { hallazgos, descartados } = collectFindings([{ id: "a", hallazgos: [finding({ escenario: SCENARIO.repeat(50) }), finding({ origen: "heredado" })] }, { id: "b", hallazgos: [finding()] }], ctxOf(s));
+    const items = numberFindings([{ id: "a", hallazgos: [finding({ escenario: SCENARIO.repeat(50) }), finding({ origen: "heredado" })] }, { id: "b", hallazgos: [finding()] }]);
+    const { hallazgos, descartados } = splitFindings(items, dropReasons(items, ctxOf(s)));
     expect(hallazgos.map((h: any) => [h.id, h.asiento])).toEqual([["H1", "a"], ["H3", "b"]]);
     expect(hallazgos[0].escenario).toHaveLength(700);
     expect(descartados.map((h: any) => h.id)).toEqual(["H2"]);
@@ -171,8 +180,26 @@ describe("the filter", () => {
     // `docs/lens.md` changed: its old text is evidence. A deleted file is read from the base.
     expect(citationProblem(finding({ archivo: "docs/lens.md", cita: "-BASE LENS" }), ctx)).toBeNull();
     expect(citationProblem(finding({ archivo: "docs/lens.md", cita: "BASE LENS" }), { ...ctx, changedPaths: [] })).toMatch(/cita no está/);
-    const gone = { ...ctx, commitSha: "0".repeat(40) };
-    expect(citationProblem(finding({ archivo: "src/a.ts", cita: "export const a = 1;" }), gone)).toBeNull();
+    execFileSync("git", ["rm", "-q", "src/a.ts"], { cwd: s.dir });
+    execFileSync("git", ["commit", "-qm", "remove"], { cwd: s.dir });
+    const gone = { ...ctx, commitSha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: s.dir }).toString().trim() };
+    expect(citationProblem(finding({ cita: "export const a = 1;" }), gone)).toBeNull();
+    // Two lines copied from the diff keep a mark each.
+    expect(citationProblem(finding({ cita: "-export const a = 1;\n+export const total = a + 1;" }), ctx)).toBeNull();
+  });
+  test("failing to read is not the same as not being there", () => {
+    const { dir } = setup();
+    const read = commitReader(dir);
+    expect(read("HEAD", "src/none.ts")).toBeNull();
+    expect(read("HEAD", "src")).toBeNull();
+    expect(() => read("0".repeat(40), "src/a.ts")).toThrow(/No se pudo leer/);
+    expect(() => commitReader(path.join(dir, "gone"))("HEAD", "src/a.ts")).toThrow(/No se pudo leer/);
+  });
+  test("a path written in another common way is still that file", () => {
+    const s = setup();
+    const ctx = { ...ctxOf(s), worktree: "/wt/x" };
+    for (const archivo of ["/wt/x/src/a.ts", "./src/a.ts", "b/src/a.ts", "a/src/a.ts"]) expect(citationProblem(finding({ archivo }), ctx)).toBeNull();
+    expect(citationProblem(finding({ archivo: "/etc/passwd" }), ctx)).toMatch(/inválida/);
   });
   test("a serious finding closes only as false or as a confirmed minor", () => {
     const h = ["H1", "H2", "H3", "H4", "H5"].map((id) => ({ ...finding(), id, asiento: id }));
@@ -183,6 +210,9 @@ describe("the filter", () => {
     // Unclear, never judged and judged twice stay open.
     expect(m.sinComprobar.map((x) => x.id)).toEqual(["H3", "H4", "H5"]);
     expect(m.menores.map((x) => x.id)).toEqual(["H6"]);
+    // False and duplicate at once is a contradiction: two verifiers could close a real one between them.
+    const cross = mergeVerdicts([h[0], h[1]], [v("H1", "falso", { duplicadoDe: "H2" }), v("H2", "falso", { duplicadoDe: "H1" })]);
+    expect([cross.sinComprobar.length, cross.descartados.length]).toEqual([2, 0]);
     // Brought down to minor: closed, but marked. Unless it touches the design.
     expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor" })]).menores[0]).toMatchObject({ id: "H1", rebajado: true });
     expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor", tocaDiseno: true })]).confirmados).toHaveLength(1);
@@ -208,6 +238,9 @@ describe("the filter", () => {
     expect(reviewVerdict({ ...ok, arbolIntacto: false })).toBe("incompleta");
     expect(reviewVerdict({ ...ok, asientos: [{ ok: true, sinRevisar: ["src/a.ts"] }] })).toBe("incompleta");
     expect(unreadParts(["ninguna", " Nada. ", "", "N/A", "src/a.ts"])).toEqual(["src/a.ts"]);
+    expect(unreadParts(["pnpm-lock.yaml (lockfile)", "`bun.lock`", "docs/x.png", "No aplica", "Ninguno, leí todos los archivos", "Todos leídos."])).toEqual([]);
+    const real = ["Ninguno, salvo src/auth.ts", "nada de los tests", "src/lock.ts", "Ninguno (menos el de permisos)"];
+    expect(unreadParts(real)).toEqual(real);
     expect(reviewVerdict({ ...ok, sinComprobar: [{}] })).toBe("con_hallazgos");
     expect(reviewVerdict({ ...ok, confirmados: [{}] })).toBe("con_hallazgos");
     expect(batches([1, 2, 3], 2)).toEqual([[1, 2], [3]]);
@@ -215,7 +248,7 @@ describe("the filter", () => {
 });
 
 // The real workflow with fakes: agents answer from `reply(name, spec)`, steps run for real.
-function drive(payload: any, reply: (name: string, spec: any) => any) {
+function drive(payload: any, reply: (name: string, spec: any) => any, steps: any[] = []) {
   const log: { name: string; spec: any }[] = [];
   const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
   const run = (g: any): any => g[Symbol.iterator]().next().value;
@@ -228,7 +261,11 @@ function drive(payload: any, reply: (name: string, spec: any) => any) {
   };
   const T3 = {
     workflow: (_n: string, _o: any, body: any) => body,
-    step: (_n: string, _o: any, eff: any) => op(() => JSON.parse(JSON.stringify(eff.run()))),
+    step: (n: string, _o: any, eff: any) => op(() => {
+      const value = JSON.parse(JSON.stringify(eff.run()));
+      steps.push([n, value]);
+      return value;
+    }),
     title: () => op(() => null),
     tags: () => op(() => null),
     agent: { try: (name: string, spec: any) => op(() => (log.push({ name, spec }), reply(name, spec))) },
@@ -304,6 +341,14 @@ describe("the stage", () => {
     // Neither the implementer's reason nor who approved it.
     expect(facts({ ...payload.politica, scopeExpansions: [{ path: "b.test.ts", por: "humano", motivo: "TRUST ME" }] })).not.toMatch(/TRUST ME|humano/);
     expect(facts(payload.politica)).not.toContain("Añadidos al plan");
+  });
+  test("which findings are dropped is journaled, not decided again on a replay", () => {
+    const { payload } = setup();
+    const steps: any[] = [];
+    // The first is written with the worktree's path, as a reviewer that opened it there would.
+    const { out } = drive(payload, (name) => (name === "revisor-uno" ? done({ hallazgos: [finding({ archivo: `${payload.checkout.path}/src/a.ts` }), finding({ cita: "not in the file" })], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [] }) : clean), steps);
+    expect(steps.find(([n]) => n === "review-panel")[1]).toMatchObject({ hallazgos: 2, descartados: [{ id: "H2", motivo: "la cita no está en el archivo" }] });
+    expect([out.sinComprobar.map((h: any) => h.id), out.descartados]).toEqual([["H1"], 1]);
   });
   test("other batches are shown only as possible duplicates", () => {
     const p = buildVerifierPrompt({ factsPath: "/f" }, [{ ...finding(), id: "H1" }], [{ ...finding({ titulo: "OTHER", escenario: "SECRET" }), id: "H9" }], { checkout: { path: "/wt", baseSha: "b" }, publish: { commitSha: "c" } });

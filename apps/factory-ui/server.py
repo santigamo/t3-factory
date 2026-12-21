@@ -1402,6 +1402,8 @@ def _log_tail(text: str, section: str, limit: int = 2500) -> str:
 
 def _review_from_file(root_run_id: str, iteration: int = 1) -> dict[str, Any] | None:
     """The whole review (minors and dropped findings included): the step result only counts them."""
+    if not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
+        return None
     rel = "artifacts/review.json" if iteration <= 1 else f"artifacts/iter-{iteration}/review.json"
     try:
         full = json.loads((FACTORY_RUNS_DIR / root_run_id / rel).read_text("utf-8"))
@@ -1476,7 +1478,8 @@ def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
             if step.get("name") == "filter-findings" and step.get("status") == "completed":
                 inp = run.get("input") if isinstance(run.get("input"), dict) else {}
                 root = str(inp.get("rootRunId") or run.get("runId") or "")
-                full = _review_from_file(root, int(inp.get("iteration") or 1)) if root else None
+                iteration = inp.get("iteration")
+                full = _review_from_file(root, iteration if isinstance(iteration, int) else 1) if root else None
                 if full:
                     step["result"] = full
                 continue

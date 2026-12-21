@@ -427,6 +427,12 @@ class WholeReview(unittest.TestCase):
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H2"}]})
                 run = server.repair_truncated_checks({"runId": "other", "childSteps": [step()]})
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": 1})
+                # The id comes from the run's input: it never leaves the runs folder.
+                (pathlib.Path(tmp) / "runs").mkdir()
+                server.FACTORY_RUNS_DIR = pathlib.Path(tmp) / "runs"
+                for root in ("../root1", str(pathlib.Path(tmp) / "root1"), ".."):
+                    run = server.repair_truncated_checks({"runId": "x", "input": {"rootRunId": root, "iteration": "two"}, "childSteps": [step()]})
+                    self.assertEqual(run["childSteps"][0]["result"], {"menores": 1})
             finally:
                 server.FACTORY_RUNS_DIR = old
 
