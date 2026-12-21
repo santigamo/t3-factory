@@ -126,7 +126,7 @@ describe("final report for the supervisor", () => {
   });
   test("only a green CI is ready to merge, and only when the report can vouch for it", () => {
     const preflight = { politica: { approvalRules: [] } };
-    const validation = { ci: { verdict: "passing", commitSha: "abc" }, publish: { prNumber: 1, commitSha: "abc" }, diff: { changedPaths: ["a.ts"] } };
+    const validation = { ci: { verdict: "passing", commitSha: "abc" }, publish: { prNumber: 1, commitSha: "abc" }, diff: { ok: true, changedPaths: ["a.ts"] } };
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight, validation }).listoParaMerge).toBe(true);
     expect(buildFinalReport({ rootRunId: "r", estado: "pr_ready", preflight, validation }).listoParaMerge).toBe(false);
     // Fail-closed: a bare ci_passed (no PR, no reading, no approval rules) is not ready.

@@ -42,7 +42,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
     if (ci?.verdict !== "passing") out.push(`sin lectura de CI en verde (${ci?.verdict ?? "ninguna"})`);
     else if (!ci?.commitSha || ci.commitSha !== pr?.commitSha) out.push("la lectura de CI no es del commit publicado");
     // Approval rules can only be checked against a verified diff of clean relative paths.
-    if (!Array.isArray(changedPaths) || changedPaths.length === 0 || diffOk === false) {
+    if (!Array.isArray(changedPaths) || changedPaths.length === 0 || diffOk !== true) {
       out.push("sin diff verificado: no se pueden comprobar las aprobaciones");
     } else if (!changedPaths.every((p) => normalizeRelPath(p).ok && normalizeRelPath(p).path === p)) {
       out.push("el diff trae rutas no normalizadas: no se pueden comprobar las aprobaciones");

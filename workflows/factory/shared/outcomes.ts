@@ -123,16 +123,18 @@ export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpd
 // GitHub's compare API lists at most 300 files: beyond that it cannot be verified.
 export const COMPARE_FILE_LIMIT = 300;
 
+// GitHub's per-file patch starts at the first @@ hunk: no ---/+++ headers to skip.
 function changedLines(patch) {
   return String(patch)
     .split("\n")
-    .filter((l) => (l.startsWith("+") || l.startsWith("-")) && !l.startsWith("+++") && !l.startsWith("---"));
+    .filter((l) => l.startsWith("+") || l.startsWith("-"));
 }
 
 // The merges only brought the base in: every file the factory delivered ends up the same in the net
-// change. Same blob = identical file. Different blob (the base touched other lines of it) = same
-// added and removed lines in the patch. Anything unverifiable (binary or huge file without patch,
-// truncated list) is not verified.
+// change, with the same added and removed lines. The blob shortcut holds only for files added or
+// removed in both: for a modified file the blob is just the final content, and keeping the factory's
+// side of a conflict (undoing the base's change) leaves the same blob. Anything unverifiable (binary
+// or huge file without patch, truncated list) is not verified.
 export function sameNetChange(factoryFiles, netFiles) {
   if (!Array.isArray(factoryFiles) || !Array.isArray(netFiles) || factoryFiles.length === 0) return false;
   if (factoryFiles.length >= COMPARE_FILE_LIMIT || netFiles.length >= COMPARE_FILE_LIMIT) return false;
@@ -141,7 +143,7 @@ export function sameNetChange(factoryFiles, netFiles) {
   for (const f of factoryFiles) {
     const n = net.get(f.filename);
     if (!n || n.status !== f.status || (n.previous_filename ?? null) !== (f.previous_filename ?? null)) return false;
-    if (f.sha && n.sha && f.sha === n.sha) continue;
+    if ((f.status === "added" || f.status === "removed") && f.sha && f.sha === n.sha) continue;
     if (typeof f.patch !== "string" || typeof n.patch !== "string") return false;
     if (JSON.stringify(changedLines(f.patch)) !== JSON.stringify(changedLines(n.patch))) return false;
   }
@@ -292,13 +294,14 @@ function lockIsStale(lockPath) {
   }
 }
 
-// Remove a stale lock, one remover per lock inode, re-checking it is still the same file.
+// Remove the lock if it is stale: one remover per lock inode, and the staleness is judged only while
+// holding that remover's mark and with the lock still being the same file. Returns whether it removed it.
 function reapStale(lockPath) {
   let ino;
   try {
     ino = statSync(lockPath).ino;
   } catch {
-    return;
+    return false;
   }
   const reaper = `${lockPath}.reap.${ino}`;
   try {
@@ -310,12 +313,16 @@ function reapStale(lockPath) {
   try {
     fd = openSync(reaper, "wx", 0o600);
   } catch {
-    return; // someone else is reaping this one
+    return false; // someone else is reaping this one
   }
   try {
-    if (statSync(lockPath).ino === ino && lockIsStale(lockPath)) rmSync(lockPath, { force: true });
+    if (statSync(lockPath).ino === ino && lockIsStale(lockPath)) {
+      rmSync(lockPath, { force: true });
+      return true;
+    }
+    return false;
   } catch {
-    // gone meanwhile
+    return false; // gone meanwhile
   } finally {
     closeSync(fd);
     rmSync(reaper, { force: true });
@@ -325,7 +332,7 @@ function reapStale(lockPath) {
 // Exclusive per-run lock. The lock file appears whole and at once (written aside, then hard-linked
 // into place, which fails if one exists). A stale lock (dead process, or older than 2 minutes while
 // the guarded section takes milliseconds) is reaped; the holder removes only its own lock.
-export function withRunLock(rootRunId, runsRoot, fn) {
+export function withRunLock(rootRunId, runsRoot, fn, { attempts = 100 } = {}) {
   const dir = getRunDir(rootRunId, runsRoot);
   if (!dir) throw new Error(`rootRunId inválido: ${rootRunId}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -334,15 +341,15 @@ export function withRunLock(rootRunId, runsRoot, fn) {
   const tmp = `${lockPath}.${token}.tmp`;
   let ino = null;
   writeFileSync(tmp, JSON.stringify({ pid: process.pid, token }), { mode: 0o600 });
+  const tmpIno = statSync(tmp).ino; // the lock, once linked, is this same file
   try {
-    for (let i = 0; i < 100 && ino === null; i++) {
+    for (let i = 0; i < attempts && ino === null; i++) {
       try {
         linkSync(tmp, lockPath);
-        ino = statSync(lockPath).ino;
+        ino = tmpIno;
       } catch (err) {
         if (err?.code !== "EEXIST") throw err;
-        if (lockIsStale(lockPath)) reapStale(lockPath);
-        else sleepMs(50);
+        if (!reapStale(lockPath)) sleepMs(50);
       }
     }
   } finally {

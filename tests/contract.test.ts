@@ -43,12 +43,12 @@ describe("final.json: may the supervisor merge?", () => {
   });
   test("green CI alone is not enough when a change needs a human approval", () => {
     const preflight = { politica: { riskLevel: 2, taskId: "eccos-1", approvalRules: APPROVAL, worker: { instanceId: "opencode", model: "m" } } };
-    const validation = { diff: { changedPaths: ["packages/contracts/x.ts"] }, checks: { ok: true }, ci: { verdict: "passing", rounds: 2, commitSha: "abc" }, publish: { prNumber: 3, commitSha: "abc" } };
+    const validation = { diff: { ok: true, changedPaths: ["packages/contracts/x.ts"] }, checks: { ok: true }, ci: { verdict: "passing", rounds: 2, commitSha: "abc" }, publish: { prNumber: 3, commitSha: "abc" } };
     const r = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight, validation });
     expect(r.listoParaMerge).toBe(false);
     expect(r.requiereAprobacionHumana).toBe(true);
     expect(r.bloqueosMerge[0]).toContain("requiere aprobación humana: Contratos públicos o esquema (packages/contracts/x.ts)");
-    const clean = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight, validation: { ...validation, diff: { changedPaths: ["src/a.ts"] } } });
+    const clean = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight, validation: { ...validation, diff: { ok: true, changedPaths: ["src/a.ts"] } } });
     expect(clean.listoParaMerge).toBe(true);
     expect(clean.bloqueosMerge).toEqual([]);
     // The diff check failed: the approval rules cannot be trusted.
@@ -60,7 +60,7 @@ describe("final.json: may the supervisor merge?", () => {
     expect(mergeBlockers({ estado: "stopped", approvals: [] })[0]).toContain("no terminó en CI verde");
   });
   test("fail-closed: a run from before approval rules, or without PR or green reading, is not ready", () => {
-    const ok = { estado: "ci_passed", approvals: [], politica: { approvalRules: [] }, pr: { number: 1, commitSha: "a" }, ci: { verdict: "passing", commitSha: "a" }, changedPaths: ["x.ts"] };
+    const ok = { estado: "ci_passed", approvals: [], politica: { approvalRules: [] }, pr: { number: 1, commitSha: "a" }, ci: { verdict: "passing", commitSha: "a" }, changedPaths: ["x.ts"], diffOk: true };
     expect(mergeBlockers(ok)).toEqual([]);
     expect(mergeBlockers({ ...ok, ci: { verdict: "passing", commitSha: "b" } })[0]).toContain("no es del commit publicado");
     expect(mergeBlockers({ ...ok, changedPaths: null })[0]).toContain("sin diff verificado");
@@ -69,7 +69,8 @@ describe("final.json: may the supervisor merge?", () => {
     expect(mergeBlockers({ ...ok, pr: { number: 1 } })[0]).toContain("sin PR ni commit");
     expect(mergeBlockers({ ...ok, ci: { verdict: "none" } })[0]).toContain("sin lectura de CI en verde");
     expect(mergeBlockers({ ...ok, diffOk: false })[0]).toContain("sin diff verificado");
-    expect(mergeBlockers({ ...ok, diffOk: true })).toEqual([]);
+    // A diff.json without a verdict (anomalous or old) is not a verified diff either.
+    expect(mergeBlockers({ ...ok, diffOk: null })[0]).toContain("sin diff verificado");
     for (const bad of ["./x.ts", "a//b.ts", "../x.ts", "/abs.ts", " x.ts"]) {
       expect(mergeBlockers({ ...ok, changedPaths: ["ok.ts", bad] })[0]).toContain("rutas no normalizadas");
     }
@@ -265,8 +266,16 @@ describe("outcomes.jsonl: what happened to the PR", () => {
   test("the net change is compared line by line, and what cannot be compared is not verified", () => {
     const f = { filename: "a.ts", status: "modified", sha: "s1", patch: "@@ -1 +1 @@\n-a\n+b" };
     expect(sameNetChange([f], [f])).toBe(true);
-    // Same blob: identical even without patch (large file).
-    expect(sameNetChange([{ ...f, patch: undefined }], [{ ...f, patch: undefined }])).toBe(true);
+    // Same final blob of a modified file does not prove the same change: keeping the factory's side
+    // of a conflict undoes the base's change and leaves the same blob.
+    expect(sameNetChange([f], [{ ...f, patch: "@@ -1 +1 @@\n-a from main\n+b" }])).toBe(false);
+    expect(sameNetChange([{ ...f, patch: undefined }], [{ ...f, patch: undefined }])).toBe(false);
+    // A file added in both with the same blob is identical, even without patch (binary).
+    const added = { filename: "logo.png", status: "added", sha: "s9" };
+    expect(sameNetChange([added], [added])).toBe(true);
+    expect(sameNetChange([added], [{ ...added, sha: "s8" }])).toBe(false);
+    // Lines whose content starts with -- or ++ are real lines (GitHub's patch has no file headers).
+    expect(sameNetChange([{ ...f, patch: "@@ -1 +1 @@\n---flag\n+b" }], [{ ...f, sha: "s2", patch: "@@ -1 +1 @@\n---other\n+b" }])).toBe(false);
     expect(sameNetChange([f], [{ ...f, sha: "s2", patch: "@@ -7 +7 @@\n-a\n+b" }])).toBe(true);
     expect(sameNetChange([f], [{ ...f, sha: "s2", patch: "@@ -1 +1 @@\n-a\n+c" }])).toBe(false);
     // A binary or huge file has no patch: not verifiable.
@@ -326,7 +335,10 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     fs.writeFileSync(lock, "");
     const old = new Date(Date.now() - 10 * 60 * 1000);
     fs.utimesSync(lock, old, old);
+    // A reaped lock is taken right away, without waiting a turn.
+    const t0 = Date.now();
     expect(withRunLock("run-l", undefined, () => "ran")).toBe("ran");
+    expect(Date.now() - t0).toBeLessThan(40);
     expect(fs.existsSync(lock)).toBe(false);
     // A fresh lock of a process that no longer exists is taken over at once.
     fs.writeFileSync(lock, JSON.stringify({ pid: 999999, token: "dead" }));
@@ -346,7 +358,10 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     // Someone else is reaping this very lock right now: do not remove it behind their back.
     const reaper = `${lock}.reap.${fs.statSync(lock).ino}`;
     fs.writeFileSync(reaper, "");
-    expect(() => withRunLock("run-t", undefined, () => "ran")).toThrow(/ocupado/);
+    // ...and wait for them instead of burning every attempt at once.
+    const t0 = Date.now();
+    expect(() => withRunLock("run-t", undefined, () => "ran", { attempts: 4 })).toThrow(/ocupado/);
+    expect(Date.now() - t0).toBeGreaterThanOrEqual(150);
     expect(fs.readFileSync(lock, "utf8")).toBe('{"pid":');
     // That reaper died long ago: its mark expires too.
     fs.utimesSync(reaper, old, old);
@@ -355,9 +370,9 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     expect(fs.existsSync(reaper)).toBe(false);
     // A fresh half-written lock is respected (its writer may still be alive).
     fs.writeFileSync(lock, "");
-    expect(() => withRunLock("run-t", undefined, () => "ran")).toThrow(/ocupado/);
+    expect(() => withRunLock("run-t", undefined, () => "ran", { attempts: 3 })).toThrow(/ocupado/);
     expect(fs.readdirSync(path.dirname(lock)).filter((n) => n.endsWith(".tmp"))).toEqual([]);
-  }, 15000);
+  });
   test("decisions are validated and appended, never rewritten", () => {
     tmpHome();
     const final = { iteration: 1, pr: { number: 12, commitSha: FACTORY } };
