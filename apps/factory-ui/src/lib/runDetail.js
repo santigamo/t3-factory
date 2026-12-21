@@ -265,20 +265,28 @@ const isRework = (c) => REWORK_RE.test(c?.parentWait || "");
 export function reworkOf(run) {
   const back = (run?.children || []).filter(isRework);
   if (!back.length) return null;
+  // Cancelling a run cancels its children too.
+  if (run.status === "cancelled") return "cancelada";
   if (back.some((c) => ["stopped", "failed", "cancelled"].includes(c.status))) return "fallida";
-  return run.status === "completed" ? "hecha" : run.status === "cancelled" ? "cancelada" : "en curso";
+  return run.status === "completed" ? "hecha" : "en curso";
 }
 
-// Why it failed, in the words of the stage where it did.
+// Why it never reached the PR, in the words of the stage where it failed. Only a run that finished all the
+// same tells that: one that stopped has its own reason.
 export function reworkReason(run) {
-  return reworkOf(run) === "fallida" ? (run.children || []).filter(isRework).findLast((c) => c.status !== "completed")?.detail || "" : "";
+  return run?.status === "completed" && reworkOf(run) === "fallida" ? (run.children || []).filter(isRework).findLast((c) => c.status !== "completed")?.detail || "" : "";
 }
 
-// The artifacts of the round the steps shown belong to: without the ones of a round back left out.
-export function countingArtifacts(run, artifacts) {
-  if (run?.status !== "completed" || reworkOf(run) !== "fallida") return artifacts;
-  const last = run.input?.iteration || 1;
-  return (artifacts || []).filter((a) => splitArtifact(a.path).iteration <= last);
+// Written at the root whatever the round: the open question, always the latest.
+const ANY_ROUND = new Set(["ampliacion-pendiente.json", "hallazgos-pendientes.json"]);
+
+// The artifacts of the round a step belongs to (`step.round`; without it, all of them).
+export function artifactsOfRound(artifacts, round) {
+  if (!round) return artifacts;
+  return (artifacts || []).filter((a) => {
+    const { iteration, rel } = splitArtifact(a.path);
+    return iteration === round || ANY_ROUND.has(rel);
+  });
 }
 
 function countingChildren(run) {
@@ -361,6 +369,8 @@ export function buildRunTrace(run, topology) {
         threadId: live?.threadId || null,
         attempts: live?.attempts || 1,
         pass: childByStage.__pass?.[stage.id] || 1,
+        // Which round its files are from, in a run that went back to the Taller.
+        round: reworkOf(run) && childByStage[stage.id] && stage.id !== "preflight" ? (run.input?.iteration || 1) + (isRework(childByStage[stage.id]) ? 1 : 0) : null,
       });
     }
     if (steps.length) drafts.push({ stage, steps });

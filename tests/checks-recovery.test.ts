@@ -6,7 +6,7 @@ import { applyPolicy, validateCheckWrapper } from "../workflows/factory/stages/p
 import { checksFixFinding, classifyFailure, failureOf, keepNegativeTest, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
 import { pauseReason, writeChecksSummary } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
-import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, countingArtifacts, reworkOf, reworkReason } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, artifactsForStep, artifactsOfRound, reworkOf, reworkReason } from "../apps/factory-ui/src/lib/runDetail.js";
 import { effectiveStatus } from "../apps/factory-ui/src/lib/format.js";
 import { buildListModel, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 
@@ -262,12 +262,31 @@ describe("the UI with two passes and a paused check", () => {
     // Nor do its files: a green step must not open the red log of a round that was left out.
     const arts = ["checks/1-t.log", "iter-2/checks/1-t.log", "changes.patch", "iter-2/changes.patch"].map((p) => ({ path: `artifacts/${p}` }));
     const ended = { status: "completed", children: [...first, { ...back[0] }, { ...back[1], detail: "WHY" }] };
-    expect(checkLogPath(0, countingArtifacts(ended, arts))).toBe("artifacts/checks/1-t.log");
-    expect(countingArtifacts({ ...ended, status: "stopped" }, arts)).toHaveLength(4);
+    expect(checkLogPath(0, artifactsOfRound(arts, roundOf(ended, "checks")))).toBe("artifacts/checks/1-t.log");
     expect(reworkReason(ended)).toBe("WHY");
+    expect(reworkReason({ ...ended, status: "stopped" })).toBe("");
     expect(reworkOf({ status: "cancelled", children: [...first, back[0]] })).toBe("cancelada");
+    expect(reworkOf({ status: "cancelled", children: [...first, { ...back[0], status: "cancelled" }] })).toBe("cancelada");
     // It did reach the PR: the run stopped there and that is what it shows.
     expect(latestChildByStage({ status: "stopped", children: [...first, ...back] }).validation.runId).toBe("v2");
+  });
+
+  // The round of a step, as the detail gives it.
+  const roundOf = (run: any, step: string) => {
+    const topology = { stages: [{ id: "implementation", steps: [{ id: "implement" }] }, { id: "validation", steps: [{ id: "checks" }] }, { id: "review", steps: [{ id: "filter-findings" }] }] };
+    const childSteps = run.children.flatMap((c: any) => ({ implementation: ["implement"], validation: ["checks"], review: ["filter-findings"] })[c.workflow as "review"].map((name) => ({ name, status: "completed", childRunId: c.runId, group: c.workflow })));
+    return buildRunTrace({ ...run, childSteps, steps: [] }, topology).stages.flatMap((s: any) => s.steps).find((s: any) => s.id === step).round;
+  };
+  test("a step of the round back shows its own files, not the first round's", () => {
+    const run = (status: string, ...waits: string[]) => ({ status, children: ["implementation", "validation", "review", ...waits].map((w, i) => child(w.replace(/-r2$/, ""), `c${i}`, `2026-12-21T10:0${i}:00Z`, "completed", w)) });
+    const arts = ["worker.json", "worker-2.json", "review.json", "iter-2/worker.json", "ampliacion-pendiente.json"].map((p) => ({ path: `artifacts/${p}` }));
+    const two = run("completed", "implementation-r2", "validation-r2", "review-r2");
+    expect(artifactsForStep("implement", artifactsOfRound(arts, roundOf(two, "implement")))).toEqual(["artifacts/iter-2/worker.json"]);
+    expect(artifactsForStep("filter-findings", artifactsOfRound(arts, roundOf(two, "filter-findings")))).toEqual([]);
+    expect(artifactsOfRound(arts, 2).map((a: any) => a.path)).toEqual(["artifacts/iter-2/worker.json", "artifacts/ampliacion-pendiente.json"]);
+    // Without a round back nothing is left out.
+    expect(roundOf(run("completed"), "implement")).toBeNull();
+    expect(artifactsOfRound(arts, null)).toHaveLength(5);
   });
 
   test("the log of a check is the pass's, the retry's when it was retried", () => {

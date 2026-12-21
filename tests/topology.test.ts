@@ -46,6 +46,14 @@ describe("topology coherence", () => {
     expect(kinds.get("decidir-hallazgos")).toBe("human");
   });
 
+  test("the graph has a place for every step of 04, and names no step that is gone", () => {
+    const src = fs.readFileSync(path.join(ROOT, "apps/factory-ui/src/components/WorkflowGraph.jsx"), "utf8");
+    const block = src.slice(src.indexOf("const STEP_POSITIONS"), src.indexOf("const STAGE_LAYOUT"));
+    const placed = [...block.matchAll(/^  "?([\w-]+)"?: \{ x:/gm)].map((m) => m[1]);
+    for (const s of TOPOLOGY.stages.find((x) => x.id === "review").steps) expect(placed).toContain(s.id);
+    for (const id of placed) expect(collectStepIdsFromTopology().has(id)).toBe(true);
+  });
+
   test("topology has unique stage and step IDs", () => {
     const stageIds = new Set();
     const stepIds = new Set();

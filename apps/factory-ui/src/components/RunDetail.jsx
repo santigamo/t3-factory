@@ -54,7 +54,6 @@ import {
   isRunActive,
   runLevelArtifacts,
   stageElapsedMs,
-  countingArtifacts,
   reworkOf,
   reworkReason,
 } from "@/lib/runDetail.js";
@@ -489,7 +488,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
             trace={trace}
             nowMs={nowMs}
             initialStep={initialStep}
-            artifacts={countingArtifacts(run, artifacts)}
+            artifacts={artifacts}
             onOpenArtifact={setArtifactPath}
             onSubmitted={(accion) => {
               onToast(accion === "cerrar" ? "Cerrado como ya resuelto" : accion === "parar" ? "Run detenido" : "Respuestas enviadas");

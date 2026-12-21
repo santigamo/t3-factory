@@ -284,7 +284,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     title: () => op(() => null),
     tags: () => op(() => null),
     // Asked and frozen before it waits: `answer` sees what the person would.
-    wait: (name: string, spec: any) => op(() => (steps.push([`wait:${name}`, spec.timeout]), { value: typeof answer === "function" ? answer() : answer })),
+    wait: (name: string, spec: any) => op(() => (steps.push([`wait:${name}`, spec.timeout]), { value: ((v) => (v === null ? null : decode(spec.returns, v, name)))(typeof answer === "function" ? answer() : answer) })),
     agent: { try: (name: string, spec: any) => op(() => {
       log.push({ name, spec });
       const r = reply(name, spec);
@@ -540,6 +540,10 @@ describe("the stage with a round back", () => {
     const lens = finding({ archivo: "docs/lens.md", cita: "BASE LENS" });
     const again = drive(second({ confirmados: [] }).payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [lens], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("resuelto")));
     expect(again.out.descartados).toBe(0);
+    // A file that only lived in the reviewed commit, its path copied from the diff.
+    const only = (sha: string, p: string) => (sha === "PREV" && p === "src/temp.ts" ? "export const gone = true;" : null);
+    const ctx = { read: only, baseSha: "BASE", commitSha: "NEXT", previo: "PREV", changedPaths: ["src/temp.ts"] };
+    expect(citationProblem(finding({ archivo: "a/src/temp.ts", cita: "export const gone = true;" }), ctx)).toBeNull();
   });
   test("a fix that makes the change lighter does not get a lighter look", () => {
     const s = second({ nivel: 2, arreglados: [{ ...finding(), id: "H1", asiento: "tres" }] });

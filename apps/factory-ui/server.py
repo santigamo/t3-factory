@@ -1494,6 +1494,9 @@ def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
                     first = inp.get("iteration") if isinstance(inp.get("iteration"), int) else 1
                     iteration = first + (1 if (step.get("childRunId") or owner_id) in rework else 0)
                 full = _review_from_file(root, iteration) if root else None
+                if full and step["name"] == "filter-findings" and isinstance(res, dict):
+                    # The file goes on after this step (a person's decisions): keep what the step itself found.
+                    full.update({k: res[k] for k in ("veredicto", "confirmados", "sinComprobar", "aceptados", "arreglar") if k in res})
                 if full:
                     step["result"] = full
                 continue

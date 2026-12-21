@@ -24,13 +24,13 @@ export function commitReader(cwd) {
 }
 
 // The path as the repo knows it: reviewers also write it absolute, with "./" or with a diff's a/ and b/.
-export function repoPath(raw, { read, commitSha, baseSha, worktree = "" }) {
+export function repoPath(raw, { read, commitSha, baseSha, previo = null, worktree = "" }) {
   let p = String(raw || "").trim();
   if (worktree && p.startsWith(`${worktree}/`)) p = p.slice(worktree.length + 1);
   p = p.replace(/^(?:\.\/)+/, "");
   const n = normalizeRelPath(p);
   if (!n.ok || n.path.endsWith("/")) return null;
-  const there = (x) => read(commitSha, x) !== null || read(baseSha, x) !== null;
+  const there = (x) => [commitSha, baseSha, previo].some((sha) => sha && read(sha, x) !== null);
   const bare = n.path.replace(/^[ab]\//, "");
   return bare !== n.path && !there(n.path) && there(bare) ? bare : n.path;
 }

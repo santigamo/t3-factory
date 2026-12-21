@@ -21,6 +21,8 @@ import {
   uncachedIn,
 } from "../lib/format.js";
 
+import { reworkOf } from "../lib/runDetail.js";
+
 function FitOnRunChange({ runId }) {
   const { fitView } = useReactFlow();
   useEffect(() => {
@@ -112,9 +114,12 @@ const STEP_POSITIONS = {
   "draft-pr": { x: 218, y: 158 },
   "wait-ci": { x: 416, y: 158 },
   // 04 · Inspección (review)
-  "review-panel": { x: 20, y: 46 },
-  "filter-findings": { x: 218, y: 46 },
-  approval: { x: 416, y: 46 },
+  "preparar-inspeccion": { x: 20, y: 46 },
+  "review-panel": { x: 218, y: 46 },
+  "filter-findings": { x: 416, y: 46 },
+  "preguntar-hallazgos": { x: 20, y: 158 },
+  "decidir-hallazgos": { x: 218, y: 158 },
+  "aplicar-decisiones": { x: 416, y: 158 },
   // 05 · Staging
   "merge-staging": { x: 20, y: 46 },
   // 06 · Producción
@@ -125,7 +130,7 @@ const STAGE_LAYOUT = {
   preflight: { x: 0, y: 0, width: 1008, height: 270 },
   implementation: { x: 1050, y: 0, width: 414, height: 170 },
   validation: { x: 1050, y: 200, width: 614, height: 270 },
-  review: { x: 0, y: 310, width: 614, height: 160 },
+  review: { x: 0, y: 310, width: 614, height: 270 },
   staging: { x: 656, y: 310, width: 216, height: 160 },
   release: { x: 894, y: 310, width: 216, height: 160 },
 };
@@ -210,6 +215,8 @@ export default function WorkflowGraph({
 
       stageSteps.forEach((stepDef, idx) => {
         const live = findStep(run, stepDef.id);
+        // Conditional steps nobody gave a place to (the rounds of a scope widening) only show if they ran.
+        if (stepDef.conditional && !live && !STEP_POSITIONS[stepDef.id]) return;
         const status = resolveStepStatus(stepDef, live, run, stage.status);
         statusByStep[stepDef.id] = status;
         const pos = STEP_POSITIONS[stepDef.id] || { x: 20 + idx * 198, y: 46 };
@@ -294,9 +301,7 @@ export default function WorkflowGraph({
     const revActive =
       Boolean(findStep(run, "revision-humana")) ||
       (run?.openWaits || []).some((w) => w.name === "revision-humana");
-    const reworkRan = (run?.children || []).some(
-      (c) => (c.parentWait || "").includes("implementation-fix") || c.workflow === "implementation-fix",
-    );
+    const reworkRan = reworkOf(run) !== null;
 
     const crossEdges = Array.isArray(topology?.stageEdges) && topology.stageEdges.length > 0
       ? [

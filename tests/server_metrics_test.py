@@ -425,6 +425,12 @@ class WholeReview(unittest.TestCase):
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H1"}]})
                 run = server.repair_truncated_checks({"runId": "x", "input": {"rootRunId": "root1", "iteration": 2}, "childSteps": [step()]})
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H2"}]})
+                # The file has what a person decided later: the step keeps what it found.
+                found = {**step(), "result": {"menores": 1, "veredicto": "con_hallazgos", "aceptados": []}}
+                (art / "review.json").write_text(json.dumps({"menores": [{"id": "H1"}], "veredicto": "limpia", "aceptados": [1]}))
+                run = server.repair_truncated_checks({"runId": "root1", "childSteps": [found]})
+                self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H1"}], "veredicto": "con_hallazgos", "aceptados": []})
+                (art / "review.json").write_text(json.dumps({"menores": [{"id": "H1"}]}))
                 # Two rounds in one run: the step says which, or its stage's name when T3 cut the result.
                 kids = [{"runId": "c1", "parentWait": "review"}, {"runId": "c2", "parentWait": "review-r2"}]
                 two = [{**step(), "result": {"iteration": 2}}, {**step(), "result": "{cut", "childRunId": "c2"},

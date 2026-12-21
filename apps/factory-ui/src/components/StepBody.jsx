@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
-import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
+import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, artifactsOfRound, checkLogPath } from "@/lib/runDetail.js";
 import FindingsForm from "./FindingsForm.jsx";
 import ScopeForm, { ScopeItems } from "./ScopeForm.jsx";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
@@ -472,7 +472,8 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
   }
 }
 
-export default function StepBody({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
+export default function StepBody({ step, run, artifacts: all, onOpenArtifact, onSubmitted }) {
+  const artifacts = artifactsOfRound(all, step.round);
   // Check logs get their own buttons next to each command; without a readable result, list them here.
   const checksListed = step.id === "checks" && Array.isArray(step.result?.results) && step.result.results.length > 0;
   // While the review waits, its JSON is not yours yet: no artifact chips under the form.
