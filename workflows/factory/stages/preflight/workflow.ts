@@ -6,6 +6,7 @@ import { applyPolicy, loadRepoPolicy } from "./apply-policy.ts";
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
+import { readPrTemplate } from "../../shared/pr-template.ts";
 import { verifyHandoff, verifyScope } from "./verify-handoff.ts";
 
 export const PR_CONFLICT_OPTIONS = [
@@ -195,6 +196,19 @@ export function definePreflightWorkflow(ctx) {
         repoPolicy = loadRepoPolicy(payload.project).policy || {};
       } catch (err) {
         return yield* stop(`Política inválida: ${String(err?.message || err)}`);
+      }
+      // The repo's PR template, when its policy asks for it: the Tech Lead fills it and the lint checks it.
+      if (repoPolicy.prTemplate === true && loadedPolicy.forge !== "none") {
+        const spec = yield* step(
+          "leer-plantilla-pr",
+          {
+            returns: ctx.Schema.NullOr(
+              ctx.Schema.Struct({ path: ctx.Schema.String, text: ctx.Schema.String, headings: ctx.Schema.Array(ctx.Schema.String) }),
+            ),
+          },
+          Effect.sync(() => readPrTemplate(payload.project, loadedPolicy.baseBranch || "main")),
+        );
+        if (spec) repoPolicy = { ...repoPolicy, prTemplateSpec: spec };
       }
       const tagModel = techLead.labelOf(payload, repoPolicy);
       yield* title(`pre-check [${tagModel}]: ${payload.task.slice(0, 62)}`);

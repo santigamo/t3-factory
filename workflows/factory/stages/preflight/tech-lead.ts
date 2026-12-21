@@ -1,5 +1,6 @@
 // Tech Lead agent (read-only): reads raw context, validates task, proposes scope.
 import { resolveModel } from "./apply-policy.ts";
+import { PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS } from "../../shared/pr-template.ts";
 
 export function prSection(policy = {}) {
   const pattern = typeof policy?.prTitlePattern === "string" && policy.prTitlePattern.trim()
@@ -11,7 +12,18 @@ export function prSection(policy = {}) {
       : "5. PR (`pr`, obligatorio salvo `yaResuelto` o `fueraDeAlcance`): la factory abrirá un PR en borrador con estos textos TAL CUAL. El repo puede ser público.\n") +
     `- \`titulo\`: una línea, ≤72 caracteres, en el idioma de los commits recientes del repo.${pattern}\n` +
     "- `resumen`: 2-4 frases (≤400 caracteres) en ese mismo idioma: qué cambia y por qué.\n" +
-    "- Aptos para público: sin ids del tracker, nombres de clientes, datos personales (teléfonos, emails, cuentas), rutas locales, URLs internas ni secretos.\n\n"
+    (policy?.prTemplateSpec ? templateSection(policy.prTemplateSpec) : "- Aptos para público: sin ids del tracker, nombres de clientes, datos personales (teléfonos, emails, cuentas), rutas locales, URLs internas ni secretos.\n\n")
+  );
+}
+
+// The repo asks for its PR template: the Tech Lead fills every section, the factory adds the checks.
+export function templateSection(spec) {
+  return (
+    `- \`secciones\`: la descripción del PR sigue la plantilla del repo (\`${spec.path}\`). Una entrada { \`titulo\`, \`texto\` } por cada encabezado \`##\`, en este orden y con el título exacto: ${spec.headings.map((h) => `"${h}"`).join(", ")}. ` +
+    `Rellena cada una como pide la plantilla (sus indicaciones y subapartados en negrita), con lo que ya sabes del plan: riesgo, decisión, alcance, cómo se valida y cómo se deshace. Cada \`texto\` ≤${PR_SECTION_MAX_CHARS} caracteres y todas juntas ≤${PR_SECTIONS_MAX_CHARS}; sin encabezados \`##\` dentro. No escribas resultados de checks: la factory los añade.\n` +
+    "- `seccionChecks`: el título exacto de la sección donde la factory añadirá los checks que corra (la de validación o pruebas).\n" +
+    "- Sin secretos, datos personales, rutas locales ni URLs internas.\n\n" +
+    `PLANTILLA DEL PR:\n${spec.text.trim()}\n\n`
   );
 }
 
@@ -49,7 +61,7 @@ export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "- `allowedPaths` y `stayClearPaths` deben ser relativas, sin `..` y sin solaparse.\n" +
     "- Respeta límites y requisitos literales del ticket/épica; no inventes tolerancias ni recortes cobertura pedida. No sustituyas ni omitas un criterio explícito de aceptación o verificación del ticket: si crees que no aplica o no es viable, escálalo en `bloqueantes`.\n" +
     "- No reportes como bloqueante que un archivo/símbolo nuevo aún no exista.\n" +
-    "- Mantén el JSON total por debajo de ~5 KB.\n\n" +
+    (policy?.prTemplateSpec ? "- Mantén el JSON total por debajo de ~6 KB.\n\n" : "- Mantén el JSON total por debajo de ~5 KB.\n\n") +
     `TAREA:\n${task}${extraHints}`
   );
 }

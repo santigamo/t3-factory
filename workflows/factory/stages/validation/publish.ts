@@ -4,6 +4,7 @@
 // are reused. Repo hooks never run here: the repo's own checks already ran in `checks`, and hooks
 // (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
 import { execFileSync } from "node:child_process";
+import { buildTemplateBody } from "../../shared/pr-template.ts";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 import { git, gitBuf, gitTry, splitNullPaths } from "../../shared/git.ts";
@@ -193,18 +194,23 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
 
 // What the PR says. The repo may be public: no task text, tracker ids, decisions or notes, only the
 // Tech Lead's public summary, the files and what was checked.
-export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration }) {
+export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration, secciones = null, seccionChecks = null }) {
   const files = changedPaths.slice(0, 60).map((p) => `- \`${p}\``);
   if (changedPaths.length > 60) files.push(`- … ${changedPaths.length - 60} more`);
   const checkLines = (checks?.results || []).map(
     (r) => `- ${r.ok ? "✅" : "❌"} \`${String(r.command).slice(0, 120)}\` (${Math.round((r.durationMs || 0) / 1000)} s)`,
   );
   const negative = negativeTestStatus === "present" ? "\n\nIncludes a negative test." : "";
+  const footer = `---\nOpened as a draft by the factory · risk ${riskLevel} · run \`${rootRunId}\`${iteration > 1 ? ` · iteration ${iteration}` : ""}`;
+  // The repo's own template (policy `prTemplate: true`): its sections as the Tech Lead filled them.
+  if (Array.isArray(secciones) && secciones.length > 0) {
+    return buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer });
+  }
   return [
     String(summary || "").trim(),
     `## Files (${changedPaths.length})\n\n${files.join("\n")}`,
     `## Checked locally\n\n${checkLines.join("\n") || "- (no checks)"}${negative}`,
-    `---\nOpened as a draft by the factory · risk ${riskLevel} · run \`${rootRunId}\`${iteration > 1 ? ` · iteration ${iteration}` : ""}`,
+    footer,
   ]
     .filter(Boolean)
     .join("\n\n");

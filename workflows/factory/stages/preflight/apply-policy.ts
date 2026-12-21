@@ -77,6 +77,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "workerByRisk",
   "riskRules",
   "prTitlePattern",
+  "prTemplate",
   "ciTimeout",
   "ciRequiredChecks",
 ]);
@@ -157,6 +158,9 @@ export function validatePolicy(policy, source = "inline") {
   }
   if (policy.fullCheck !== undefined && policy.fullCheck !== null && typeof policy.fullCheck !== "string") {
     throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
+  }
+  if (policy.prTemplate !== undefined && typeof policy.prTemplate !== "boolean") {
+    throw new Error(`Política inválida en ${source}: prTemplate debe ser true o false.`);
   }
   if (policy.prTitlePattern !== undefined) {
     try {

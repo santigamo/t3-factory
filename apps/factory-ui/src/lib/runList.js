@@ -10,6 +10,7 @@ export const STAGE_LABEL = {
 
 const STEP_LABEL = {
   "cargar-politica": "Cargar política",
+  "leer-plantilla-pr": "Plantilla del PR",
   "tech-lead": "Tech Lead",
   "verificar-handoff": "Verificar plan",
   "verificar-handoff-2": "Verificar plan",

@@ -35,7 +35,7 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     politica: shared.PoliticaSchema,
     implementation: implementation.ImplementationResultSchema,
     // Tech Lead's PR title and summary (absent in runs from before draft-pr).
-    pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+    pr: Schema.optional(shared.PrTextSchema),
   });
 
   const PublishResultSchema = Schema.Struct({

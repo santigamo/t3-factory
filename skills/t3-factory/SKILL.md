@@ -5,7 +5,9 @@ description: Supervise and operate the t3-factory durable workflow via the offic
 
 # Operating t3-factory
 
-Use the official **`t3 workflow` CLI** directly. The Factory UI (`http://127.0.0.1:4319`) is for humans inspecting graphs and answering review gates — agents should not go through the UI HTTP API.
+Use the official **`t3 workflow` CLI** directly. The Factory UI is for humans inspecting runs and answering review gates — agents should not go through the UI HTTP API. It listens on `127.0.0.1:${FACTORY_UI_PORT:-4319}`; on a server it is reached through an SSH tunnel to that port.
+
+The repo scripts below run with plain Node 22+ from the t3-factory checkout (`node --experimental-strip-types scripts/<name>.ts …`); `bun run <name>` is the same thing where Bun is installed. `bun` is only needed to build the UI and run the tests.
 
 ## 0. The supervisor's role
 
@@ -26,7 +28,7 @@ The factory takes one clear task to a draft PR with its CI read (01 Encargo → 
 **Never**
 - Merges because `listoParaMerge` is true. It is necessary, not sufficient: the repo's own review process (reviews, verifiers, risk levels) still applies on top, and the supervisor follows it.
 - Applies `changes.patch`, pushes to the factory's branch while a run is live, or edits the run's artifacts. `final.json` is never rewritten; what happens later goes to `outcomes.jsonl`.
-- Pastes task text, decisions or notes into a PR: the factory keeps them out on purpose (the repo may be public).
+- Pastes task text, decisions or notes into a PR of a repo whose policy does not set `prTemplate`: the factory keeps them out on purpose (the repo may be public). With `prTemplate: true` the factory already fills the repo's PR template, decisions included; the supervisor edits it only to add what the run could not know (reviews, the human's approval).
 
 ## Writing a task
 
@@ -45,10 +47,10 @@ The factory is zero-config for repos with standard scripts (`check:fast`, `check
 
 ```bash
 # Inspect effective policy (explicit file or zero-config inference). Exits 1 if unconfigured/invalid.
-bun run policy:check --json /abs/path/to/repo
+node --experimental-strip-types scripts/policy-check.ts --json /abs/path/to/repo
 
 # Optional: scaffold <repo>/.t3/factory.policy.json pre-filled from detection (never overwrites without --force)
-bun run policy:init /abs/path/to/repo
+node --experimental-strip-types scripts/policy-init.ts /abs/path/to/repo
 ```
 
 Policy lookup order:
@@ -155,12 +157,12 @@ There is no rework loop yet (04 Inspección is planned): fixing a factory PR aft
 From the t3-factory checkout:
 
 ```bash
-bun run outcomes sync [rootRunId…]   # reads each PR on GitHub (0 tokens); also freezes every run's data first
-bun run outcomes record <rootRunId> --decision approve|request_changes|close|defer \
+node --experimental-strip-types scripts/outcomes.ts sync [rootRunId…]   # reads each PR on GitHub (0 tokens); also freezes every run's data first
+node --experimental-strip-types scripts/outcomes.ts record <rootRunId> --decision approve|request_changes|close|defer \
   [--reason scope|bug|design|tests|ci_flake|superseded|duplicate|other] [--note "…"] [--actor supervisor|human] [--pr <n>]
-bun run outcomes show <rootRunId>
+node --experimental-strip-types scripts/outcomes.ts show <rootRunId>
 ```
 
 - Run `sync` after any merge, close or revert of a factory PR. "Merged as delivered" comes from GitHub (the PR head right before the merge is the factory's commit), never from the supervisor's word.
 - `record` the decisions taken on the PR: `--actor human` when the human decided, `--actor supervisor` (the default) when the supervisor did under the repo's rules. `--reason` is required with `close` and `request_changes`. It only works on runs that opened a PR (the last one, or `--pr <n>`). Keep `--note` free of private data.
-- Run data (`metrics.json`, `conversations/`, the global `index.jsonl`) is frozen by the factory at every exit; `bun run freeze <rootRunId>` only if a run was killed outside it.
+- Run data (`metrics.json`, `conversations/`, the global `index.jsonl`) is frozen by the factory at every exit; `node --experimental-strip-types scripts/outcomes.ts freeze <rootRunId>` only if a run was killed outside it.

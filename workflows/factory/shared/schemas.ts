@@ -103,7 +103,17 @@ export function makeSharedSchemas(Schema) {
     expectedHead: Schema.NullOr(Schema.String),
   });
 
+  // The PR texts the Tech Lead writes. `secciones` and `seccionChecks` only when the repo's policy
+  // asks for its PR template (`prTemplate: true`): one section per `##` heading, in order.
+  const PrTextSchema = Schema.Struct({
+    titulo: Schema.String,
+    resumen: Schema.String,
+    secciones: Schema.optional(Schema.Array(Schema.Struct({ titulo: Schema.String, texto: Schema.String }))),
+    seccionChecks: Schema.optional(Schema.String),
+  });
+
   return {
+    PrTextSchema,
     ModelChoiceSchema,
     StructuredCheckSchema,
     BeadMetaSchema,

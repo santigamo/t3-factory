@@ -203,6 +203,8 @@ export function defineValidationWorkflow(ctx) {
               riskLevel: politica.riskLevel,
               rootRunId,
               iteration,
+              secciones: prText.secciones || null,
+              seccionChecks: prText.seccionChecks || null,
             });
             const commit = commitVerifiedChange({
               cwd,

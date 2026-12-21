@@ -1,5 +1,6 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
 import { MAX_PARTES, MOTIVO_IDS } from "../../shared/out-of-scope.ts";
+import { PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS } from "../../shared/pr-template.ts";
 import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -239,8 +240,38 @@ export function verifyPr(validacion, policy = {}) {
   if (!resumen) errores.push("pr.resumen vacío.");
   else if (resumen.length > 600) errores.push(`pr.resumen demasiado largo (${resumen.length} > 600 caracteres).`);
   const leaks = [...textFindings(titulo, "pr.titulo", { prose: true }), ...textFindings(resumen, "pr.resumen", { prose: true })];
+  const spec = policy?.prTemplateSpec;
+  if (spec) errores.push(...verifyPrSections(pr, spec, leaks));
   if (leaks.length) errores.push(`pr no es publicable: ${describeFindings(leaks)}.`);
   return { errores, avisos };
+}
+
+// With the repo's PR template: one section per `##` heading, same titles and order, short, no
+// headings of its own, and `seccionChecks` naming one of them. Leaks are added to `leaks`.
+export function verifyPrSections(pr, spec, leaks = []) {
+  const errores = [];
+  const secciones = Array.isArray(pr?.secciones) ? pr.secciones : null;
+  if (!secciones) return [`Falta \`pr.secciones\`: el repo pide su plantilla de PR (${spec.path}) con ${spec.headings.map((h) => `"${h}"`).join(", ")}.`];
+  const titulos = secciones.map((s) => String(s?.titulo ?? "").trim());
+  if (titulos.join("\u0000") !== spec.headings.join("\u0000")) {
+    errores.push(`\`pr.secciones\` no sigue la plantilla: esperaba ${spec.headings.map((h) => `"${h}"`).join(", ")} en ese orden y llegó ${titulos.map((h) => `"${h}"`).join(", ") || "nada"}.`);
+  }
+  let total = 0;
+  for (const s of secciones) {
+    const titulo = String(s?.titulo ?? "").trim();
+    const texto = String(s?.texto ?? "").trim();
+    total += texto.length;
+    if (!texto) errores.push(`pr.secciones "${titulo}": texto vacío.`);
+    else if (texto.length > PR_SECTION_MAX_CHARS + 100) errores.push(`pr.secciones "${titulo}": demasiado largo (${texto.length} > ${PR_SECTION_MAX_CHARS} caracteres).`);
+    if (/^#{1,2}\s/m.test(texto)) errores.push(`pr.secciones "${titulo}": no puede llevar encabezados \`#\` ni \`##\` dentro.`);
+    leaks.push(...textFindings(texto, `pr.secciones "${titulo}"`, { prose: true }));
+  }
+  if (total > PR_SECTIONS_MAX_CHARS + 200) errores.push(`pr.secciones demasiado largas en total (${total} > ${PR_SECTIONS_MAX_CHARS} caracteres).`);
+  const checks = String(pr?.seccionChecks ?? "").trim();
+  if (!spec.headings.includes(checks)) {
+    errores.push(`\`pr.seccionChecks\` debe ser el título exacto de una sección de la plantilla (llegó "${checks}").`);
+  }
+  return errores;
 }
 
 // Code-ish tokens that do not belong in the plain-language part of a question:

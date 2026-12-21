@@ -16,6 +16,13 @@
           "description": "Valida la política del repo antes de gastar tokens en el Tech Lead"
         },
         {
+          "id": "leer-plantilla-pr",
+          "label": "Plantilla del PR",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Lee la plantilla de PR del repo cuando su política lo pide (prTemplate)"
+        },
+        {
           "id": "tech-lead",
           "label": "Tech Lead",
           "kind": "agent",
@@ -70,6 +77,8 @@
       ],
       "edges": [
         { "from": "cargar-politica", "to": "tech-lead" },
+        { "from": "cargar-politica", "to": "leer-plantilla-pr", "label": "plantilla", "conditional": true },
+        { "from": "leer-plantilla-pr", "to": "tech-lead", "conditional": true },
         { "from": "tech-lead", "to": "verificar-handoff" },
         { "from": "verificar-handoff", "to": "tech-lead-fix", "label": "error", "conditional": true },
         { "from": "tech-lead-fix", "to": "verificar-handoff-2", "conditional": true },

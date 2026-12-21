@@ -56,7 +56,7 @@ export function makePreflightSchemas(Schema, shared) {
     // Optional so runs journaled before the ficha existed still decode on replay.
     ficha: Schema.optional(FichaSchema),
     // Title and summary of the PR the factory opens (published: the repo may be public).
-    pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+    pr: Schema.optional(shared.PrTextSchema),
     fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });
 
@@ -66,7 +66,7 @@ export function makePreflightSchemas(Schema, shared) {
     confirmables: Schema.Array(ConfirmableSchema),
     notas: Schema.Array(Schema.String),
     fuentesConsultadas: Schema.Array(Schema.String),
-    pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+    pr: Schema.optional(shared.PrTextSchema),
     fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });
 
