@@ -9,7 +9,7 @@ import { getRunDir, scopedArtifactPath, writeArtifact } from "./telemetry.ts";
 
 export const FINAL_SCHEMA_VERSION = 2;
 
-function readRunJson(rootRunId, relPath) {
+export function readRunJson(rootRunId, relPath) {
   try {
     const dir = getRunDir(rootRunId);
     const p = dir ? join(dir, relPath) : null;
@@ -69,7 +69,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -150,7 +150,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       pruebaNegativa: diffResult?.negativeTestStatus ?? null,
       ciVeredicto: ciResult?.verdict ?? null,
       ciRondas: ciResult?.rounds ?? null,
-      ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? iteration === 1 && ciResult.verdict === "passing" : null,
+      ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? // A review only sends back what CI had passed.
+          (iteration === 1 || Boolean(vuelta)) && ciResult.verdict === "passing" : null,
     },
     decisiones,
     // Files added to the plan during the run: why, and who approved each (juez, asesor or humano).
@@ -165,16 +166,26 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
           asientos: inspeccion.asientos,
           confirmados: inspeccion.confirmados,
           sinComprobar: inspeccion.sinComprobar,
+          aceptados: inspeccion.aceptados || [],
+          resueltos: inspeccion.resueltos || [],
           rebajados: inspeccion.rebajados,
           menores: inspeccion.menores,
           descartados: inspeccion.descartados,
         }
       : null,
+    // The round back to the Taller after 04: "hecha" (this report is about the fixed commit) or "fallida"
+    // (it never reached the PR: this report is about the commit that was reviewed). null: there was none.
+    vuelta: vuelta ? { estado: vuelta.estado, hallazgos: vuelta.hallazgos, commitAnterior: vuelta.commitAnterior, motivo: vuelta.motivo || null } : null,
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,
     avisos: validation?.avisos || [],
   };
+}
+
+// Did this round get as far as a commit on the PR?
+export function wasPublished(rootRunId, iteration) {
+  return Boolean(readArtifactJson(rootRunId, scopedArtifactPath("pr.json", { iteration }))?.commitSha);
 }
 
 // On a stop the child's result is gone: read what checks, draft-pr and wait-ci left on disk. A replay
@@ -199,5 +210,7 @@ export function writeFinalReport(args) {
     completedAt: (sameExit && previous.completedAt) || new Date().toISOString(),
   });
   writeArtifact(args.rootRunId, scopedArtifactPath("final.json", { iteration }), report);
+  // A fix round inside the run: the same report also where everyone looks first, unless another is there.
+  if (iteration > 1 && !readArtifactJson(args.rootRunId, "final.json")) writeArtifact(args.rootRunId, "final.json", report);
   return report;
 }

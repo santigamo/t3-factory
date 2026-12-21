@@ -323,7 +323,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
           `preguntar-ampliacion${suffix(n)}`,
           { returns: Schema.Boolean },
           Effect.sync(() => {
-            writeArtifact(rootRunId, scopedArtifactPath("ampliacion-pendiente.json", { iteration }), {
+            writeArtifact(rootRunId, "ampliacion-pendiente.json", {
               waitRunId: run.id,
               wait: `ampliar-alcance${suffix(n)}`,
               // A note only reaches the worker if it still has a turn to act on it.

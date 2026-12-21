@@ -5,6 +5,7 @@ import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "
 import { cn } from "@/lib/utils";
 import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
 import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
+import FindingsForm from "./FindingsForm.jsx";
 import ScopeForm, { ScopeItems } from "./ScopeForm.jsx";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
 
@@ -52,6 +53,7 @@ function Findings({ title, items }) {
             </div>
             <p className="mt-0.5 text-foreground/90">{h.escenario}</p>
             {h.comprobacion && <p className="text-muted-foreground">Comprobación: {h.comprobacion}</p>}
+            {h.nota && <p className="text-muted-foreground">Decisión: {h.nota}</p>}
           </li>
         ))}
       </ul>
@@ -115,6 +117,19 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       const v = r?.value && typeof r.value === "object" ? r.value : r;
       return v?.accion ? <p>{v.accion === "ampliar" ? "Se amplió el alcance." : "No se amplió."}{v.nota ? ` Nota: ${v.nota}` : ""}</p> : null;
     }
+    case "decidir-hallazgos": {
+      if (step.status === "waiting") return <FindingsForm run={run} wait={step.id} onSubmitted={onSubmitted} />;
+      const v = r?.value && typeof r.value === "object" ? r.value : r;
+      return <Lines items={(v?.decisiones || []).map((d) => `${d.id}: ${d.accion}${d.nota ? `. ${d.nota}` : ""}`)} />;
+    }
+    case "aplicar-decisiones":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          <Findings title="Vuelven al Taller" items={[...(r.confirmados || []), ...(r.sinComprobar || [])].filter((h) => (r.arreglar || []).some((a) => a.id === h.id))} />
+          <Findings title="Aceptados" items={r.aceptados} />
+        </div>
+      );
     case "juzgar-ampliacion":
       return r ? <ScopeItems items={r.items || []} /> : null;
     case "asesorar-ampliacion":
@@ -320,6 +335,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
               {a.id}: {a.ok ? `no leyó ${a.sinRevisar.join(", ")}` : `no respondió (${a.error})`}
             </p>
           ))}
+          <Findings title="Arreglados" items={r.resueltos} />
           <Findings title="Graves confirmados" items={r.confirmados} />
           <Findings title="Graves sin comprobar" items={r.sinComprobar} />
           {Array.isArray(r.menores) ? (

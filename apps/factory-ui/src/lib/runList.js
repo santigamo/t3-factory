@@ -29,6 +29,9 @@ const STEP_LABEL = {
   "preparar-inspeccion": "Preparar inspección",
   "review-panel": "Panel ciego",
   "filter-findings": "Comprobar y filtrar",
+  "preguntar-hallazgos": "Preparar pregunta",
+  "decidir-hallazgos": "Decidir hallazgos",
+  "aplicar-decisiones": "Aplicar decisiones",
 };
 
 
@@ -47,7 +50,7 @@ export function stepLabel(name) {
   if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
   if (CI_STEP_RE.test(name)) return "CI";
   if (/^(?:revisor|reintento)-/.test(name)) return "Panel ciego";
-  if (/^(?:re)?verificar-hallazgos-/.test(name)) return "Comprobar y filtrar";
+  if (/^(?:re)?verificar-(?:hallazgos|arreglos)-/.test(name)) return "Comprobar y filtrar";
   const expansion = EXPANSION_LABEL[name.replace(/-\d$/, "")];
   if (expansion) return expansion;
   return STEP_LABEL[name] || name;

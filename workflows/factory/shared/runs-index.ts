@@ -65,8 +65,9 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     prUrl: rowPr?.url ?? null,
     // "supervisor": the run stopped and its PR was finished and opened by hand (outcomes link).
     finishedBy: rowPr ? (byHand ? "supervisor" : "factory") : null,
+    vuelta: final?.vuelta?.estado ?? null,
     inspeccion: final?.inspeccion
-      ? { veredicto: final.inspeccion.veredicto, nivel: final.inspeccion.nivel, confirmados: final.inspeccion.confirmados.length, sinComprobar: final.inspeccion.sinComprobar.length, menores: final.inspeccion.menores }
+      ? { veredicto: final.inspeccion.veredicto, nivel: final.inspeccion.nivel, confirmados: final.inspeccion.confirmados.length, sinComprobar: final.inspeccion.sinComprobar.length, menores: final.inspeccion.menores, resueltos: (final.inspeccion.resueltos || []).length, aceptados: (final.inspeccion.aceptados || []).length }
       : null,
     ampliaciones: Array.isArray(final?.ampliaciones) ? final.ampliaciones.length : null,
     ciVerdict: final?.ci?.verdict ?? null,

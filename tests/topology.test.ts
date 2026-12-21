@@ -38,6 +38,14 @@ describe("topology coherence", () => {
     expect(missing).toEqual([]);
   });
 
+  test("every wait for a person is marked human: the server only shows those", () => {
+    const kinds = new Map((TOPOLOGY.stages || []).flatMap((s) => (s.steps || []).map((x) => [x.id, x.kind])));
+    for (const f of collectTsFiles(path.join(ROOT, "workflows/factory/stages"))) {
+      for (const m of fs.readFileSync(f, "utf8").matchAll(/\bwait\(\s*"([^"]+)"/g)) expect([m[1], kinds.get(m[1])]).toEqual([m[1], "human"]);
+    }
+    expect(kinds.get("decidir-hallazgos")).toBe("human");
+  });
+
   test("topology has unique stage and step IDs", () => {
     const stageIds = new Set();
     const stepIds = new Set();

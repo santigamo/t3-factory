@@ -425,6 +425,12 @@ class WholeReview(unittest.TestCase):
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H1"}]})
                 run = server.repair_truncated_checks({"runId": "x", "input": {"rootRunId": "root1", "iteration": 2}, "childSteps": [step()]})
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": [{"id": "H2"}]})
+                # Two rounds in one run: the step says which, or its stage's name when T3 cut the result.
+                kids = [{"runId": "c1", "parentWait": "review"}, {"runId": "c2", "parentWait": "review-r2"}]
+                two = [{**step(), "result": {"iteration": 2}}, {**step(), "result": "{cut", "childRunId": "c2"},
+                       {**step(), "result": "{cut", "childRunId": "c1"}, {**step(), "name": "aplicar-decisiones", "result": "{cut", "childRunId": "c1"}]
+                run = server.repair_truncated_checks({"runId": "root1", "children": kids, "childSteps": two})
+                self.assertEqual([s["result"]["menores"][0]["id"] for s in run["childSteps"]], ["H2", "H2", "H1", "H1"])
                 run = server.repair_truncated_checks({"runId": "other", "childSteps": [step()]})
                 self.assertEqual(run["childSteps"][0]["result"], {"menores": 1})
                 # The id comes from the run's input: it never leaves the runs folder.
@@ -477,6 +483,19 @@ class PausedSummary(unittest.TestCase):
         s = server.summarize_run(run)
         self.assertEqual([(st["id"], st["startedAt"]) for st in s["stages"]], [("preflight", "1"), ("implementation", "4"), ("validation", "5")])
         self.assertEqual(s["status"], "waiting")
+
+    def test_the_round_back_supersedes_the_first_review_unless_it_never_got_to_the_pr(self):
+        kid = lambda wf, at, wait=None, status="completed": {"workflow": wf, "startedAt": at, "status": status, "parentWait": wait or wf}
+        first = [kid("implementation", "2"), kid("validation", "3"), kid("review", "4")]
+        at = lambda kids, status: [c["startedAt"] for c in server._current_children(kids, status)]
+        back = [kid("implementation", "5", "implementation-r2")]
+        self.assertEqual(at(first + back, "waiting"), ["5"])
+        back += [kid("validation", "6", "validation-r2", "stopped")]
+        self.assertEqual(at(first + back, "stopped"), ["5", "6"])
+        self.assertEqual(at(first + back, "completed"), ["2", "3", "4"])
+        # Through the summary, which knows how the run ended.
+        run = {"runId": "r", "status": "completed", "input": {"project": "/x/repo", "task": "t"}, "steps": [], "children": first + back}
+        self.assertEqual([st["startedAt"] for st in server.summarize_run(run)["stages"]], ["2", "3", "4"])
 
     def test_running_child_points_at_its_running_step_not_an_old_failure(self):
         run = {"runId": "r", "status": "running", "input": {"project": "/x/repo", "task": "t"}, "steps": [],

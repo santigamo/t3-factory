@@ -56,10 +56,10 @@ const cut = (s, n) => (String(s || "").length > n ? `${String(s).slice(0, n - 1)
 
 // Every seat's findings in one list with ids. The seat is kept for the report but never shown to the
 // verifier. Pure: a replay gets the same ids.
-export function numberFindings(seats) {
+export function numberFindings(seats, prefix = "H") {
   return seats
     .flatMap((s) => (s.hallazgos || []).map((h) => ({ h, asiento: s.id })))
-    .map(({ h, asiento }, i) => ({ ...h, id: `H${i + 1}`, asiento }));
+    .map(({ h, asiento }, i) => ({ ...h, id: `${prefix}${i + 1}`, asiento }));
 }
 
 // Which ones are dropped and why: [{ id, motivo }]. Reads git, so it runs once, inside a step.
@@ -155,4 +155,44 @@ export function mergeVerdicts(hallazgos, verdicts) {
 export function reviewVerdict({ asientos, confirmados, sinComprobar, arbolIntacto }) {
   if (asientos.some((a) => !a.ok || a.sinRevisar.length) || !arbolIntacto) return "incompleta";
   return confirmados.length || sinComprobar.length ? "con_hallazgos" : "limpia";
+}
+
+// 04 -> 02. What goes back to the Taller by itself: confirmed in the code and fixable without touching the
+// design. The rest of what is open is for a person.
+export const forTaller = (r) => r.confirmados.filter((h) => !h.tocaDiseno);
+export const forPerson = (r) => [...r.confirmados.filter((h) => h.tocaDiseno), ...r.sinComprobar];
+
+// The person's word on each finding. Without one (nobody answered, a missing id, an acceptance without a
+// reason) it stays open: silence never closes a finding.
+export function applyDecisions(result, decisiones) {
+  const byId = new Map((decisiones || []).map((d) => [d.id, { accion: d.accion, nota: String(d.nota || "").trim() }]));
+  const arreglar = forTaller(result).map((h) => ({ id: h.id, nota: "" }));
+  const aceptados = [];
+  for (const h of forPerson(result)) {
+    const d = byId.get(h.id);
+    if (d?.accion === "arreglar") arreglar.push({ id: h.id, nota: d.nota });
+    else if (d?.accion === "aceptar" && d.nota) aceptados.push({ ...h, nota: d.nota });
+  }
+  const gone = new Set(aceptados.map((h) => h.id));
+  const next = {
+    ...result,
+    confirmados: result.confirmados.filter((h) => !gone.has(h.id)),
+    sinComprobar: result.sinComprobar.filter((h) => !gone.has(h.id)),
+    aceptados: [...result.aceptados, ...aceptados],
+    arreglar,
+  };
+  return { ...next, veredicto: reviewVerdict(next) };
+}
+
+// The second pass on what was sent to fix: only an explicit "resuelto", said once, closes a finding.
+export function mergeFixes(arreglados, respuestas) {
+  const out = { resueltos: [], confirmados: [], sinComprobar: [] };
+  for (const { nota, ...h } of arreglados) {
+    const r = respuestas.filter((x) => x.id === h.id);
+    const comprobacion = r.length === 1 ? cut(r[0].motivo, 500) : "nadie comprobó el arreglo";
+    if (r.length === 1 && r[0].estado === "resuelto") out.resueltos.push({ ...h, comprobacion });
+    else if (r.length === 1 && r[0].estado === "no_resuelto") out.confirmados.push({ ...h, comprobacion });
+    else out.sinComprobar.push({ ...h, comprobacion });
+  }
+  return out;
 }

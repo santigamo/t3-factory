@@ -6,9 +6,9 @@ import path from "node:path";
 import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel } from "../workflows/factory/stages/review/config.ts";
-import { batches, citationProblem, commitReader, dropReasons, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
+import { applyDecisions, batches, citationProblem, commitReader, dropReasons, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
-import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "../workflows/factory/stages/review/prompts.ts";
+import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
 import { makeReviewSchemas } from "../workflows/factory/stages/review/schemas.ts";
 import { buildFinalReport, mergeBlockers } from "../workflows/factory/shared/final.ts";
@@ -30,6 +30,11 @@ const REVIEW = {
     "2": { match: ["infra/**"], seats: [seat("uno"), seat("dos"), seat("tres")] },
   },
   verifier: model("juez"),
+};
+const roundPolicy = (s: any, fixRounds: number) => {
+  s.write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, fixRounds } }));
+  execFileSync("git", ["commit", "-qam", "policy"], { cwd: s.dir });
+  s.payload.publish.commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: s.dir }).toString().trim();
 };
 const SCENARIO = "Con a=2 la suma devuelve 3 y el informe enseña una cifra mala";
 
@@ -89,6 +94,8 @@ describe("the review policy", () => {
     bad((r) => (r.levels["2"].match = ["../x"]));
     bad((r) => (r.timeout = "soon"));
     bad((r) => (r.extra = 1));
+    for (const n of [2, -1, true, "1"]) bad((r) => (r.fixRounds = n));
+    for (const n of [0, 1]) validatePolicy({ review: { ...REVIEW, fixRounds: n } });
   });
   test("the level only goes up from what the Tech Lead proposed", () => {
     const lvl = (o: any) => chooseLevel(REVIEW, o).nivel;
@@ -248,7 +255,7 @@ describe("the filter", () => {
 });
 
 // The real workflow with fakes: agents answer from `reply(name, spec)`, steps run for real.
-function drive(payload: any, reply: (name: string, spec: any) => any, steps: any[] = []) {
+function drive(payload: any, reply: (name: string, spec: any) => any, steps: any[] = [], answer: any = null) {
   const log: { name: string; spec: any }[] = [];
   const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
   const run = (g: any): any => g[Symbol.iterator]().next().value;
@@ -258,6 +265,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     all: (list: any[]) => op(() => list.map(run)),
     sync: (f: any) => ({ run: f, *[Symbol.iterator]() { return f(); } }),
     try: ({ try: t }: any) => ({ run: t }),
+    promise: () => op(() => ({ ok: true, summary: {} })),
   };
   const T3 = {
     workflow: (_n: string, _o: any, body: any) => body,
@@ -268,9 +276,11 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     }),
     title: () => op(() => null),
     tags: () => op(() => null),
+    // Asked and frozen before it waits: `answer` sees what the person would.
+    wait: (name: string, spec: any) => op(() => (steps.push([`wait:${name}`, spec.timeout]), { value: typeof answer === "function" ? answer() : answer })),
     agent: { try: (name: string, spec: any) => op(() => (log.push({ name, spec }), reply(name, spec))) },
   };
-  const body = defineReviewWorkflow({ T3, Effect, schemas: {} }) as any;
+  const body = defineReviewWorkflow({ T3, Effect, Schema: {}, Option: { isNone: (x: any) => x.value === null }, schemas: {} }) as any;
   return { log, out: run(body(payload, { id: "child" })) };
 }
 const done = (value: any) => ({ outcome: "done", value });
@@ -357,6 +367,147 @@ describe("the stage", () => {
   });
 });
 
+describe("what goes back to the Taller", () => {
+  const h = (id: string, over = {}) => ({ ...finding(), id, asiento: "uno", tocaDiseno: false, ...over });
+  const base = { asientos: [{ ok: true, sinRevisar: [] }], arbolIntacto: true, aceptados: [], confirmados: [h("H1"), h("H2", { tocaDiseno: true })], sinComprobar: [h("H3")] };
+
+  test("local fixes go alone; the rest only with a person's word, and silence closes nothing", () => {
+    const ids = (r: any) => ({ arreglar: r.arreglar.map((a: any) => a.id), aceptados: r.aceptados.map((a: any) => a.id), abiertos: [...r.confirmados, ...r.sinComprobar].map((a: any) => a.id) });
+    expect(ids(applyDecisions(base, []))).toEqual({ arreglar: ["H1"], aceptados: [], abiertos: ["H1", "H2", "H3"] });
+    const d = (id: string, accion: string, nota = "") => ({ id, accion, nota });
+    const r = applyDecisions(base, [d("H2", "arreglar", "sin tocar la API"), d("H3", "aceptar", "ya se sabe")]);
+    expect(ids(r)).toEqual({ arreglar: ["H1", "H2"], aceptados: ["H3"], abiertos: ["H1", "H2"] });
+    expect([r.arreglar[1].nota, r.aceptados[0].nota]).toEqual(["sin tocar la API", "ya se sabe"]);
+    // No reason, not asked about, or left open.
+    expect(ids(applyDecisions(base, [d("H2", "aceptar", "  "), d("H1", "aceptar", "x"), d("H3", "dejar")]))).toEqual({ arreglar: ["H1"], aceptados: [], abiertos: ["H1", "H2", "H3"] });
+    const only = { ...base, confirmados: [h("H2", { tocaDiseno: true })], sinComprobar: [] };
+    expect(applyDecisions(only, [d("H2", "aceptar", "ok")]).veredicto).toBe("limpia");
+    expect(applyDecisions(only, []).veredicto).toBe("con_hallazgos");
+  });
+  test("only one explicit \"resuelto\" closes a fixed finding", () => {
+    const a = (id: string, estado: string) => ({ id, estado, motivo: "m" });
+    const r = mergeFixes(["H1", "H2", "H3", "H4", "H5"].map((id) => h(id, { nota: "n" })), [a("H1", "resuelto"), a("H2", "no_resuelto"), a("H3", "no_comprobable"), a("H5", "resuelto"), a("H5", "no_resuelto")]);
+    expect(r.resueltos.map((x: any) => x.id)).toEqual(["H1"]);
+    expect(r.confirmados.map((x: any) => x.id)).toEqual(["H2"]);
+    expect(r.sinComprobar.map((x: any) => x.id)).toEqual(["H3", "H4", "H5"]);
+  });
+  test("the Taller and the verifier get the person's decision", () => {
+    const one = h("H2", { nota: "SIN TOCAR LA API", comprobacion: "src/a.ts:2" });
+    const brief = reviewFixFinding([one, h("H1")], "abc123");
+    for (const s of ["[H2]", "[H1]", SCENARIO, "abc123", "vinculante): SIN TOCAR LA API", "sin quitar ni relajar tests"]) expect(brief).toContain(s);
+    const check = buildFixCheckPrompt({ factsPath: "/f" }, [one], "PREV", { checkout: { path: "/wt", baseSha: "b" }, publish: { commitSha: "NEXT" } });
+    for (const s of ["git -C '/wt' diff PREV NEXT", "SIN TOCAR LA API", '"id": "H2"']) expect(check).toContain(s);
+    expect(check).not.toContain("asiento");
+  });
+});
+
+describe("the stage with a round back", () => {
+  const verdict = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m", ...over });
+  function start(fixRounds: number, veredictos: any[], n = veredictos.length, answer: any = null) {
+    const s = setup();
+    roundPolicy(s, fixRounds);
+    const steps: any[] = [];
+    const r = drive(s.payload, (name) => (name === "revisor-uno" ? done({ hallazgos: Array.from({ length: n }, () => finding()), sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos }) : clean), steps, typeof answer === "function" ? () => answer(s) : answer);
+    const art = (rel: string) => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts", rel), "utf8"));
+    return { ...s, ...r, steps, names: steps.map(([k]) => k), art };
+  }
+  test("without fixRounds it only reports, and asks nobody", () => {
+    const r = start(0, [verdict("H1", { tocaDiseno: true })]);
+    expect(r.names).toEqual(["preparar-inspeccion", "review-panel", "filter-findings"]);
+    expect(r.out.arreglar).toEqual([]);
+  });
+  test("what is confirmed and local goes back without asking", () => {
+    const r = start(1, [verdict("H1")]);
+    expect(r.names).toEqual(["preparar-inspeccion", "review-panel", "filter-findings", "aplicar-decisiones"]);
+    expect(r.out).toMatchObject({ arreglar: [{ id: "H1" }], veredicto: "con_hallazgos", menores: 0, descartados: 0 });
+    // review.json keeps its lists: the counts of the result do not replace them.
+    expect(r.art("review.json")).toMatchObject({ arreglar: [{ id: "H1" }], menores: [], descartados: [] });
+  });
+  test("design and doubts wait for a person, who sees them written down first", () => {
+    let seen: any = null;
+    const r = start(1, [verdict("H1"), verdict("H2", { tocaDiseno: true }), verdict("H3", { veredicto: "no_comprobable" })], 3, (s: any) => {
+      seen = JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/hallazgos-pendientes.json"), "utf8"));
+      const events = fs.readFileSync(path.join(s.home, "factory-runs/root1/events.jsonl"), "utf8");
+      expect(events).toContain("review.archived");
+      return { decisiones: [{ id: "H2", accion: "aceptar", nota: "se queda así" }, { id: "H3", accion: "arreglar", nota: "con un test" }] };
+    });
+    expect(seen).toMatchObject({ waitRunId: "child", wait: "decidir-hallazgos", hallazgos: [{ id: "H2" }, { id: "H3" }], seArreglanSolos: ["H1"] });
+    expect(r.steps.find(([k]: any) => k === "wait:decidir-hallazgos")[1]).toBe("2 days");
+    expect(r.out.arreglar).toEqual([{ id: "H1", nota: "" }, { id: "H3", nota: "con un test" }]);
+    expect(r.out.aceptados).toMatchObject([{ id: "H2", nota: "se queda así" }]);
+    expect(r.art("review.json").aceptados).toHaveLength(1);
+  });
+  test("nobody answers in time: those stay open and the rest is fixed", () => {
+    const r = start(1, [verdict("H1"), verdict("H2", { tocaDiseno: true })]);
+    expect(r.names).toContain("wait:decidir-hallazgos");
+    expect(r.out.arreglar.map((a: any) => a.id)).toEqual(["H1"]);
+    expect(r.out.confirmados.map((a: any) => a.id)).toEqual(["H1", "H2"]);
+  });
+  test("a review with a hole does not go back", () => {
+    const s = setup();
+    roundPolicy(s, 1);
+    const r = drive(s.payload, (name) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [verdict("H1")] }) : { outcome: "failed", reason: "x" }));
+    expect(r.out).toMatchObject({ veredicto: "incompleta", arreglar: [] });
+  });
+
+  // The same repo with a second commit on top: the fix.
+  function second(over: any = {}, change = (s: any) => s.write("src/a.ts", "export const a = 1;\nexport const total = a + 2;\n")) {
+    const s = setup();
+    roundPolicy(s, 1);
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: s.dir }).toString().trim();
+    const commitAnterior = g("rev-parse", "HEAD");
+    change(s);
+    g("add", "-A");
+    g("commit", "-qm", "fix");
+    const f = (id: string, asiento: string) => ({ ...finding(), id, asiento, comprobacion: "c", tocaDiseno: false });
+    const segunda = { commitAnterior, nivel: 1, arreglados: [f("H1", "dos")], confirmados: [f("H7", "uno")], sinComprobar: [], aceptados: [{ ...f("H8", "uno"), nota: "así" }], ...over };
+    const changedPaths = g("diff", "--name-only", s.payload.checkout.baseSha, "HEAD").split("\n");
+    const payload = { ...s.payload, iteration: 2, changedPaths, publish: { commitSha: g("rev-parse", "HEAD"), prNumber: 5 }, segunda };
+    return { ...s, payload, commitAnterior };
+  }
+  const fixed = (estado: string) => done({ arreglos: [{ id: "H1", estado, motivo: "m" }] });
+  test("the second pass asks who found it about the fix alone, and the verifier whether it is fixed", () => {
+    const s = second();
+    const steps: any[] = [];
+    const { log, out } = drive(s.payload, (name) => (name === "verificar-arreglos-1" ? fixed("resuelto") : clean), steps);
+    expect(log.map((l) => l.name)).toEqual(["revisor-dos", "verificar-arreglos-1"]);
+    expect(log[1].spec.model.model).toBe("juez");
+    for (const l of log) expect(l.spec.brief).toContain(`diff ${s.commitAnterior} ${s.payload.publish.commitSha}`);
+    expect(steps[0][1]).toMatchObject({ desde: s.commitAnterior, rutas: ["src/a.ts"], fixRounds: 0 });
+    expect(out).toMatchObject({ iteration: 2, veredicto: "con_hallazgos", resueltos: [{ id: "H1" }], aceptados: [{ id: "H8" }], arreglar: [] });
+    // What nobody sent to fix is still open, and nothing goes back twice.
+    expect(out.confirmados.map((h: any) => h.id)).toEqual(["H7"]);
+    expect(steps.map(([k]) => k)).not.toContain("aplicar-decisiones");
+    expect(JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/iter-2/review.json"), "utf8")).resueltos).toHaveLength(1);
+  });
+  test("everything fixed is clean; a fix nobody could vouch for is not", () => {
+    const run = (reply: any) => drive(second({ confirmados: [] }).payload, (name) => (name.includes("arreglos") ? reply : clean));
+    expect(run(fixed("resuelto")).out.veredicto).toBe("limpia");
+    expect(run(fixed("no_resuelto")).out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "H1" }] });
+    const silent = run({ outcome: "failed", reason: "x" });
+    expect(silent.log.map((l) => l.name)).toContain("reverificar-arreglos-1");
+    expect(silent.out).toMatchObject({ veredicto: "con_hallazgos", sinComprobar: [{ id: "H1" }] });
+  });
+  test("what the fix itself breaks is found under another letter", () => {
+    const s = second({ confirmados: [] });
+    const { out } = drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 2;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("resuelto")));
+    expect(out.confirmados.map((h: any) => h.id)).toEqual(["S1"]);
+  });
+  test("code the fix removed can be cited: it was in the reviewed commit, not in the base", () => {
+    const s = second({ confirmados: [] });
+    const { out } = drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 1;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("resuelto")));
+    expect([out.confirmados.map((h: any) => h.id), out.descartados]).toEqual([["S1"], 0]);
+  });
+  test("a fix that raises the level gets the whole panel on the whole change", () => {
+    const s = second({}, (x) => x.write("infra/main.tf", "resource {}\n"));
+    const steps: any[] = [];
+    const { log } = drive(s.payload, (name) => (name.includes("arreglos") ? fixed("resuelto") : clean), steps);
+    expect(log.filter((l) => l.name.startsWith("revisor")).map((l) => l.name)).toEqual(["revisor-uno", "revisor-dos", "revisor-tres"]);
+    expect(steps[0][1]).toMatchObject({ nivel: 2, desde: null });
+    expect(log[0].spec.brief).not.toContain("SEGUNDA PASADA");
+  });
+});
+
 describe("what it means for the merge", () => {
   const pr = { number: 5, commitSha: "c" };
   const ok = { veredicto: "limpia", nivel: 1, motivos: [], commitSha: "c", asientos: [{ id: "uno", ok: true, sinRevisar: [] }], confirmados: [], sinComprobar: [], rebajados: [], menores: 0, descartados: 0, arbolIntacto: true };
@@ -382,9 +533,12 @@ describe("what it means for the merge", () => {
     expect(f.inspeccion.rebajados).toHaveLength(1);
     expect(f.inspeccion).toMatchObject({ veredicto: "limpia", menores: 1, descartados: 0, commitSha: "c" });
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed" }).inspeccion).toBeNull();
-    const src = fs.readFileSync(path.join(import.meta.dir, "../workflows/factory.ts"), "utf8");
-    expect(src).toContain("arregloChecks, inspeccion }),");
-    expect(src).toContain("if (politica.inspeccion && val.value.publish) {");
+    // What a person accepted and what a fix closed travel with it; so does the round itself.
+    const two = buildFinalReport({ rootRunId: "r", iteration: 2, estado: "ci_passed", preflight: { politica: { inspeccion: true } }, validation: { ci: { verdict: "passing", rounds: 1 } }, inspeccion: { ...ok, aceptados: [finding()], resueltos: [finding()] }, vuelta: { estado: "hecha", hallazgos: ["H1"], commitAnterior: "b" } });
+    expect([two.inspeccion.aceptados.length, two.inspeccion.resueltos.length]).toEqual([1, 1]);
+    expect(two.vuelta).toEqual({ estado: "hecha", hallazgos: ["H1"], commitAnterior: "b", motivo: null });
+    expect(two.senales.ciVerdeALaPrimera).toBe(true);
+    expect(f.vuelta).toBeNull();
   });
   test("the UI shows the stage once it ran, and hides it in repos without review", () => {
     const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
@@ -422,6 +576,11 @@ describe("what it means for the merge", () => {
     for (const k of Object.keys(out.asientos[0])) expect(m.ReviewResultSchema.f.asientos.f).toHaveProperty(k);
     for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
     for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
-    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual(Object.keys(payload).sort());
+    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "segunda"].sort());
+    expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "sinComprobar"]);
+    expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");
+    expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["id", "nota"]);
+    expect(Object.keys(m.FixCheckSchema.f.arreglos.f).sort()).toEqual(["estado", "id", "motivo"]);
+    expect(Object.keys(m.FindingDecisionsSchema.f.decisiones.f).sort()).toEqual(["accion", "id", "nota"]);
   });
 });

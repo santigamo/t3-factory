@@ -2,7 +2,7 @@
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { BUILTIN_LENSES, isLensFile } from "./lenses.ts";
 
-const REVIEW_KEYS = new Set(["levels", "verifier", "timeout"]);
+const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds"]);
 const LEVEL_KEYS = new Set(["match", "maxLines", "seats"]);
 const SEAT_KEYS = new Set(["id", "model", "lenses"]);
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
@@ -17,6 +17,7 @@ export function validateReview(review, source, isValidModelChoice) {
   keys(review, REVIEW_KEYS, "la raíz");
   if (!isValidModelChoice(review.verifier)) throw bad("necesita verifier (instanceId y model): quien comprueba los hallazgos en el código");
   if (review.timeout !== undefined && !/^[1-9]\d? minutes$/.test(review.timeout)) throw bad('timeout debe ser como "20 minutes" (máximo 99)');
+  if (review.fixRounds !== undefined && review.fixRounds !== 0 && review.fixRounds !== 1) throw bad("fixRounds debe ser 0 (solo informa) o 1 (una vuelta al Taller)");
   if (!plain(review.levels)) throw bad("necesita levels");
   keys(review.levels, new Set(["0", "1", "2"]), "levels");
   for (const n of ["1", "2"]) if (!review.levels[n]) throw bad(`necesita levels["${n}"]`);

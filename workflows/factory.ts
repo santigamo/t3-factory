@@ -1,17 +1,19 @@
 // Software Factory — main composition (hot-reloaded by T3 Code).
 // Stations run here: preflight → implementation → validation (up to a draft PR with CI green) → review
-// (a panel that reads the published commit, only when the repo's policy has `review`).
+// (a panel that reads the published commit, only when the repo's policy has `review`), and once back from
+// review to implementation when the policy allows a fix round.
 // Staging and production belong to whoever supervises the run (reads artifacts/final.json).
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
 import { makeSchemas } from "./factory/schemas.ts";
 import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
-import { writeFinalReport } from "./factory/shared/final.ts";
+import { wasPublished, writeFinalReport } from "./factory/shared/final.ts";
 import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
 import { checksFixFinding, keepNegativeTest } from "./factory/stages/validation/checks.ts";
+import { reviewFixFinding } from "./factory/stages/review/prompts.ts";
 import { defineReviewWorkflow } from "./factory/stages/review/workflow.ts";
 import { defineValidationWorkflow } from "./factory/stages/validation/workflow.ts";
 
@@ -53,7 +55,7 @@ function archiveAtClose(rootRunId, runId, exit) {
   });
 }
 
-function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = () => true, formatStop }) {
+function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = () => true, formatStop, event = "factory.stopped" }) {
   return Effect.gen(function* () {
     const res = yield* T3.invoke(name, wf, payload);
     if (res.outcome !== "completed" || !accept(res.value)) {
@@ -63,7 +65,7 @@ function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = 
           ? `detenido en ${label}`
           : `${label} ${res.outcome}: ${res.reason}`;
       yield* Effect.sync(() =>
-        appendEventOnce(rootRunId, `${runId}:stopped:${stage}`, "factory.stopped", { stage, reason }),
+        appendEventOnce(rootRunId, `${runId}:stopped:${stage}`, event, { stage, reason }),
       );
       // A stage that completed but was not accepted (out of scope) still hands its result to the final report.
       return { ok: false, reason, value: res.outcome === "completed" ? res.value : undefined };
@@ -110,131 +112,183 @@ T3.workflow(
       });
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
 
-    // 02 · Taller (implementation)
-    // The plan in force: the Taller may widen its scope (policy `scopeExpansion`).
-    let politica = pre.value.politica;
-    const implPayload = {
-      project: payload.project,
-      task: payload.task,
-      rootRunId,
-      iteration,
-      politica,
-      validacion: pre.value.validacion,
-      revision: pre.value.revision,
-      ...(payload.advisorModel ? { advisorModel: payload.advisorModel } : {}),
-    };
-    let impl = yield* runStage(
-      "implementation",
-      implementation,
-      { ...implPayload, resumeWorktree: iteration > 1 },
-      { rootRunId, runId: run.id, stage: "implementation", label: "Taller" },
-    );
-    if (!impl.ok) return yield* stopWith("implementation", impl.reason);
-    politica = impl.value.politica || politica;
-    // The worker's turns are the costliest: freeze them before checks and a CI wait that can be long.
-    yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation`, event: "implementation.archived" });
+    // 02 · Taller and 03 · Pruebas. The first round and the fix round after 04 go through here: `sfx`
+    // keeps their stages apart in T3's journal. `politica` is the plan in force: the Taller may widen it.
+    const tallerYPruebas = ({ it, sfx = "", politica: plan, implExtra = {}, valExtra = {}, previa = null }) =>
+      Effect.gen(function* () {
+        let politica = plan;
+        const event = sfx ? "factory.rework_failed" : "factory.stopped";
+        const at = (stage, label) => ({ rootRunId, runId: run.id, stage: `${stage}${sfx}`, label, event });
+        const implPayload = {
+          project: payload.project,
+          task: payload.task,
+          rootRunId,
+          iteration: it,
+          validacion: pre.value.validacion,
+          revision: pre.value.revision,
+          ...(payload.advisorModel ? { advisorModel: payload.advisorModel } : {}),
+          ...implExtra,
+        };
+        let impl = yield* runStage(`implementation${sfx}`, implementation, { resumeWorktree: it > 1, ...implPayload, politica }, at("implementation", "Taller"));
+        if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica };
+        politica = impl.value.politica || politica;
+        // The negative test of an earlier round is still in the worktree: keep it if this one forgot it.
+        if (previa) impl = { ...impl, value: keepNegativeTest(impl.value, previa) };
+        // The worker's turns are the costliest: freeze them before checks and a CI wait that can be long.
+        yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation${sfx}`, event: "implementation.archived" });
 
-    // 03 · Pruebas (validation: local checks, then a draft PR and its CI)
-    const valPayload = (implValue, attempt) => ({
-      project: payload.project,
-      task: payload.task,
-      rootRunId,
-      iteration,
-      politica,
-      implementation: implValue,
-      ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
-      ...(attempt > 1 ? { attempt } : {}),
-    });
-    let val = yield* runStage("validation", validation, valPayload(impl.value, 1), {
-      rootRunId,
-      runId: run.id,
-      stage: "validation",
-      label: "Pruebas",
-    });
-    if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout });
+        // 03 · Pruebas (validation: local checks, then a draft PR and its CI)
+        const valPayload = (implValue, attempt) => ({
+          project: payload.project,
+          task: payload.task,
+          rootRunId,
+          iteration: it,
+          politica,
+          implementation: implValue,
+          ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
+          ...(attempt > 1 ? { attempt } : {}),
+          ...valExtra,
+        });
+        let val = yield* runStage(`validation${sfx}`, validation, valPayload(impl.value, 1), at("validation", "Pruebas"));
+        if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, checkout: impl.value.checkout };
 
-    // A check failed twice: back to the Taller once, in the same worktree, with the check's log, and
-    // Pruebas again. Nothing was published yet (checks run before draft-pr).
-    let arregloChecks = null;
-    if (val.value.status === "checks_failed") {
-      arregloChecks = { command: val.value.arreglar?.command || "?" };
-      yield* Effect.sync(() =>
-        appendEventOnce(rootRunId, `${run.id}:checks.fix`, "factory.checks_fix", { iteration, command: arregloChecks.command }),
-      );
-      const first = impl.value;
-      const firstFingerprint = val.value.fingerprintAfter;
-      impl = yield* runStage(
-        "implementation-fix",
-        implementation,
-        { ...implPayload, politica, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })] },
-        { rootRunId, runId: run.id, stage: "implementation", label: "Taller (arreglo de checks)" },
-      );
-      if (!impl.ok) return yield* stopWith("implementation", impl.reason, { checkout: first.checkout, arregloChecks });
-      politica = impl.value.politica || politica;
-      // The negative test written in the first pass is still in the worktree: keep it if the fix forgot it.
-      impl = { ...impl, value: keepNegativeTest(impl.value, first) };
-      yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
-      // The Taller judged the failure not its doing: if the same check fails again on the untouched
-      // worktree the run pauses, it does not stop.
-      const ajeno = impl.value.worker?.checkAjeno === true;
-      if (ajeno) arregloChecks = { ...arregloChecks, ajeno: true };
-      const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};
-      val = yield* runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...ajenoPayload }, {
-        rootRunId,
-        runId: run.id,
-        stage: "validation",
-        label: "Pruebas (tras el arreglo)",
+        // A check failed twice: back to the Taller once, in the same worktree, with the check's log, and
+        // Pruebas again. Nothing was published yet (checks run before draft-pr).
+        let arregloChecks = null;
+        if (val.value.status === "checks_failed") {
+          arregloChecks = { command: val.value.arreglar?.command || "?" };
+          yield* Effect.sync(() =>
+            appendEventOnce(rootRunId, `${run.id}:checks.fix${sfx}`, "factory.checks_fix", { iteration: it, command: arregloChecks.command }),
+          );
+          const first = impl.value;
+          const firstFingerprint = val.value.fingerprintAfter;
+          impl = yield* runStage(
+            `implementation-fix${sfx}`,
+            implementation,
+            { ...implPayload, politica, resumeWorktree: true, attempt: 2, findings: [...(implExtra.findings || []), checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })] },
+            at("implementation", "Taller (arreglo de checks)"),
+          );
+          if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica, checkout: first.checkout, arregloChecks };
+          politica = impl.value.politica || politica;
+          impl = { ...impl, value: keepNegativeTest(impl.value, first) };
+          yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix${sfx}`, event: "implementation.archived" });
+          // The Taller judged the failure not its doing: if the same check fails again on the untouched
+          // worktree the run pauses, it does not stop.
+          const ajeno = impl.value.worker?.checkAjeno === true;
+          if (ajeno) arregloChecks = { ...arregloChecks, ajeno: true };
+          const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};
+          val = yield* runStage(`validation-fix${sfx}`, validation, { ...valPayload(impl.value, 2), ...ajenoPayload }, at("validation", "Pruebas (tras el arreglo)"));
+          if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, checkout: impl.value.checkout, arregloChecks };
+          // Said "not my doing" but changed the worktree anyway: the report says what happened, not what it claimed.
+          if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };
+        }
+        return { ok: true, impl: impl.value, val: val.value, politica, arregloChecks };
       });
-      if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout, arregloChecks });
-      // Said "not my doing" but changed the worktree anyway: the report says what happened, not what it claimed.
-      if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };
-    }
-    // The run is about its PR: link it so T3 shows it on the run.
-    if (val.value.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.value.publish.prUrl);
 
     // 04 · Inspección: reads what was published and changes nothing. Open findings block the merge.
-    let inspeccion = null;
-    if (politica.inspeccion && val.value.publish) {
-      const rev = yield* runStage(
-        "review",
+    const inspeccionar = (ronda, it, sfx = "", segunda = null) =>
+      runStage(
+        `review${sfx}`,
         review,
         {
           project: payload.project,
           task: payload.task,
           rootRunId,
-          iteration,
-          politica,
-          checkout: impl.value.checkout,
-          publish: val.value.publish,
-          changedPaths: val.value.diff.changedPaths,
+          iteration: it,
+          politica: ronda.politica,
+          checkout: ronda.impl.checkout,
+          publish: ronda.val.publish,
+          changedPaths: ronda.val.diff.changedPaths,
           decisiones: (pre.value.revision?.decisiones || []).map((d) => ({ pregunta: d.pregunta, respuesta: d.respuesta, nota: d.nota || "" })),
+          ...(segunda ? { segunda } : {}),
         },
-        { rootRunId, runId: run.id, stage: "review", label: "Inspección" },
+        { rootRunId, runId: run.id, stage: `review${sfx}`, label: "Inspección" },
       );
-      if (!rev.ok) return yield* stopWith("review", rev.reason, { preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks });
+    // What the final report needs from a round, finished or not.
+    const partes = (r, it) => ({
+      iteration: it,
+      preflight: { ...pre.value, politica: r.politica },
+      checkout: r.impl?.checkout || r.checkout,
+      ...(r.val ? { validation: r.val } : {}),
+      arregloChecks: r.arregloChecks || null,
+    });
+
+    let ronda = yield* tallerYPruebas({ it: iteration, politica: pre.value.politica });
+    if (!ronda.ok) return yield* stopWith(ronda.stage, ronda.reason, partes(ronda, iteration));
+    let it = iteration;
+    let inspeccion = null;
+    let vuelta = null;
+    if (ronda.politica.inspeccion && ronda.val.publish) {
+      const rev = yield* inspeccionar(ronda, iteration);
+      if (!rev.ok) return yield* stopWith("review", rev.reason, partes(ronda, iteration));
       inspeccion = rev.value;
+
+      // 04 -> 02, once: what the review confirmed goes back to the Taller, on the same branch and PR, and
+      // a second pass looks at the fix only.
+      const ids = new Map((inspeccion.arreglar || []).map((a) => [a.id, a.nota || ""]));
+      if (ids.size) {
+        const abiertos = [...inspeccion.confirmados, ...inspeccion.sinComprobar];
+        const enviados = abiertos.filter((h) => ids.has(h.id)).map((h) => (ids.get(h.id) ? { ...h, nota: ids.get(h.id) } : h));
+        const anterior = ronda.val.publish;
+        vuelta = { hallazgos: enviados.map((h) => h.id), commitAnterior: anterior.commitSha };
+        yield* Effect.sync(() => appendEventOnce(rootRunId, `${run.id}:rework`, "factory.rework", { iteration: it + 1, hallazgos: vuelta.hallazgos }));
+        const nueva = yield* tallerYPruebas({
+          it: iteration + 1,
+          sfx: "-r2",
+          politica: ronda.politica,
+          previa: ronda.impl,
+          implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha)] },
+          valExtra: { diffBase: ronda.impl.checkout.baseSha, expectedHead: anterior.commitSha, prPrevio: { number: anterior.prNumber, ...(anterior.bodySha ? { bodySha: anterior.bodySha } : {}) } },
+        });
+        if (!nueva.ok) {
+          // Whether the fix reached the PR decides what the run is about: the delivery that was reviewed,
+          // still there with its findings open, or a new commit that did not pass.
+          const publicado = yield* T3.step("vuelta-publicada", { returns: Schema.Boolean }, Effect.sync(() => wasPublished(rootRunId, iteration + 1)));
+          vuelta = { ...vuelta, estado: "fallida", motivo: `${nueva.stage}: ${nueva.reason}` };
+          if (publicado) return yield* stopWith(nueva.stage, nueva.reason, { ...partes(nueva, iteration + 1), vuelta });
+        } else {
+          it = iteration + 1;
+          vuelta = { ...vuelta, estado: "hecha" };
+          const primera = inspeccion;
+          // A check fixed in the first round is still something this run did.
+          ronda = { ...nueva, arregloChecks: nueva.arregloChecks || ronda.arregloChecks };
+          const rev2 = yield* inspeccionar(ronda, it, "-r2", {
+            commitAnterior: anterior.commitSha,
+            nivel: primera.nivel,
+            arreglados: enviados,
+            confirmados: primera.confirmados.filter((h) => !ids.has(h.id)),
+            sinComprobar: primera.sinComprobar.filter((h) => !ids.has(h.id)),
+            aceptados: primera.aceptados || [],
+          });
+          if (!rev2.ok) return yield* stopWith("review", rev2.reason, { ...partes(ronda, it), vuelta });
+          inspeccion = rev2.value;
+        }
+      }
     }
+    const { impl, val, politica, arregloChecks } = ronda;
+    // The run is about its PR: link it so T3 shows it on the run.
+    if (val.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.publish.prUrl);
 
     yield* Effect.sync(() =>
       appendEventOnce(rootRunId, `${run.id}:completed`, "factory.completed", {
-        iteration,
-        estado: val.value.status,
-        branch: impl.value.checkout.branch,
-        changedPaths: val.value.diff.changedPaths,
-        pr: val.value.publish?.prUrl || null,
+        iteration: it,
+        estado: val.status,
+        branch: impl.checkout.branch,
+        changedPaths: val.diff.changedPaths,
+        pr: val.publish?.prUrl || null,
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks, inspeccion }),
+      writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 
     return {
-      estado: val.value.status,
+      estado: val.status,
       final,
-      checkout: impl.value.checkout,
-      worker: impl.value.worker,
-      validation: val.value,
+      checkout: impl.checkout,
+      worker: impl.worker,
+      validation: val,
     };
   }),
 );

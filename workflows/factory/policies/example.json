@@ -51,7 +51,8 @@
       ] }
     },
     "verifier": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]},
-    "timeout": "20 minutes"
+    "timeout": "20 minutes",
+    "fixRounds": 1
   },
   "riskRules": [
     {

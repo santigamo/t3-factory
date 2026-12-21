@@ -5,9 +5,10 @@
 // (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
 import { execFileSync } from "node:child_process";
 import { buildTemplateBody } from "../../shared/pr-template.ts";
+import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { git, gitBuf, gitTry, splitNullPaths } from "../../shared/git.ts";
+import { git, gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
 import { describeFindings, diffFindings, sensitivePathFindings, textFindings } from "../../shared/publish-guard.ts";
 
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
@@ -58,6 +59,34 @@ export function publishedTextFindings({ title, summary, branch, body }) {
     ...textFindings(branch, "nombre de la rama"),
   ];
 }
+
+// Paths that differ from `ref`, whether already committed on top of it (a replay) or still in the tree.
+export function changedSince(cwd, ref) {
+  return [...new Set([...splitNullPaths(gitBuf(cwd, ["diff", "--name-only", "-z", "--no-renames", ref, "--"], 30000)), ...listUntrackedPaths(cwd)])].sort();
+}
+
+const bodyHash = (text) => createHash("sha256").update(String(text || "").replace(/\r\n/g, "\n").trim()).digest("hex").slice(0, 16);
+
+// A fix round goes to the PR the run already opened: it must still be open and carry only our commits.
+// Read before pushing, so nothing lands on a branch somebody merged, closed or continued.
+export function assertSamePr({ gh, prNumber, shas }) {
+  const pr = JSON.parse(gh(["pr", "view", String(prNumber), "--json", "state,headRefOid"]));
+  if (String(pr.state).toUpperCase() !== "OPEN") throw new Error(`El PR #${prNumber} ya no está abierto (${String(pr.state).toLowerCase()}): no se publica el arreglo.`);
+  if (!shas.includes(pr.headRefOid)) throw new Error(`Alguien empujó al PR #${prNumber} (${String(pr.headRefOid).slice(0, 12)}): no se publica el arreglo.`);
+}
+
+// The description of a fix round replaces the previous one only if nobody edited it since. Best effort.
+export function refreshPrBody({ gh, prNumber, previousHash, body }) {
+  try {
+    if (!previousHash || bodyHash(JSON.parse(gh(["pr", "view", String(prNumber), "--json", "body"])).body) !== previousHash) return false;
+    gh(["pr", "edit", String(prNumber), "--body-file", "-"], body);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export { bodyHash };
 
 // Commit this iteration's verified change on top of `expectedHead`. Staging happens in a private
 // index, so a failure or a crash before the commit leaves the worktree's own index as it was (the
@@ -168,7 +197,7 @@ function prNumberOf(url) {
 }
 
 // The open PR from `branch` into `base`, or a new draft. Never creates a second PR on the branch.
-export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remoteSha, wait = sleepMs }) {
+export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remoteSha, wait = sleepMs, mustExist = null }) {
   const findOpen = () => {
     const list = JSON.parse(gh(["pr", "list", "--head", branch, "--base", base, "--state", "open", "--json", "number,url,headRefOid,isDraft"]) || "[]");
     return Array.isArray(list) && list.length ? list[0] : null;
@@ -187,6 +216,7 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
     }
     return { number: pr.number, url: pr.url, draft: Boolean(pr.isDraft), reused: true };
   }
+  if (mustExist) throw new Error(`El PR #${mustExist} dejó de estar abierto: no se abre otro.`);
   const url = gh(["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", "-"], body).trim().split("\n").pop();
   const number = prNumberOf(url);
   if (!number) throw new Error(`gh pr create no devolvió la URL del PR: ${url.slice(0, 200)}`);

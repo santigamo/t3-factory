@@ -11,6 +11,7 @@ import { defineImplementationWorkflow } from "../workflows/factory/stages/implem
 import { expandPolitica } from "../workflows/factory/stages/implementation/scope-expansion.ts";
 import { applyPolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { definePreflightWorkflow } from "../workflows/factory/stages/preflight/workflow.ts";
+import { bodyHash } from "../workflows/factory/stages/validation/publish.ts";
 import { defineValidationWorkflow } from "../workflows/factory/stages/validation/workflow.ts";
 
 // --- doubles -------------------------------------------------------------------------------------
@@ -38,14 +39,18 @@ async function run(it: any) {
   return r.value;
 }
 
-function makeT3(handlers: { agent?: (name: string, spec: any) => any; sleep?: () => any } = {}) {
+// `journaled`: results by step name. A step found there is not run again, as on a replay.
+function makeT3(handlers: { agent?: (name: string, spec: any) => any; journaled?: Map<string, any> } = {}) {
+  const saved = handlers.journaled;
+  const keep = (name: string, v: any) => (saved?.set(name, v), v);
   const defined: Record<string, any> = {};
   const log: string[] = [];
   const T3: any = {
     workflow: (name: string, _o: any, fn: any) => ((defined[name] = fn), { name, fn }),
     title: () => op(null),
     tags: () => op(null),
-    step: (name: string, _o: any, eff: any) => (log.push(name), eff.runAsync ? ({ *[Symbol.iterator]() { return journal(yield eff.runAsync()); } }) : op(journal(eff.run()))),
+    step: (name: string, _o: any, eff: any) =>
+      saved?.has(name) ? op(saved.get(name)) : (log.push(name), eff.runAsync ? ({ *[Symbol.iterator]() { return keep(name, journal(yield eff.runAsync())); } }) : op(keep(name, journal(eff.run())))),
     stop: (why: string) => ({ *[Symbol.iterator]() { throw new Error(`STOP ${why}`); } }),
     wait: () => op(null),
     sleep: () => ({ *[Symbol.iterator]() { throw new Error("HALT"); } }),
@@ -265,6 +270,102 @@ describe("Pruebas puts what was added to the plan in the PR", () => {
 
 // --- factory.ts ---------------------------------------------------------------------------------------
 
+// A repo with an origin and a `gh` whose PR lives in a file: { state, headRefOid, body }.
+describe("a fix round lands on the PR that is already open", () => {
+  function published(prState: (s: any) => any = (s) => s) {
+    const r = project({ forge: "github" });
+    const origin = tmp("t3f-origin-");
+    execFileSync("git", ["init", "-q", "--bare", origin]);
+    r.g("remote", "add", "origin", origin);
+    r.g("checkout", "-q", "-b", "feat/x");
+    r.write("src/a.ts", "export const a = 2;\n");
+    r.g("add", "-A");
+    r.g("commit", "-qm", "first");
+    r.g("push", "-q", "origin", "feat/x");
+    const first = r.g("rev-parse", "HEAD");
+    const bin = tmp("t3f-bin-");
+    const state = path.join(bin, "pr.json");
+    const calls = path.join(bin, "calls.txt");
+    fs.writeFileSync(state, JSON.stringify(prState({ state: "OPEN", headRefOid: first, body: "OLD BODY" })));
+    fs.writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node
+const fs = require("fs"); const cp = require("child_process");
+const a = process.argv.slice(2); const f = ${JSON.stringify(state)};
+fs.appendFileSync(${JSON.stringify(calls)}, a.slice(0, 2).join(" ") + "\\n");
+const pr = JSON.parse(fs.readFileSync(f, "utf8"));
+const head = () => cp.execFileSync("git", ["ls-remote", "origin", "refs/heads/feat/x"]).toString().split("\\t")[0];
+if (a[1] === "view") console.log(JSON.stringify(pr));
+else if (a[1] === "list") console.log(JSON.stringify(pr.state === "OPEN" && !pr.gone ? [{ number: 5, url: "https://github.com/o/r/pull/5", headRefOid: head(), isDraft: true }] : []));
+else if (a[1] === "edit") fs.writeFileSync(f, JSON.stringify({ ...pr, body: fs.readFileSync(0, "utf8") }));
+else { console.error("unexpected " + a.join(" ")); process.exit(1); }
+`, { mode: 0o755 });
+    process.env.PATH = `${bin}:${OLD_PATH}`;
+    const politica = { ...r.politica, forge: "github", requiredChecks: [], allowNoChecks: true, allowedPaths: ["src/a.ts", "src/other.ts"] };
+    const payload = {
+      project: r.dir, task: "abc-1: x", rootRunId: "root1", iteration: 2, politica,
+      implementation: { checkout: { path: r.dir, branch: "feat/x", baseBranch: "main", baseSha: r.baseSha, reused: true, depsInstalled: false }, worker: DONE, workerThread: { threadId: "th" } },
+      pr: { titulo: "Update the list", resumen: "Adjust the list of ids." },
+      diffBase: r.baseSha, expectedHead: first, prPrevio: { number: 5, bodySha: bodyHash("OLD BODY") },
+    };
+    const journaled = new Map<string, any>();
+    const { T3, defined } = makeT3({ journaled });
+    defineValidationWorkflow({ T3, Effect, Option, Schema, schemas: makeSchemas(Schema), defaultModels: {} });
+    return {
+      ...r, first, payload, journaled, state,
+      go: (p: any = payload) => run(defined.validation(p, { id: "run1" })),
+      pr: () => JSON.parse(fs.readFileSync(state, "utf8")),
+      calls: () => fs.readFileSync(calls, "utf8").trim().split("\n"),
+      remote: () => r.g("ls-remote", "origin", "refs/heads/feat/x").split("\t")[0],
+      json: (n: string) => JSON.parse(fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/artifacts", n), "utf8")),
+    };
+  }
+
+  test("only the fix is committed, on top, and the same PR gets it with its new description", async () => {
+    const p = published();
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow("HALT");
+    expect(p.g("rev-parse", "HEAD^")).toBe(p.first);
+    expect(p.g("diff", "--name-only", p.first, "HEAD")).toBe("src/other.ts");
+    expect(p.remote()).toBe(p.g("rev-parse", "HEAD"));
+    expect(p.calls()).not.toContain("pr create");
+    // The description is about the whole change, not the last commit.
+    for (const f of ["src/a.ts", "src/other.ts"]) expect(p.pr().body).toContain(f);
+    expect(p.json("iter-2/pr.json")).toMatchObject({ prNumber: 5, prReused: true, bodySha: bodyHash(p.pr().body) });
+    // T3 died after the push and before writing the step down: it runs again and takes its own commit.
+    const commit = p.g("rev-parse", "HEAD");
+    fs.writeFileSync(p.state, JSON.stringify({ ...p.pr(), headRefOid: commit }));
+    p.journaled.delete("draft-pr");
+    await expect(p.go()).rejects.toThrow("HALT");
+    expect(p.journaled.get("draft-pr")).toMatchObject({ ok: true, publish: { commitSha: commit, commitReused: true } });
+  });
+  test("a description somebody edited is left as it is", async () => {
+    const p = published((s) => ({ ...s, body: "OLD BODY, reviewed by hand" }));
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow("HALT");
+    expect(p.pr().body).toBe("OLD BODY, reviewed by hand");
+    expect(p.json("iter-2/pr.json").bodySha).toBe(bodyHash("OLD BODY"));
+  });
+  test.each([
+    ["merged meanwhile", (s: any) => ({ ...s, state: "MERGED" }), /ya no está abierto \(merged\)/],
+    ["continued by somebody else", (s: any) => ({ ...s, headRefOid: "f".repeat(40) }), /Alguien empujó al PR #5/],
+  ])("a PR %s gets nothing pushed", async (_n, change, why) => {
+    const p = published(change as any);
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow(why as RegExp);
+    expect([p.remote(), p.g("rev-parse", "HEAD")]).toEqual([p.first, p.first]);
+  });
+  test("a PR closed at the last moment is not replaced with another", async () => {
+    const p = published((s) => ({ ...s, gone: true }));
+    p.write("src/other.ts", "export const o = 2;\n");
+    await expect(p.go()).rejects.toThrow(/El PR #5 dejó de estar abierto: no se abre otro/);
+    expect(p.calls()).not.toContain("pr create");
+  });
+  test("a Taller that changed nothing says so, and nothing is published", async () => {
+    const p = published();
+    await expect(p.go()).rejects.toThrow(/STOP draft-pr: el Taller no cambió nada en la vuelta/);
+    expect(p.remote()).toBe(p.first);
+  });
+});
+
 describe("factory.ts passes the plan in force from stage to stage", () => {
   const g: any = globalThis;
   const saved = { T3: g.T3, Effect: g.Effect, Schema: g.Schema, Option: g.Option };
@@ -383,5 +484,117 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     await c.out;
     expect(script.calls.map((x) => x.name)).not.toContain("review");
     expect(finalOf(c.home).inspeccion).toBeNull();
+  });
+
+  const eventsOf = (home: string) => fs.readFileSync(path.join(home, "factory-runs/run-root/events.jsonl"), "utf8");
+  const names = () => script.calls.map((c) => c.name);
+
+  test("a failed check goes back once, with its log, in the same worktree; the worker's turns are frozen before each Pruebas", async () => {
+    const frozen: Record<string, boolean> = {};
+    const val = (name: string, out: any) => () => ((frozen[name] = eventsOf(process.env.T3_HOME!).includes(`run-root:archived:${name.replace("validation", "implementation")}"`)), out);
+    const { home, out } = await go({ "pre-check": pre, implementation: impl(), validation: val("validation", checksFailed), "implementation-fix": impl(), "validation-fix": val("validation-fix", green) });
+    await out;
+    expect(frozen).toEqual({ validation: true, "validation-fix": true });
+    expect(names()).toEqual(["pre-check", "implementation", "validation", "implementation-fix", "validation-fix"]);
+    const fix = payloadOf("implementation-fix");
+    expect(fix).toMatchObject({ resumeWorktree: true, attempt: 2, iteration: 1 });
+    expect(fix.findings).toHaveLength(1);
+    expect(fix.findings[0]).toContain("boom");
+    expect(payloadOf("validation-fix").attempt).toBe(2);
+    expect("ajeno" in payloadOf("validation-fix")).toBe(false);
+    expect(finalOf(home).arregloChecks).toEqual({ command: "bun test", ajeno: false });
+  });
+  test("a check the Taller calls foreign is told to Pruebas, and contradicted if the worktree changed", async () => {
+    const foreign = { ...impl(), value: { ...impl().value, worker: { ...DONE, checkAjeno: true } } };
+    const after = (fp: string) => ({ ...green, value: { ...green.value, fingerprintAfter: fp } });
+    const a = await go({ "pre-check": pre, implementation: impl(), validation: checksFailed, "implementation-fix": foreign, "validation-fix": after("fp") });
+    await a.out;
+    expect(payloadOf("validation-fix").ajeno).toEqual({ command: "bun test", fingerprint: "fp" });
+    expect(finalOf(a.home).arregloChecks).toEqual({ command: "bun test", ajeno: true });
+    const b = await go({ "pre-check": pre, implementation: impl(), validation: checksFailed, "implementation-fix": foreign, "validation-fix": after("other") });
+    await b.out;
+    expect(finalOf(b.home).arregloChecks).toEqual({ command: "bun test", ajeno: false, tocoWorktree: true });
+  });
+
+  // --- 04 -> 02 -------------------------------------------------------------------------------------
+  const C1 = "c".repeat(40);
+  const C2 = "d".repeat(40);
+  const PI = { ...P0, inspeccion: true };
+  const asked = { ...pre, value: { ...pre.value, politica: PI } };
+  const hall = (id: string) => ({ id, severidad: "major", titulo: `T-${id}`, archivo: "src/a.ts", linea: 1, cita: "x", escenario: `ESC-${id}`, origen: "introducido", arreglo: "y", asiento: "uno" });
+  const rev = (over: any = {}) => ({ outcome: "completed", value: { veredicto: "con_hallazgos", nivel: 1, motivos: [], commitSha: C1, asientos: [], confirmados: [hall("H1"), hall("H2")], sinComprobar: [hall("H3")], rebajados: [], menores: 0, descartados: 0, arbolIntacto: true, iteration: 1, aceptados: [{ ...hall("H4"), nota: "así" }], resueltos: [], arreglar: [{ id: "H1", nota: "" }, { id: "H3", nota: "NOTA" }], ...over } });
+  const green1 = { ...green, value: { ...green.value, publish: { ...green.value.publish, bodySha: "hash1" } } };
+  const green2 = { ...green, value: { ...green.value, publish: { ...green.value.publish, commitSha: C2 }, ci: { ...green.value.ci, commitSha: C2 } } };
+  const clean2 = rev({ veredicto: "limpia", commitSha: C2, iteration: 2, confirmados: [], sinComprobar: [], resueltos: [hall("H1")], arreglar: [] });
+  const upTo04 = { "pre-check": asked, implementation: impl(), validation: green1, review: rev() };
+  const root = (home: string, rel: string) => path.join(home, "factory-runs/run-root/artifacts", rel);
+  const pushed = (p: any) => writeArtifact(p.rootRunId, scopedArtifactPath("pr.json", { iteration: 2 }), green2.value.publish);
+
+  test("what the review sends back is fixed on the same worktree, commit and PR, and looked at again", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": impl(widen(PI, LIST)), "validation-r2": green2, "review-r2": clean2 }, { advisorModel: ADVISOR });
+    await out;
+    expect(names()).toEqual(["pre-check", "implementation", "validation", "review", "implementation-r2", "validation-r2", "review-r2"]);
+    const i2 = payloadOf("implementation-r2");
+    expect(i2).toMatchObject({ iteration: 2, resumeWorktree: true, politica: PI, advisorModel: ADVISOR });
+    for (const s of ["ESC-H1", "ESC-H3", "NOTA", C1]) expect(i2.findings[0]).toContain(s);
+    expect(i2.findings[0]).not.toContain("ESC-H2");
+    expect(payloadOf("validation-r2")).toMatchObject({ iteration: 2, diffBase: checkout.baseSha, expectedHead: C1, prPrevio: { number: 5, bodySha: "hash1" }, politica: widen(PI, LIST) });
+    const r2 = payloadOf("review-r2");
+    expect(r2).toMatchObject({ iteration: 2, publish: { commitSha: C2 }, segunda: { commitAnterior: C1, nivel: 1, confirmados: [{ id: "H2" }], sinComprobar: [], aceptados: [{ id: "H4" }] } });
+    expect(r2.segunda.arreglados.map((h: any) => [h.id, h.nota])).toEqual([["H1", undefined], ["H3", "NOTA"]]);
+    expect("segunda" in payloadOf("review")).toBe(false);
+    expect("prPrevio" in payloadOf("validation")).toBe(false);
+    // The report is about the fixed commit, and it is also where it always is.
+    const f = JSON.parse(fs.readFileSync(root(home, "iter-2/final.json"), "utf8"));
+    expect(f).toMatchObject({ iteration: 2, estado: "ci_passed", listoParaMerge: true, pr: { commitSha: C2 }, vuelta: { estado: "hecha", hallazgos: ["H1", "H3"], commitAnterior: C1 }, inspeccion: { veredicto: "limpia", resueltos: [{ id: "H1" }] } });
+    expect(finalOf(home)).toEqual(f);
+  });
+  test("one round at most, whatever the second pass says", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": green2, "review-r2": rev({ commitSha: C2, iteration: 2 }) });
+    await out;
+    expect(names().filter((n) => n.startsWith("implementation"))).toEqual(["implementation", "implementation-r2"]);
+    expect(finalOf(home)).toMatchObject({ listoParaMerge: false, vuelta: { estado: "hecha" } });
+  });
+  test("nothing to send back ends the run as before", async () => {
+    const { home, out } = await go({ ...upTo04, review: rev({ arreglar: [] }) });
+    await out;
+    expect(names().at(-1)).toBe("review");
+    expect(finalOf(home)).toMatchObject({ iteration: 1, vuelta: null, listoParaMerge: false });
+  });
+  test("a check that fails during the round has its own fix, which keeps the review's findings", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": checksFailed, "implementation-fix-r2": impl(), "validation-fix-r2": green2, "review-r2": clean2 });
+    await out;
+    const f = payloadOf("implementation-fix-r2").findings;
+    expect(f).toHaveLength(2);
+    expect(f[0]).toContain("ESC-H1");
+    expect(f[1]).toContain("boom");
+    expect(payloadOf("validation-fix-r2")).toMatchObject({ attempt: 2, expectedHead: C1, prPrevio: { number: 5 } });
+    expect(finalOf(home).arregloChecks).toMatchObject({ command: "bun test" });
+  });
+  test("a check fixed in the first round is still told after the second", async () => {
+    const { home, out } = await go({ ...upTo04, validation: checksFailed, "implementation-fix": impl(), "validation-fix": green1, "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
+    await out;
+    expect(finalOf(home).arregloChecks).toMatchObject({ command: "bun test" });
+  });
+  test("a round that fails before publishing leaves the reviewed delivery, with its findings open", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": { outcome: "stopped", reason: "BLOCKED" } });
+    await out;
+    expect(names()).not.toContain("review-r2");
+    const f = finalOf(home);
+    expect(f).toMatchObject({ iteration: 1, estado: "ci_passed", listoParaMerge: false, pr: { commitSha: C1 }, vuelta: { estado: "fallida" }, inspeccion: { veredicto: "con_hallazgos" } });
+    expect(f.vuelta.motivo).toContain("BLOCKED");
+    expect(fs.existsSync(root(home, "iter-2/final.json"))).toBe(false);
+    expect(eventsOf(home)).toContain("factory.rework_failed");
+    expect(eventsOf(home)).not.toContain("factory.stopped");
+  });
+  test("a round that fails after publishing stops the run on the new commit", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": (p: any) => (pushed(p), { outcome: "stopped", reason: "CI en rojo" }) });
+    await expect(out).rejects.toThrow(/STOP .*CI en rojo/);
+    expect(finalOf(home)).toMatchObject({ iteration: 2, estado: "stopped", stopStage: "validation", listoParaMerge: false, pr: { commitSha: C2 }, vuelta: { estado: "fallida" } });
+  });
+  test("a second pass that breaks stops the run without losing the fixed PR", async () => {
+    const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": green2, "review-r2": { outcome: "stopped", reason: "x" } });
+    await expect(out).rejects.toThrow(/Inspección/);
+    expect(finalOf(home)).toMatchObject({ iteration: 2, stopStage: "review", pr: { commitSha: C2 }, listoParaMerge: false });
   });
 });

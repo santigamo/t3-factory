@@ -24,6 +24,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     tambien: Schema.optional(Schema.Array(Schema.String)),
     // Reported as serious, confirmed as a minor.
     rebajado: Schema.optional(Schema.Boolean),
+    // What the person said when deciding on it.
+    nota: Schema.optional(Schema.String),
   });
   const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String) });
 
@@ -33,6 +35,12 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     seats: Schema.Array(SeatSchema),
     verifier: shared.ModelChoiceSchema,
     timeout: Schema.String,
+    // Rounds back to the Taller the policy allows (0: only report).
+    fixRounds: Schema.Number,
+    // Second pass on the fix alone: the commit it starts from. null: the whole change.
+    desde: Schema.NullOr(Schema.String),
+    // Files the reviewers look at: the whole change's, or the fix's.
+    rutas: Schema.Array(Schema.String),
     // Where the reviewers read the facts and their lenses.
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
@@ -69,6 +77,18 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     menores: Schema.Number,
     descartados: Schema.Number,
     arbolIntacto: Schema.Boolean,
+    iteration: Schema.Number,
+    // Findings a person left as they are, with the reason, and the ones a fix round closed.
+    aceptados: Schema.Array(FindingSchema),
+    resueltos: Schema.Array(FindingSchema),
+    // What goes back to the Taller now.
+    arreglar: Schema.Array(Schema.Struct({ id: Schema.String, nota: Schema.String })),
+  });
+  const FixCheckSchema = Schema.Struct({
+    arreglos: Schema.Array(Schema.Struct({ id: Schema.String, estado: Schema.Literals(["resuelto", "no_resuelto", "no_comprobable"]), motivo: Schema.String })),
+  });
+  const FindingDecisionsSchema = Schema.Struct({
+    decisiones: Schema.Array(Schema.Struct({ id: Schema.String, accion: Schema.Literals(["arreglar", "aceptar", "dejar"]), nota: Schema.optional(Schema.String) })),
   });
   const ReviewPayloadSchema = Schema.Struct({
     project: Schema.String,
@@ -80,6 +100,17 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     publish: validation.PublishResultSchema,
     changedPaths: Schema.Array(Schema.String),
     decisiones: Schema.Array(Schema.Struct({ pregunta: Schema.String, respuesta: Schema.String, nota: Schema.String })),
+    // Set on the pass after a fix round.
+    segunda: Schema.optional(
+      Schema.Struct({
+        commitAnterior: Schema.String,
+        nivel: Schema.Number,
+        arreglados: Schema.Array(FindingSchema),
+        confirmados: Schema.Array(FindingSchema),
+        sinComprobar: Schema.Array(FindingSchema),
+        aceptados: Schema.Array(FindingSchema),
+      }),
+    ),
   });
-  return { SeatReportSchema, ReviewPlanSchema, PanelSchema, VerdictsSchema, ReviewResultSchema, ReviewPayloadSchema };
+  return { FixCheckSchema, FindingDecisionsSchema, SeatReportSchema, ReviewPlanSchema, PanelSchema, VerdictsSchema, ReviewResultSchema, ReviewPayloadSchema };
 }

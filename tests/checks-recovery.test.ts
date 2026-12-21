@@ -6,7 +6,7 @@ import { applyPolicy, validateCheckWrapper } from "../workflows/factory/stages/p
 import { checksFixFinding, classifyFailure, failureOf, keepNegativeTest, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
 import { pauseReason, writeChecksSummary } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
-import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, reworkOf } from "../apps/factory-ui/src/lib/runDetail.js";
 import { effectiveStatus } from "../apps/factory-ui/src/lib/format.js";
 import { buildListModel, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 
@@ -130,22 +130,14 @@ describe("the Taller fixes a failed check once", () => {
     expect(noisy.log).toContain("o".repeat(1000));
   });
 
-  test("validation returns checks_failed only on the first attempt; the factory loops once and freezes", () => {
+  // The way back itself runs in workflow-wiring.test.ts.
+  test("validation returns checks_failed only on the first attempt", () => {
     const val = read("workflows/factory/stages/validation/workflow.ts");
     expect(val).toContain('if (failed?.kind === "failed" && attempt === 1) {');
     expect(val).toContain("pauseReason(res, { ajeno })");
     // "Not my doing" only counts on the worktree the Taller left untouched.
     expect(val).toContain("const ajeno = payload.ajeno && payload.ajeno.fingerprint === diff.fingerprint ? payload.ajeno : null;");
     expect(val).toContain("if (pause) throw new Error(pause);");
-    const fac = read("workflows/factory.ts");
-    expect(fac).toContain('if (val.value.status === "checks_failed") {');
-    expect(fac.match(/runStage\(\s*"implementation-fix"/g)).toHaveLength(1);
-    expect(fac).toContain("politica, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })]");
-    expect(fac).toContain("const ajeno = impl.value.worker?.checkAjeno === true;");
-    expect(fac).toContain("const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};");
-    expect(fac).toContain('runStage("validation-fix", validation, { ...valPayload(impl.value, 2), ...ajenoPayload }');
-    expect(fac).toContain("const firstFingerprint = val.value.fingerprintAfter;");
-    expect(fac).toContain("if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };");
     // On the fix pass, "foreign" wins over "blocked": the run pauses for a human instead of stopping.
     const imp = read("workflows/factory/stages/implementation/workflow.ts");
     expect(imp).toContain('const ajenoBloqueado = (payload.attempt ?? 1) > 1 && res.value.checkAjeno === true && res.value.estado === "bloqueado";');
@@ -235,10 +227,40 @@ describe("the UI with two passes and a paused check", () => {
     expect(during.implementation.runId).toBe("i2");
     expect(during.validation).toBeUndefined();
     expect(during.__scoped).toEqual({ implementation: "i2", validation: null });
-    const after = latestChildByStage({ children: [child("implementation", "i1", "2026-12-21T10:00:00Z"), child("validation", "v1", "2026-12-21T10:10:00Z"), child("implementation", "i2", "2026-12-21T10:20:00Z"), child("validation", "v2", "2026-12-21T10:30:00Z")] });
+    const after = latestChildByStage({ children: [child("implementation", "i1", "2026-12-21T10:00:00Z"), child("validation", "v1", "2026-12-21T10:10:00Z"), child("implementation", "i2", "2026-12-21T10:20:00Z", "completed", "implementation-fix"), child("validation", "v2", "2026-12-21T10:30:00Z", "completed", "validation-fix")] });
     expect(after.validation.runId).toBe("v2");
     expect(after.__pass).toEqual({ implementation: 2, validation: 2 });
     expect(latestChildByStage({ children: [child("implementation", "i1", "1"), child("validation", "v1", "2")] }).__scoped).toEqual({});
+  });
+
+  test("a round back after the review: the first one's validation and review are superseded; its checks are a first pass", () => {
+    const first = [child("implementation", "i1", "2026-12-21T10:00:00Z"), child("validation", "v1", "2026-12-21T10:10:00Z"), child("review", "r1", "2026-12-21T10:20:00Z")];
+    const i2 = child("implementation", "i2", "2026-12-21T10:30:00Z", "completed", "implementation-r2");
+    const going = latestChildByStage({ status: "waiting", children: [...first, i2] });
+    expect([going.implementation.runId, going.validation, going.review]).toEqual(["i2", undefined, undefined]);
+    expect(going.__scoped).toEqual({ implementation: "i2", validation: null, review: null });
+    expect(going.__pass).toEqual({ implementation: 1, validation: 1, review: 1 });
+    const rest = [child("validation", "v2", "2026-12-21T10:40:00Z", "completed", "validation-r2"), child("review", "r2", "2026-12-21T10:50:00Z", "completed", "review-r2")];
+    const done = { status: "completed", children: [...first, i2, ...rest] };
+    expect(latestChildByStage(done).__scoped).toEqual({ implementation: "i2", validation: "v2", review: "r2" });
+    expect(reworkOf(done)).toBe("hecha");
+    expect(reworkOf({ status: "running", children: [...first, i2] })).toBe("en curso");
+    expect(reworkOf({ status: "completed", children: first })).toBeNull();
+    // Its own check fix is a second pass, with its own logs.
+    const fix = [child("validation", "v2", "2026-12-21T10:40:00Z", "completed", "validation-r2"), child("implementation", "i3", "2026-12-21T10:45:00Z", "running", "implementation-fix-r2")];
+    expect(latestChildByStage({ status: "waiting", children: [...first, i2, ...fix] }).__pass).toEqual({ implementation: 2, validation: 2, review: 2 });
+  });
+
+  test("a round back that never reached the PR of a finished run does not count", () => {
+    const first = [child("implementation", "i1", "2026-12-21T10:00:00Z"), child("validation", "v1", "2026-12-21T10:10:00Z"), child("review", "r1", "2026-12-21T10:20:00Z")];
+    const back = [child("implementation", "i2", "2026-12-21T10:30:00Z", "completed", "implementation-r2"), child("validation", "v2", "2026-12-21T10:40:00Z", "stopped", "validation-r2")];
+    const seen = latestChildByStage({ status: "completed", children: [...first, ...back] });
+    expect([seen.implementation.runId, seen.validation.runId, seen.review.runId]).toEqual(["i1", "v1", "r1"]);
+    // Told apart by run, or the steps of the round would show under them.
+    expect(seen.__scoped).toEqual({ implementation: "i1", validation: "v1", review: "r1" });
+    expect(reworkOf({ status: "completed", children: [...first, ...back] })).toBe("fallida");
+    // It did reach the PR: the run stopped there and that is what it shows.
+    expect(latestChildByStage({ status: "stopped", children: [...first, ...back] }).validation.runId).toBe("v2");
   });
 
   test("the log of a check is the pass's, the retry's when it was retried", () => {

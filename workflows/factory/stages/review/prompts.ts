@@ -32,6 +32,9 @@ const where = ({ checkout, publish }) =>
 export function buildSeatPrompt(plan, seat, change) {
   return (
     "Eres un revisor independiente de un cambio ya implementado. Busca lo que haría daño si se fusiona.\n\n" +
+    (plan.desde
+      ? `SEGUNDA PASADA: el cambio ya se revisó y se corrigió. Revisa solo la corrección, \`git -C '${change.checkout.path}' diff ${plan.desde} ${change.publish.commitSha}\`: qué rompe, qué introduce y qué deja a medias. Donde estas reglas dicen «el diff» o «el commit base», son esa corrección y \`${plan.desde}\`. Lee lo de alrededor que haga falta, sin volver a revisar el resto.\n\n`
+      : "") +
     where(change) +
     `Lee primero \`${plan.factsPath}\`. Después, tus lentes, cada una entera:\n${seat.lenses.map((l) => `- \`${plan.lensPaths[l]}\``).join("\n")}\n\n` +
     // A repo's lens files may come from another procedure, with its own report and scores.
@@ -44,6 +47,33 @@ export function buildSeatPrompt(plan, seat, change) {
     SEVERITY +
     "\nNo rellenes: una lista vacía es una respuesta válida. Como mucho 12 hallazgos, primero los graves, y menos de 6.000 bytes de JSON. `sinRevisar`: archivos del diff que no hayas leído, y `[]` si los leíste todos; con uno solo la inspección cuenta como incompleta. Lockfiles, binarios y código generado ni se leen ni se ponen en `sinRevisar`. Escribe en español.\n\n" +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
+  );
+}
+
+// What the Taller gets from the review. The findings are claims somebody checked, not orders to obey blindly.
+export function reviewFixFinding(hallazgos, commitSha) {
+  const one = (h) =>
+    `[${h.id}] ${h.severidad} · ${h.titulo} (${h.archivo}:${h.linea})\n  Fallo: ${h.escenario}\n  Comprobación: ${h.comprobacion || "ninguna"}\n  Dirección del arreglo: ${h.arreglo}` +
+    (h.nota ? `\n  Decisión de la persona responsable (vinculante): ${h.nota}` : "");
+  return (
+    `La revisión del PR encontró estos fallos en tu cambio, que ya está en el commit \`${commitSha}\` (el HEAD de este worktree). La tarea de abajo ya está hecha: arregla solo esto, en la causa y no en el síntoma, sin commits, sin rehacer lo demás y sin quitar ni relajar tests. ` +
+    "Añade o ajusta un test que falle si el fallo vuelve, cuando se pueda probar. Si ya habías declarado `pruebaNegativa`, mantenla. Si al mirar el código ves que un fallo no es cierto, no cambies nada por él y explica por qué en `resumen`. " +
+    `En \`resumen\`, di qué hiciste con cada uno por su id.\n${hallazgos.map(one).join("\n")}`
+  );
+}
+
+export function buildFixCheckPrompt(plan, hallazgos, commitAnterior, change) {
+  const show = (h) => ({ id: h.id, severidad: h.severidad, titulo: h.titulo, archivo: h.archivo, linea: h.linea, escenario: h.escenario, comprobacion: h.comprobacion, ...(h.nota ? { decisionDeLaPersona: h.nota } : {}) });
+  return (
+    "Una revisión encontró estos fallos y el implementador dice que los ha corregido. Compruébalo abriendo el código; no te fíes de que haya un cambio ni un test nuevo.\n\n" +
+    where(change) +
+    `La corrección es \`git -C '${change.checkout.path}' diff ${commitAnterior} ${change.publish.commitSha}\`. Los hechos del cambio están en \`${plan.factsPath}\`.\n\nREGLAS:\n` +
+    READ_ONLY +
+    "- `resuelto`: has seguido el mismo escenario en el código nuevo y el fallo ya no ocurre. Si había una decisión de la persona, el arreglo la cumple.\n" +
+    "- `no_resuelto`: el escenario sigue ocurriendo, entero o en parte, o el arreglo solo tapa el síntoma o relaja el test que lo veía.\n" +
+    "- `no_comprobable`: leyendo no se puede saber. Ante la duda es este, nunca `resuelto`.\n" +
+    "- Una respuesta por id, todos. `motivo`: 1-2 frases con `ruta:línea`, en español.\n\n" +
+    `FALLOS:\n${JSON.stringify(hallazgos.map(show), null, 1)}\n\nDevuelve únicamente el objeto JSON estructurado solicitado.`
   );
 }
 

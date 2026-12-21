@@ -1,11 +1,11 @@
 // Stage 03 · Pruebas (`validation`): deterministic diff verification + local checks.
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
+import { git, gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
-import { buildPrBody, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, remoteBranchSha } from "./publish.ts";
+import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
 // Pure, testable review-patch builder including both tracked changes and untracked new files.
@@ -260,10 +260,16 @@ export function defineValidationWorkflow(ctx) {
               seccionChecks: prText.seccionChecks || null,
               ampliaciones: politica.scopeExpansions || [],
             });
+            const onTop = expectedHead || diffBase;
+            const previo = payload.prPrevio?.number || null;
+            if (forge === "github" && previo) assertSamePr({ gh: ghRunner(cwd), prNumber: previo, shas: [onTop, git(cwd, ["rev-parse", "HEAD"])] });
+            // On a fix round the diff is checked whole against the base, and only the fix is committed.
+            const toCommit = onTop === diffBase ? diff.changedPaths : changedSince(cwd, onTop);
+            if (onTop !== diffBase && !toCommit.length) throw new Error("el Taller no cambió nada en la vuelta (sus razones, en worker.json)");
             const commit = commitVerifiedChange({
               cwd,
-              expectedHead: expectedHead || diffBase,
-              changedPaths: diff.changedPaths,
+              expectedHead: onTop,
+              changedPaths: toCommit,
               title: prText.titulo,
               summary: prText.resumen,
               branch,
@@ -284,6 +290,7 @@ export function defineValidationWorkflow(ctx) {
               draft: null,
               prReused: false,
               title: prText.titulo,
+              bodySha: bodyHash(body),
             };
             if (forge === "github") {
               const push = pushBranch({ cwd, branch, commitSha: commit.commitSha });
@@ -295,7 +302,12 @@ export function defineValidationWorkflow(ctx) {
                 body,
                 gh: ghRunner(cwd),
                 remoteSha: () => remoteBranchSha(cwd, branch),
+                mustExist: previo,
               });
+              if (previo && !refreshPrBody({ gh: ghRunner(cwd), prNumber: previo, previousHash: payload.prPrevio.bodySha, body })) {
+                // Left as it was: keep the hash of what we last wrote.
+                publish = { ...publish, ...(payload.prPrevio.bodySha ? { bodySha: payload.prPrevio.bodySha } : {}) };
+              }
               publish = { ...publish, pushed: push.pushed, prNumber: pr.number, prUrl: pr.url, draft: pr.draft, prReused: pr.reused };
             }
             writeArtifact(rootRunId, scopedArtifactPath("pr.json", { iteration }), publish);

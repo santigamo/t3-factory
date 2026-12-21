@@ -1,6 +1,6 @@
 ---
 name: t3-factory
-description: Supervise and operate the t3-factory durable workflow via the official `t3 workflow` CLI. Covers the supervisor's role (what it decides alone, what it asks the human), writing a task, launching runs, relaying the human's answers to `revision-humana`, reading `final.json`, recording what happened to the PR, policies and cancelling. Use when asked to run a task through the factory, check or supervise a factory run, or configure a repo policy.
+description: Supervise and operate the t3-factory durable workflow via the official `t3 workflow` CLI. Covers the supervisor's role (what it decides alone, what it asks the human), writing a task, launching runs, relaying the human's answers to `revision-humana`, `ampliar-alcance` and `decidir-hallazgos`, reading `final.json`, recording what happened to the PR, policies and cancelling. Use when asked to run a task through the factory, check or supervise a factory run, or configure a repo policy.
 ---
 
 # Operating t3-factory
@@ -21,6 +21,7 @@ The factory takes one clear task to a draft PR with its CI read (01 Encargo → 
 
 **Asks the human, always**
 - Every `revision-humana` blocker. The supervisor relays the question and the human's answer (section 4); it never picks an option itself, not even when the Tech Lead and the advisor agree.
+- Every finding in `decidir-hallazgos` (section 4c). Accepting one is always the human's word, never the supervisor's.
 - What to do with a returned task (`fueraDeAlcance`): refine it with the human, then launch the result as new runs (section 7).
 - Anything `final.json` puts in `motivosAprobacion` (paths that need a human approval), and any merge the repo's rules do not already allow the supervisor to do.
 - Changing a policy (any file in the lookup order of section 1): it runs commands and moves risk floors.
@@ -132,6 +133,20 @@ t3 workflow signal --run <waitRunId> --wait <wait> --id "<rootRunId>:<wait>:<wai
 
 To close paths when launching, add `"stayClearPaths": ["infra/", "…"]` to the input: the Tech Lead cannot plan them and only a person can open them. The Tech Lead's own `stayClearPaths` are softer: a request may override them.
 
+## 4c. Relay `decidir-hallazgos`
+
+Only in repos whose policy sets `review.fixRounds: 1`. The PR is open with its CI read, and the review found serious things it will not send to fix alone: they touch the design (`tocaDiseno: true`) or the verifier could not settle them. It waits **2 days**; without an answer those stay open, the rest is fixed anyway and the run goes on.
+
+Read `artifacts/hallazgos-pendientes.json`: `waitRunId` (the `review` child to signal), `hallazgos` (`id`, `titulo`, `archivo`, `linea`, `escenario`, `comprobacion`, `arreglo`) and `seArreglanSolos` (ids that go back to the Taller without asking). Explain each one to the human by its consequence, then send one decision per finding:
+
+```bash
+t3 workflow signal --run <waitRunId> --wait decidir-hallazgos --id "<rootRunId>:decidir-hallazgos:<waitRunId>" '{"decisiones":[{"id":"H2","accion":"arreglar","nota":"keep the public API"},{"id":"H3","accion":"aceptar","nota":"<why, in the words of the human>"}]}'
+```
+
+- `arreglar`: goes to the Taller; `nota` is binding for it.
+- `aceptar`: stays as it is and stops blocking. `nota` is required (the human's reason): without it the finding stays open.
+- `dejar`, or an id left out: stays open and blocks the merge.
+
 ## 5. Cancel or resume
 
 ```bash
@@ -146,7 +161,7 @@ t3 workflow resume <runId>
 
 ## 7. Read `final.json`
 
-Every run that finishes or stops writes `$T3_HOME/factory-runs/<rootRunId>/artifacts/final.json` (`iter-<n>/final.json` from iteration 2). The factory writes it once and never rewrites it. A run that was **cancelled** or is **paused** on a failed step has none: read `t3 workflow show <runId>` instead. Report from it, not from memory of the run:
+Every run that finishes or stops writes `$T3_HOME/factory-runs/<rootRunId>/artifacts/final.json` (a round back from the review writes it in `iter-2/final.json` and leaves the same report here). The factory writes it once and never rewrites it. A run that was **cancelled** or is **paused** on a failed step has none: read `t3 workflow show <runId>` instead. Report from it, not from memory of the run:
 
 | `estado` | What it means | What the supervisor does |
 |---|---|---|
@@ -167,13 +182,15 @@ On `stopped`:
 
 `arregloChecks` is set when a check failed twice and the Taller went back once to fix it or judge it (`ajeno: true` when it said the failure is not its doing; `ajeno: false` with `tocoWorktree: true` when it said so but changed files anyway) (its logs are the `checks/a2-*` ones); `senales.checksInestables` lists checks that failed and passed on their retry.
 
-`inspeccion` is what 04 found on the published commit, only in repos whose policy sets `review` (otherwise `null`). `veredicto`: `limpia`, `con_hallazgos`, or `incompleta` (a reviewer did not answer twice or left files unread, `asientos` says which; or the worktree changed meanwhile: a review with a hole is not a review). `confirmados` are blockers and majors a second agent checked in the code; `sinComprobar` are serious ones it could not settle; both block the merge. `tocaDiseno: true` means the fix changes a contract, the data model, permissions or a product decision: take it to the human before anyone fixes it. `rebajados` came as serious and the verifier confirmed them as minors: tell the human they exist. `review.json` also has the minors (unchecked) and what was dropped, with why. 04 does not fix anything yet: fix by hand in the worktree or launch a run, and review the new commit, because the report is about `inspeccion.commitSha` only.
+`inspeccion` is what 04 found on the published commit, only in repos whose policy sets `review` (otherwise `null`). `veredicto`: `limpia`, `con_hallazgos`, or `incompleta` (a reviewer did not answer twice or left files unread, `asientos` says which; or the worktree changed meanwhile: a review with a hole is not a review). `confirmados` are blockers and majors a second agent checked in the code; `sinComprobar` are serious ones it could not settle; both block the merge. `tocaDiseno: true` means the fix changes a contract, the data model, permissions or a product decision: take it to the human before anyone fixes it. `rebajados` came as serious and the verifier confirmed them as minors: tell the human they exist. `review.json` also has the minors (unchecked) and what was dropped, with why. `aceptados` are the ones the human left as they are, with their reason in `nota`; `resueltos`, the ones the round back fixed and the verifier checked. The report is about `inspeccion.commitSha` only: a later commit needs its own review.
+
+`vuelta` is the round back to the Taller (`null`: there was none). With `vuelta.estado: "hecha"` the fix is a second commit on the same PR and the whole report is about it. With `"fallida"` in a run that finished, the fix never reached the PR (`motivo` says why): the report is about the commit that was reviewed, its findings are still open and the worktree may hold a half-done fix (`git status` before touching it). With `"fallida"` in a `stopped` run, the fix was pushed and then something failed: the PR carries it.
 
 `ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`), `razon` and the human's `nota`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
 
 Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).
 
-There is no rework loop yet (04 only reads): fixing a factory PR after review is not a new iteration of the same run. Ask the human whether it is a new run or a fix by hand.
+There is one round back at most, and only with `fixRounds: 1`. Fixing what is open after it (or without it) is not a new iteration of the same run: ask the human whether it is a new run or a fix by hand.
 
 ## 8. After the run: what happened to the PR
 

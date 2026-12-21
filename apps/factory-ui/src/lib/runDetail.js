@@ -123,6 +123,7 @@ function plural(n, one, many) {
 export function stepSummary(id, result, status, fixedLater = false) {
   const r = result && typeof result === "object" ? result : null;
   if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
+  if (status === "waiting" && id === "decidir-hallazgos") return "decide qué hacer con estos hallazgos";
   if (status === "waiting" && id.startsWith("ampliar-alcance")) return "decide si puede tocar más archivos";
   if (id === "wait-ci" && status === "running") return "esperando a la CI";
   if (id === "leer-plantilla-pr" && status === "completed") {
@@ -200,6 +201,10 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return `nivel ${r.nivel}, ${plural(r.seats?.length || 0, "revisor", "revisores")}`;
     case "review-panel":
       return `${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
+    case "aplicar-decisiones": {
+      const parts = [r.arreglar?.length && `${plural(r.arreglar.length, "vuelve", "vuelven")} al Taller`, r.aceptados?.length && plural(r.aceptados.length, "aceptado", "aceptados")];
+      return parts.filter(Boolean).join(", ") || "nada que arreglar";
+    }
     case "filter-findings": {
       const open = (r.confirmados?.length || 0) + (r.sinComprobar?.length || 0);
       if (r.veredicto === "limpia") return "nada grave abierto";
@@ -251,32 +256,55 @@ function stageStatusOf(steps, child, run, laterStarted, stageId = null) {
   return run.status === "cancelled" ? "cancelled" : "skipped";
 }
 
-// The child that ran each stage. When the Taller went back to fix a failed check, implementation and
-// validation ran twice: the latest of each counts, and a validation that started before the latest
-// implementation is superseded (its steps belong to the earlier pass). `__scoped` maps a stage that
-// ran more than once to the child whose steps to show (null: none yet); `__pass` says which pass.
+// A fix round after 04 (`…-r2`) that never reached the PR: the run ended on what it had delivered before.
+const REWORK_RE = /-r\d+$/;
+const isCheckFix = (c) => /-fix(?:-|$)/.test(c?.parentWait || "");
+const isRework = (c) => REWORK_RE.test(c?.parentWait || "");
+
+// The round back to the Taller after 04: null (none), "en curso", "hecha" or "fallida".
+export function reworkOf(run) {
+  const back = (run?.children || []).filter(isRework);
+  if (!back.length) return null;
+  if (back.some((c) => ["stopped", "failed", "cancelled"].includes(c.status))) return "fallida";
+  return run.status === "completed" ? "hecha" : "en curso";
+}
+
+function countingChildren(run) {
+  const children = run?.children || [];
+  return run?.status === "completed" && reworkOf(run) === "fallida" ? children.filter((c) => !isRework(c)) : children;
+}
+
+// The child that ran each stage. A stage can run more than once (the Taller's fix of a failed check, the
+// round back after 04): the latest counts, and whatever started before the latest implementation is
+// superseded (its steps belong to an earlier pass). `__scoped` maps a stage that ran more than once to
+// the child whose steps to show (null: none yet); `__pass` says which pass of the checks it was.
 export function latestChildByStage(run) {
   const out = {};
   const count = {};
   const ts = (c) => Date.parse(c?.startedAt || "") || 0;
-  for (const c of run?.children || []) {
+  const children = countingChildren(run);
+  for (const c of children) {
     const sid = STAGE_OF_CHILD[c.parentWait] || STAGE_OF_CHILD[c.workflow];
     if (!sid) continue;
     count[sid] = (count[sid] || 0) + 1;
     if (!out[sid] || ts(c) >= ts(out[sid])) out[sid] = c;
   }
+  // Left out as a round that did not count: the steps of the others still have to be told apart.
+  const partial = children.length !== (run?.children || []).length;
   const scoped = {};
   const pass = {};
-  for (const sid of ["implementation", "validation"]) {
-    if ((count[sid] || 0) > 1 || (sid === "validation" && (count.implementation || 0) > 1)) {
+  for (const sid of ["implementation", "validation", "review"]) {
+    if ((count[sid] || 0) > 1 || (sid !== "implementation" && count[sid] && (count.implementation || 0) > 1) || (partial && out[sid])) {
       scoped[sid] = out[sid]?.runId ?? null;
-      pass[sid] = count[sid] || 1;
+      pass[sid] = out[sid]?.parentWait ? (isCheckFix(out[sid]) ? 2 : 1) : count[sid] || 1;
     }
   }
-  if (out.validation && out.implementation && ts(out.validation) < ts(out.implementation)) {
-    delete out.validation;
-    scoped.validation = null;
-    pass.validation = 2;
+  for (const sid of ["validation", "review"]) {
+    if (out[sid] && out.implementation && ts(out[sid]) < ts(out.implementation)) {
+      delete out[sid];
+      scoped[sid] = null;
+      pass[sid] = out.implementation.parentWait && !isCheckFix(out.implementation) ? 1 : 2;
+    }
   }
   Object.defineProperty(out, "__scoped", { value: scoped, enumerable: false });
   Object.defineProperty(out, "__pass", { value: pass, enumerable: false });
@@ -386,6 +414,7 @@ const STEP_ARTIFACTS = {
   "draft-pr": ["pr.json"],
   "wait-ci": ["ci.json"],
   "preparar-inspeccion": ["review/hechos.md"],
+  "preguntar-hallazgos": ["hallazgos-pendientes.json"],
   "filter-findings": ["review.json"],
 };
 
@@ -404,6 +433,7 @@ const ARTIFACT_LABEL = {
   "pr.json": "PR publicado (JSON)",
   "ci.json": "Lectura de la CI (JSON)",
   "review/hechos.md": "Lo que reciben los revisores",
+  "hallazgos-pendientes.json": "Hallazgos por decidir (JSON)",
   "review.json": "Inspección completa (JSON)",
   "final.json": "Informe final (JSON)",
   "events.jsonl": "Eventos del run",

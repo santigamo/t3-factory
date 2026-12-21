@@ -1203,18 +1203,26 @@ def _run_usage(run: dict[str, Any], steps: list[dict[str, Any]]) -> dict[str, An
     return frozen_usage(run.get("runId")) or live
 
 
-def _current_children(children: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The child of each stage that counts now. When the Taller went back to fix a failed check,
-    implementation and validation ran twice: the latest of each wins, and a validation that started
-    before the latest implementation belongs to the earlier pass (as runDetail.js latestChildByStage)."""
+REWORK_RE = re.compile(r"-r\d+$")
+
+
+def _current_children(children: list[dict[str, Any]], run_status: str | None = None) -> list[dict[str, Any]]:
+    """The child of each stage that counts now. A stage can run more than once (the fix of a failed
+    check, the round back after 04): the latest wins, and whatever started before the latest
+    implementation belongs to an earlier pass. A round back that never reached the PR of a finished run
+    does not count (as runDetail.js countingChildren and latestChildByStage)."""
+    is_rework = lambda c: bool(REWORK_RE.search(c.get("parentWait") or ""))
+    if run_status == "completed" and any(is_rework(c) and c.get("status") in ("stopped", "failed", "cancelled") for c in children):
+        children = [c for c in children if not is_rework(c)]
     latest: dict[str, dict[str, Any]] = {}
     for c in children:
         sid = STAGE_BY_WORKFLOW.get(c.get("workflow") or "")
         if sid and (sid not in latest or (c.get("startedAt") or "") >= (latest[sid].get("startedAt") or "")):
             latest[sid] = c
-    impl, val = latest.get("implementation"), latest.get("validation")
-    if impl and val and (val.get("startedAt") or "") < (impl.get("startedAt") or ""):
-        del latest["validation"]
+    impl = latest.get("implementation")
+    for sid in ("validation", "review"):
+        if impl and sid in latest and (latest[sid].get("startedAt") or "") < (impl.get("startedAt") or ""):
+            del latest[sid]
     keep = {id(c) for c in latest.values()}
     return [c for c in children if id(c) in keep or not STAGE_BY_WORKFLOW.get(c.get("workflow") or "")]
 
@@ -1238,7 +1246,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 
     stages = []
     current = None
-    children = _current_children(run.get("children") or [])
+    children = _current_children(run.get("children") or [], run.get("status"))
     for c in children:
         stage = STAGE_BY_WORKFLOW.get(c.get("workflow") or "")
         if not stage:
@@ -1470,16 +1478,22 @@ def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:
     for child in run.get("children") or []:
         if isinstance(child, dict):
             step_lists.append((child.get("steps") or [], child.get("runId")))
+    rework = {c.get("runId") for c in run.get("children") or [] if isinstance(c, dict) and REWORK_RE.search(c.get("parentWait") or "")}
     final = None
     if isinstance(run.get("result"), dict) and isinstance(run["result"].get("validation"), dict):
         final = run["result"]["validation"].get("checks")
     for steps, owner_id in step_lists:
         for step in steps:
-            if step.get("name") == "filter-findings" and step.get("status") == "completed":
+            if step.get("name") in ("filter-findings", "aplicar-decisiones") and step.get("status") == "completed":
                 inp = run.get("input") if isinstance(run.get("input"), dict) else {}
                 root = str(inp.get("rootRunId") or run.get("runId") or "")
-                iteration = inp.get("iteration")
-                full = _review_from_file(root, iteration if isinstance(iteration, int) else 1) if root else None
+                # The step says its round, unless T3 cut its result: then the name of its stage does.
+                res = step.get("result")
+                iteration = res.get("iteration") if isinstance(res, dict) else None
+                if not isinstance(iteration, int):
+                    first = inp.get("iteration") if isinstance(inp.get("iteration"), int) else 1
+                    iteration = first + (1 if (step.get("childRunId") or owner_id) in rework else 0)
+                full = _review_from_file(root, iteration) if root else None
                 if full:
                     step["result"] = full
                 continue

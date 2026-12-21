@@ -1,14 +1,18 @@
 // Stage 04 · Inspección (`review`): a blind panel reads the published commit, a verifier checks the
-// serious findings in the code and a deterministic filter decides what is open. It changes nothing: the
-// result goes to final.json, where open findings block the merge.
+// serious findings in the code and a deterministic filter decides what is open. It changes nothing: open
+// findings block the merge in final.json. With `fixRounds: 1` it also says what goes back to the Taller,
+// asking a person about what touches the design or nobody could check; after that round it runs again
+// over the fix alone (`segunda`).
 import { join } from "node:path";
+import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
+import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT } from "./config.ts";
-import { batches, commitReader, dropReasons, isSerious, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
+import { applyDecisions, batches, commitReader, dropReasons, forPerson, isSerious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
-import { buildFacts, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
+import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
 export function numstat(cwd, base, head) {
   return git(cwd, ["-c", "core.quotepath=off", "diff", "--numstat", "--no-renames", base, head])
@@ -23,13 +27,21 @@ export function numstat(cwd, base, head) {
 
 // Level, seats and the files they read. Throws (the run pauses, resumable) when a lens cannot be read:
 // a panel that silently skips one would pass for a full review.
-export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration }) {
+export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration, segunda = null }) {
   const { review } = loadRepoPolicy(project).policy;
   if (!review) throw new Error("La política del repo ya no tiene `review`: restáurala y reanuda el run.");
   const files = numstat(checkout.path, checkout.baseSha, publish.commitSha);
   const changedLines = files.reduce((n, f) => n + f.added + f.removed, 0);
   const { nivel, motivos } = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines, ampliados: (politica.scopeExpansions || []).length });
-  const seats = review.levels[String(nivel)].seats;
+  const all = review.levels[String(nivel)].seats;
+  // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
+  // only if the fix raised the level.
+  const entera = !segunda || nivel > segunda.nivel;
+  const found = new Set((segunda?.arreglados || []).flatMap((h) => [h.asiento, ...(h.tambien || [])]));
+  const mine = all.filter((s) => found.has(s.id));
+  const seats = entera || mine.length === 0 ? all : mine;
+  const desde = entera ? null : segunda.commitAnterior;
+  const rutas = desde ? numstat(checkout.path, desde, publish.commitSha).map((f) => f.path) : changedPaths;
   const at = (name) => scopedArtifactPath(`review/${name}`, { iteration });
   const abs = (rel) => join(getRunDir(rootRunId), "artifacts", rel);
   const lensPaths = {};
@@ -41,21 +53,21 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
     lensPaths[lens] = abs(rel);
   }
   writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files }));
-  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, factsPath: abs(at("hechos.md")), lensPaths };
+  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, desde, rutas, factsPath: abs(at("hechos.md")), lensPaths };
 }
 
 export function defineReviewWorkflow(ctx) {
-  const { T3, Effect, schemas } = ctx;
-  const { agent, workflow, step, title, tags } = T3;
+  const { T3, Effect, Option, Schema, schemas } = ctx;
+  const { agent, workflow, step, title, tags, wait } = T3;
 
   return workflow(
     "review",
     { version: 1, payload: schemas.ReviewPayloadSchema, returns: schemas.ReviewResultSchema },
     Effect.fn(function* (payload, run) {
-      const { politica, checkout, publish } = payload;
+      const { politica, checkout, publish, segunda = null } = payload;
       const rootRunId = payload.rootRunId || run.id;
       const iteration = payload.iteration ?? 1;
-      yield* title(`Inspección: ${politica.taskId || politica.branch}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
+      yield* title(`Inspección: ${politica.taskId || politica.branch}${segunda ? " · segunda pasada" : iteration > 1 ? ` (iter ${iteration})` : ""}`);
       yield* tags(["factory", "review", `R${politica.riskLevel}`]);
 
       const plan = yield* step(
@@ -92,7 +104,8 @@ export function defineReviewWorkflow(ctx) {
         { concurrency: 4 },
       );
       const asientos = reports.map(({ hallazgos: _, ...a }) => a);
-      const items = numberFindings(reports);
+      // Another letter on the second pass: its ids never meet the first one's.
+      const items = numberFindings(reports, segunda ? "S" : "H");
       // Journaled: the batches of the verifier hang on it, so a replay must not decide it again.
       const panel = yield* step(
         "review-panel",
@@ -103,9 +116,9 @@ export function defineReviewWorkflow(ctx) {
             hallazgos: items.length,
             descartados: dropReasons(items, {
               read: commitReader(payload.project),
-              baseSha: checkout.baseSha,
+              baseSha: plan.desde || checkout.baseSha,
               commitSha: publish.commitSha,
-              changedPaths: payload.changedPaths,
+              changedPaths: plan.rutas,
               worktree: checkout.path,
             }),
           }),
@@ -131,13 +144,39 @@ export function defineReviewWorkflow(ctx) {
         { concurrency: 3 },
       );
 
+      // Second pass: was each finding really fixed? Asked to the verifier, who did not write the fix.
+      const fixLots = batches(segunda?.arreglados || []);
+      const fixes = yield* Effect.all(
+        fixLots.map((batch, i) =>
+          askTwice(`verificar-arreglos-${i + 1}`, `reverificar-arreglos-${i + 1}`, {
+            project: payload.project,
+            model: plan.verifier,
+            title: `Verificar arreglos (${batch.length})`,
+            timeout: plan.timeout,
+            brief: buildFixCheckPrompt(plan, batch, segunda.commitAnterior, change),
+            returns: schemas.FixCheckSchema,
+          }),
+        ),
+        { concurrency: 3 },
+      );
+
       // 4c. What stays open. A verifier's word counts only for its own batch.
-      return yield* step(
+      const filtrado = yield* step(
         "filter-findings",
         { returns: schemas.ReviewResultSchema },
         Effect.sync(() => {
           const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
-          const merged = mergeVerdicts(hallazgos, verdicts);
+          const nuevo = mergeVerdicts(hallazgos, verdicts);
+          const fixed = mergeFixes(
+            segunda?.arreglados || [],
+            fixes.flatMap((r, i) => (r.outcome === "done" ? r.value.arreglos.filter((a) => fixLots[i].some((h) => h.id === a.id)) : [])),
+          );
+          // What the first pass left open and nobody sent to fix is still open.
+          const merged = {
+            ...nuevo,
+            confirmados: [...fixed.confirmados, ...(segunda?.confirmados || []), ...nuevo.confirmados],
+            sinComprobar: [...fixed.sinComprobar, ...(segunda?.sinComprobar || []), ...nuevo.sinComprobar],
+          };
           // Reviewers are told not to write: if one did, what they read may not be what was published.
           const head = gitTry(checkout.path, ["rev-parse", "HEAD"]);
           const status = gitTry(checkout.path, ["status", "--porcelain"]);
@@ -151,6 +190,10 @@ export function defineReviewWorkflow(ctx) {
             ...merged,
             descartados: [...descartados, ...merged.descartados],
             arbolIntacto,
+            iteration,
+            aceptados: segunda?.aceptados || [],
+            resueltos: fixed.resueltos,
+            arreglar: [],
           };
           writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), whole);
           const { duplicados: _, ...rest } = whole;
@@ -164,7 +207,42 @@ export function defineReviewWorkflow(ctx) {
             rebajados: result.rebajados.length,
             menores: result.menores,
             descartados: result.descartados,
+            ...(segunda ? { resueltos: result.resueltos.length } : {}),
           });
+          return result;
+        }),
+      );
+
+      // 4d. What goes back to the Taller. A review with a hole is completed first, not fixed upon.
+      if (plan.fixRounds < 1 || filtrado.veredicto !== "con_hallazgos") return filtrado;
+      const preguntas = forPerson(filtrado);
+      let decisiones = [];
+      if (preguntas.length) {
+        yield* step(
+          "preguntar-hallazgos",
+          { returns: Schema.Boolean },
+          Effect.sync(() => {
+            writeArtifact(rootRunId, "hallazgos-pendientes.json", { waitRunId: run.id, wait: "decidir-hallazgos", hallazgos: preguntas, seArreglanSolos: filtrado.confirmados.filter((h) => !h.tocaDiseno).map((h) => h.id) });
+            appendEventOnce(rootRunId, `${run.id}:review.asked`, "review.asked", { iteration, hallazgos: preguntas.map((h) => h.id) });
+            return true;
+          }),
+        );
+        // The wait can outlast T3's event log: keep the reviewers' turns first.
+        yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:review`, event: "review.archived" });
+        const answer = yield* wait("decidir-hallazgos", { returns: schemas.FindingDecisionsSchema, timeout: "2 days" });
+        // Nobody answered: those stay open and the rest is fixed all the same. The PR is already there.
+        if (!Option.isNone(answer)) decisiones = answer.value.decisiones;
+      }
+      return yield* step(
+        "aplicar-decisiones",
+        { returns: schemas.ReviewResultSchema },
+        Effect.sync(() => {
+          const result = applyDecisions(filtrado, decisiones);
+          const path = scopedArtifactPath("review.json", { iteration });
+          const whole = readRunJson(rootRunId, join("artifacts", path)) || {};
+          const { menores: _m, descartados: _d, rebajados: _r, ...rest } = result;
+          writeArtifact(rootRunId, path, { ...whole, ...rest });
+          appendEventOnce(rootRunId, `${run.id}:review.decided`, "review.decided", { iteration, arreglar: result.arreglar.map((a) => a.id), aceptados: result.aceptados.map((h) => h.id), decisiones: decisiones.length });
           return result;
         }),
       );

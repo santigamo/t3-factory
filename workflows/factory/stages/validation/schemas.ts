@@ -39,6 +39,8 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     expectedHead: Schema.optional(Schema.NullOr(Schema.String)),
     politica: shared.PoliticaSchema,
     implementation: implementation.ImplementationResultSchema,
+    // On a fix round after 04: the PR it must land on.
+    prPrevio: Schema.optional(Schema.Struct({ number: Schema.NullOr(Schema.Number), bodySha: Schema.optional(Schema.String) })),
     // Tech Lead's PR title and summary (absent in runs from before draft-pr).
     pr: Schema.optional(shared.PrTextSchema),
     // 2 for the run of Pruebas after the Taller fixed a failed check (artifacts of the first stay).
@@ -59,6 +61,8 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     draft: Schema.NullOr(Schema.Boolean),
     prReused: Schema.Boolean,
     title: Schema.String,
+    // What the description said when published: a fix round replaces it only if nobody edited it.
+    bodySha: Schema.optional(Schema.String),
   });
 
   const CiCheckSchema = Schema.Struct({

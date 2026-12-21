@@ -121,7 +121,7 @@ const FAN_OUT = {
   // One advisor per blocker: each turn is marked with its blocker.
   "advise-blockers": { re: /^advise-blocker-/, label: (n) => advisorLabel(n), empty: [] },
   "review-panel": { re: /^(?:revisor|reintento)-/, label: (n) => n.replace(/^revisor-/, "").replace(/^reintento-(.*)$/, "$1 (reintento)"), empty: null },
-  "filter-findings": { re: /^(?:re)?verificar-hallazgos-/, label: (n) => `verificador ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
+  "filter-findings": { re: /^(?:re)?verificar-(?:hallazgos|arreglos)-/, label: (n) => `${n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
 };
 
 function fanOutStep(steps, stepId, { re, label, empty }) {

@@ -21,7 +21,7 @@ export function defineImplementationWorkflow(ctx) {
       const rootRunId = payload.rootRunId || run.id;
       const iteration = payload.iteration ?? 1;
       const ticket = payload.politica.taskId || payload.politica.branch;
-      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}${(payload.attempt ?? 1) > 1 ? " · arreglo de checks" : ""}`);
+      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}${iteration > 1 ? ` · arreglo de la inspección (${iteration})` : ""}${(payload.attempt ?? 1) > 1 ? " · arreglo de checks" : ""}`);
       yield* tags(["factory", "implementation", `R${payload.politica.riskLevel}`]);
 
       // 2a. Worktree owned by rootRunId + branch (supports `resumeWorktree` for 04 -> 02 rework)

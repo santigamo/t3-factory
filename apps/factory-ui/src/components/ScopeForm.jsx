@@ -27,10 +27,9 @@ export default function ScopeForm({ run, wait, onSubmitted }) {
   const [note, setNote] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const iteration = run.input?.iteration > 1 ? `iter-${run.input.iteration}/` : "";
   const root = run.input?.rootRunId || run.runId;
   const waitRunId = (run.openWaits || []).find((w) => w.name === wait)?.waitRunId;
-  const path = `artifacts/${iteration}ampliacion-pendiente.json`;
+  const path = "artifacts/ampliacion-pendiente.json";
 
   useEffect(() => {
     const ctrl = new AbortController();
