@@ -78,9 +78,36 @@ const ALLOWED_POLICY_KEYS = new Set([
   "riskRules",
   "prTitlePattern",
   "prTemplate",
+  "checkWrapper",
   "ciTimeout",
   "ciRequiredChecks",
 ]);
+
+const WRAPPER_KEYS = new Set(["argv", "commands", "infraExitCodes", "timeoutMs"]);
+const WRAPPER_SHELLS = new Set(["sh", "bash", "zsh", "fish", "dash", "ksh", "csh", "cmd", "cmd.exe", "powershell", "pwsh"]);
+
+// `checkWrapper`: an absolute program (never a shell) run as `<argv…> <check…>`, for heavy checks that
+// must take a machine-wide lock. Its listed exit codes mean "infrastructure", not a red check.
+export function validateCheckWrapper(w, source) {
+  const bad = (why) => new Error(`Política inválida en ${source}: checkWrapper ${why}.`);
+  if (!w || typeof w !== "object" || Array.isArray(w)) throw bad("debe ser un objeto");
+  for (const k of Object.keys(w)) if (!WRAPPER_KEYS.has(k)) throw bad(`no admite la clave "${k}"`);
+  if (!Array.isArray(w.argv) || w.argv.length === 0 || w.argv.some((a) => typeof a !== "string" || !a || a.includes("\0"))) {
+    throw bad("necesita argv: una lista de strings no vacíos");
+  }
+  const bin = w.argv[0];
+  if (!bin.startsWith("/")) throw bad(`argv[0] debe ser una ruta absoluta (llegó "${bin}")`);
+  if (WRAPPER_SHELLS.has(bin.split("/").pop().toLowerCase())) throw bad(`argv[0] no puede ser un shell ("${bin}")`);
+  if (w.commands !== undefined && (!Array.isArray(w.commands) || w.commands.some((c) => typeof c !== "string" || !c.trim()))) {
+    throw bad("commands debe ser una lista de checks (por defecto, solo fullCheck)");
+  }
+  if (w.infraExitCodes !== undefined && (!Array.isArray(w.infraExitCodes) || w.infraExitCodes.some((c) => !Number.isInteger(c) || c < 1 || c > 255))) {
+    throw bad("infraExitCodes debe ser una lista de códigos de salida 1-255");
+  }
+  if (w.timeoutMs !== undefined && (!Number.isInteger(w.timeoutMs) || w.timeoutMs < 60000 || w.timeoutMs > 3 * 3600000)) {
+    throw bad("timeoutMs debe estar entre 60000 y 10800000");
+  }
+}
 
 // "45 minutes", "2 hours": what T3's durable waits accept.
 export const CI_TIMEOUT_RE = /^[1-9]\d{0,3} (minute|minutes|hour|hours)$/;
@@ -159,6 +186,7 @@ export function validatePolicy(policy, source = "inline") {
   if (policy.fullCheck !== undefined && policy.fullCheck !== null && typeof policy.fullCheck !== "string") {
     throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
   }
+  if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
   if (policy.prTemplate !== undefined && typeof policy.prTemplate !== "boolean") {
     throw new Error(`Política inválida en ${source}: prTemplate debe ser true o false.`);
   }
@@ -467,6 +495,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
+    ...(policy.checkWrapper ? { checkWrapper: policy.checkWrapper } : {}),
     // Always present (even empty): its absence means "a run from before approvals" and blocks merge.
     approvalRules,
     ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),

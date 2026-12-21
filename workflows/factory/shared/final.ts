@@ -53,7 +53,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -126,12 +126,16 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       bloqueantes: preflight ? (preflight.validacion?.bloqueantes || []).length : null,
       respuestasPropias: decisiones.filter((d) => d.propia).length,
       checksLocalesOk: checksOk,
+      // The Taller went back once to fix a check that failed on the change (null: run before this existed).
+      arregloChecks: preflight ? Boolean(arregloChecks) : null,
+      checksInestables: ((validation?.checks || checks)?.results || []).filter((r) => r.flaky).map((r) => r.command),
       pruebaNegativa: diffResult?.negativeTestStatus ?? null,
       ciVeredicto: ciResult?.verdict ?? null,
       ciRondas: ciResult?.rounds ?? null,
       ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? iteration === 1 && ciResult.verdict === "passing" : null,
     },
     decisiones,
+    arregloChecks: arregloChecks ? { command: arregloChecks.command } : null,
     avisos: validation?.avisos || [],
   };
 }

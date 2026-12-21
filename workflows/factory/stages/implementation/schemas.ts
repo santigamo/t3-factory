@@ -21,6 +21,7 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
     iteration: Schema.optional(Schema.Number),
     resumeWorktree: Schema.optional(Schema.Boolean),
     findings: Schema.optional(Schema.Array(Schema.String)),
+    attempt: Schema.optional(Schema.Number),
     politica: shared.PoliticaSchema,
     validacion: preflight.HandoffContextSchema,
     revision: Schema.NullOr(preflight.RevisionSchema),

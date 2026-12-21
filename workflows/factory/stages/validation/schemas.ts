@@ -18,6 +18,11 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     ok: Schema.Boolean,
     stdoutTail: Schema.String,
     stderrTail: Schema.String,
+    // Why a failed check failed, once retried where it applies: see checks.ts classifyFailure.
+    kind: Schema.optional(Schema.Literals(["config", "infra", "change", "outside"])),
+    retried: Schema.optional(Schema.Boolean),
+    flaky: Schema.optional(Schema.Boolean),
+    wrapped: Schema.optional(Schema.Boolean),
   });
 
   const ChecksResultSchema = Schema.Struct({
@@ -36,6 +41,8 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     implementation: implementation.ImplementationResultSchema,
     // Tech Lead's PR title and summary (absent in runs from before draft-pr).
     pr: Schema.optional(shared.PrTextSchema),
+    // 2 for the run of Pruebas after the Taller fixed a failed check (artifacts of the first stay).
+    attempt: Schema.optional(Schema.Number),
   });
 
   const PublishResultSchema = Schema.Struct({
@@ -69,7 +76,9 @@ export function makeValidationSchemas(Schema, shared, implementation) {
   });
 
   const ValidationResultSchema = Schema.Struct({
-    status: Schema.Literals(["local_validation_passed", "committed_local", "pr_ready", "ci_passed"]),
+    // checks_failed: a check failed in the files this run changed; the factory sends it back to the Taller once.
+    status: Schema.Literals(["local_validation_passed", "committed_local", "pr_ready", "ci_passed", "checks_failed"]),
+    arreglar: Schema.optional(Schema.Struct({ command: Schema.String, log: Schema.String })),
     diff: DiffResultSchema,
     checks: ChecksResultSchema,
     fingerprintAfter: Schema.String,

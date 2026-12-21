@@ -283,7 +283,11 @@ describe("the factory freezes at every exit and before a person's wait", () => {
     const src = read("workflows/factory.ts");
     const freeze = src.indexOf("archived:implementation");
     expect(freeze).toBeGreaterThan(src.indexOf('stopWith("implementation"'));
-    expect(freeze).toBeLessThan(src.indexOf('runStage(\n      "validation"'));
+    expect(freeze).toBeLessThan(src.indexOf('runStage("validation"'));
+    // The fix round's worker is frozen too, before its own checks.
+    const fixFreeze = src.indexOf('key: `${run.id}:archived:implementation-fix`');
+    expect(fixFreeze).toBeGreaterThan(src.indexOf('"implementation-fix"'));
+    expect(fixFreeze).toBeLessThan(src.indexOf('runStage("validation-fix"'));
   });
   test("the Tech Lead's turns are frozen before waiting for the human review", () => {
     const src = read("workflows/factory/stages/preflight/workflow.ts");

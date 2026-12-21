@@ -95,7 +95,7 @@ describe("final.json: may the supervisor merge?", () => {
     // Older runs: unknown is null, never false.
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: {} } }).senales.planCorregido).toBeNull();
     expect(buildFinalReport({ rootRunId: "r", estado: "pr_ready", validation: { ci: { verdict: "none" } } }).senales.ciVerdeALaPrimera).toBeNull();
-    expect(r.senales).toEqual({ planCorregido: true, revisionHumana: true, bloqueantes: 1, respuestasPropias: 1, checksLocalesOk: true, pruebaNegativa: null, ciVeredicto: "passing", ciRondas: 3, ciVerdeALaPrimera: true });
+    expect(r.senales).toEqual({ planCorregido: true, revisionHumana: true, bloqueantes: 1, respuestasPropias: 1, checksLocalesOk: true, arregloChecks: false, checksInestables: [], pruebaNegativa: null, ciVeredicto: "passing", ciRondas: 3, ciVerdeALaPrimera: true });
     expect(r.factory).toEqual({ commit: "abc", workflowHash: "wh", policyHash: "ph" });
     expect(r.ticketId).toBe("eccos-1");
     expect(r.worker).toEqual({ instanceId: "opencode", model: "m" });

@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
-import { runChecks } from "./checks.ts";
+import { failureOf, runChecks } from "./checks.ts";
 import { buildPrBody, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
@@ -47,6 +47,33 @@ export function ciStopReason(ci, pr) {
     const left = ci.missing.length ? `; sin aparecer: ${ci.missing.join(", ")}` : "";
     return `La CI no terminó a tiempo${where}${left}.`;
   }
+  return null;
+}
+
+// Compact copy for final.json, which cannot see the step's result if the stage stops or pauses.
+export function writeChecksSummary(rootRunId, iteration, res) {
+  writeArtifact(rootRunId, scopedArtifactPath("checks.json", { iteration }), {
+    ok: res.ok,
+    results: res.results.map((r) => ({
+      command: r.command,
+      ok: r.ok,
+      exitCode: r.exitCode,
+      timedOut: r.timedOut,
+      durationMs: r.durationMs,
+      ...(r.kind ? { kind: r.kind } : {}),
+      ...(r.retried ? { retried: true } : {}),
+      ...(r.flaky ? { flaky: true } : {}),
+      ...(r.wrapped ? { wrapped: true } : {}),
+    })),
+  });
+}
+
+// Failures that are not the change's pause the run instead of ending it.
+export function pauseReason(res) {
+  if (res.ok) return null;
+  const f = res.results.find((r) => !r.ok);
+  if (f?.kind === "infra") return `infraestructura: el check \`${f.command}\` no pudo correr (exit ${f.exitCode ?? "sin arrancar"}). Reanuda el run cuando la máquina esté libre.`;
+  if (f?.kind === "outside") return `el check \`${f.command}\` falló dos veces fuera de los archivos de este cambio (${f.timedOut ? "timeout" : `exit ${f.exitCode}`}): parece lentitud o un fallo ajeno. Revisa el log y reanuda el run.`;
   return null;
 }
 
@@ -108,24 +135,32 @@ export function defineValidationWorkflow(ctx) {
         return yield* stop(`verify-diff falló: ${diff.violations.join(" | ")}`);
       }
 
-      // 3b. Run required policy checks asynchronously with bounded tails
+      // 3b. Run required policy checks asynchronously with bounded tails. A failure that is not the
+      // change's (infrastructure, or outside its files even after one retry) fails the step: T3 pauses
+      // the run and `t3 workflow resume` runs the checks again. The result is journaled only when the
+      // checks pass or fail on the change itself.
+      const attempt = payload.attempt ?? 1;
       const checks = yield* step(
         "checks",
         { returns: schemas.ChecksResultSchema },
-        Effect.promise(() =>
-          runChecks(implementation.checkout.path, politica, {
-            rootRunId,
-            iteration,
-            baseSha: implementation.checkout.baseSha,
-          }),
-        ),
+        Effect.tryPromise({
+          try: async () => {
+            const res = await runChecks(implementation.checkout.path, politica, {
+              rootRunId,
+              iteration,
+              baseSha: implementation.checkout.baseSha,
+              changedPaths: diff.changedPaths,
+              logPrefix: attempt > 1 ? `a${attempt}-` : "",
+            });
+            writeChecksSummary(rootRunId, iteration, res);
+            const pause = pauseReason(res);
+            if (pause) throw new Error(pause);
+            return res;
+          },
+          catch: (err) => new Error(String(err?.message || err)),
+        }),
       );
       yield* Effect.sync(() => {
-        // Compact copy for final.json, which cannot see this result if the stage stops.
-        writeArtifact(rootRunId, scopedArtifactPath("checks.json", { iteration }), {
-          ok: checks.ok,
-          results: checks.results.map((r) => ({ command: r.command, ok: r.ok, exitCode: r.exitCode, timedOut: r.timedOut, durationMs: r.durationMs })),
-        });
         appendEventOnce(rootRunId, `${run.id}:validation.checks`, "validation.checks", {
           iteration,
           ok: checks.ok,
@@ -140,8 +175,13 @@ export function defineValidationWorkflow(ctx) {
       });
       if (!checks.ok) {
         const failed = checks.results.find((r) => !r.ok);
+        // Failed on the files this run changed: the factory sends it back to the Taller once.
+        if (failed?.kind === "change" && attempt === 1) {
+          const f = failureOf(failed);
+          return { status: "checks_failed", diff, checks, fingerprintAfter: diff.fingerprint, arreglar: { command: f.command, log: f.log } };
+        }
         return yield* stop(
-          `Check falló (${failed?.command || "desconocido"}): ${failed?.timedOut ? "timeout" : `exit ${failed?.exitCode}`}`,
+          `Check falló (${failed?.command || "desconocido"}): ${failed?.timedOut ? "timeout" : `exit ${failed?.exitCode}`}${attempt > 1 ? " tras un arreglo del Taller" : ""}`,
         );
       }
 
@@ -173,10 +213,14 @@ export function defineValidationWorkflow(ctx) {
       }
 
       const base = { diff, checks, fingerprintAfter: fpCheck.fingerprint };
+      // A check that failed and then passed on its retry is a flaky or slow test: worth telling.
+      const flaky = checks.results
+        .filter((r) => r.flaky)
+        .map((r) => `El check \`${r.command}\` falló y pasó al reintentarlo: posible test inestable o máquina cargada.`);
       const prText = payload.pr;
       if (!prText?.titulo) {
         // Runs planned before the Tech Lead wrote PR texts: stop where the factory used to.
-        return { status: "local_validation_passed", ...base, avisos: ["Sin título de PR del Tech Lead: no se publicó nada."] };
+        return { status: "local_validation_passed", ...base, avisos: [...flaky, "Sin título de PR del Tech Lead: no se publicó nada."] };
       }
 
       // 3c. draft-pr: commit exactly what was verified, push without force, open a draft PR.
@@ -258,7 +302,7 @@ export function defineValidationWorkflow(ctx) {
       }
       const publish = published.publish;
       if (!publish.prUrl) {
-        return { status: "committed_local", ...base, publish, avisos: ["El repo no usa forge: commit local, sin push ni PR."] };
+        return { status: "committed_local", ...base, publish, avisos: [...flaky, "El repo no usa forge: commit local, sin push ni PR."] };
       }
       if (typeof T3.subject === "function") yield* T3.subject(publish.prUrl);
 
@@ -307,9 +351,9 @@ export function defineValidationWorkflow(ctx) {
       const reason = ciStopReason(ci, publish);
       if (reason) return yield* stop(reason);
       if (ci.verdict === "none") {
-        return { status: "pr_ready", ...base, publish, ci, avisos: ["El repo no corre CI en este PR."] };
+        return { status: "pr_ready", ...base, publish, ci, avisos: [...flaky, "El repo no corre CI en este PR."] };
       }
-      return { status: "ci_passed", ...base, publish, ci, avisos: [] };
+      return { status: "ci_passed", ...base, publish, ci, avisos: flaky };
     }),
   );
 }

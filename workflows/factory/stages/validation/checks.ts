@@ -91,6 +91,7 @@ function runSingleCommand(cwd, bin, args, timeoutMs, keepFull = false, extraEnv 
     let stderrFull = "";
     let timedOut = false;
     let settled = false;
+    let spawnError = false;
 
     const child = spawn(bin, args, {
       cwd,
@@ -138,10 +139,14 @@ function runSingleCommand(cwd, bin, args, timeoutMs, keepFull = false, extraEnv 
         stderrTail: errOut,
         stdoutFull,
         stderrFull: errFull,
+        spawnError,
       });
     };
 
-    child.on("error", (err) => finish(null, `spawn error: ${err?.message || err}`));
+    child.on("error", (err) => {
+      spawnError = true;
+      finish(null, `spawn error: ${err?.message || err}`);
+    });
     child.on("close", (code) => finish(code));
   });
 }
@@ -285,33 +290,20 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
     }
 
     const isFull = politica.fullCheck && command === String(politica.fullCheck).trim();
-    const timeoutMs = overrides.timeoutMs ?? (isFull ? 15 * 60 * 1000 : 5 * 60 * 1000);
-    const keepFull = Boolean(overrides.rootRunId);
-    const outcome = await runSingleCommand(worktreePath, bin, args, timeoutMs, keepFull);
-    if (overrides.rootRunId) {
-      const slug = labelSlug.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48);
-      const logBody =
-        `COMMAND: ${command}\nEXIT: ${outcome.exitCode}  TIMED_OUT: ${outcome.timedOut}  DURATION_MS: ${outcome.durationMs}\n` +
-        `\n--- STDOUT ---\n${outcome.stdoutFull}\n\n--- STDERR ---\n${outcome.stderrFull}\n`;
-      writeArtifact(
-        overrides.rootRunId,
-        scopedArtifactPath(`checks/${results.length + 1}-${slug}.log`, { iteration }),
-        logBody,
-        overrides.runsRoot,
-      );
-    }
-    results.push({
+    const item = await execCheck({
+      politica,
+      overrides,
       command,
-      exitCode: outcome.exitCode,
-      durationMs: outcome.durationMs,
-      timedOut: outcome.timedOut,
-      ok: outcome.ok,
-      stdoutTail: outcome.stdoutTail,
-      stderrTail: outcome.stderrTail,
+      cwd: worktreePath,
+      bin,
+      args,
+      timeoutMs: overrides.timeoutMs ?? (isFull ? 15 * 60 * 1000 : 5 * 60 * 1000),
+      slug: labelSlug,
+      n: results.length + 1,
+      header: `COMMAND: ${command}`,
     });
-    if (!outcome.ok) {
-      return { ok: false, results };
-    }
+    results.push(item);
+    if (!item.ok) return { ok: false, results, failure: failureOf(item) };
   }
 
   const worktreeReal = existsSync(worktreePath) ? realpathSync(worktreePath) : resolve(worktreePath);
@@ -376,34 +368,116 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
 
     const extraEnv = sc.env && typeof sc.env === "object" && !Array.isArray(sc.env) ? sc.env : null;
     const rawTimeout = typeof sc.timeoutMs === "number" && sc.timeoutMs > 0 ? sc.timeoutMs : 5 * 60 * 1000;
-    const timeoutMs = overrides.timeoutMs ?? Math.min(rawTimeout, MAX_CHECK_TIMEOUT_MS);
-    const keepFull = Boolean(overrides.rootRunId);
-    const outcome = await runSingleCommand(checkCwd, bin, args, timeoutMs, keepFull, extraEnv);
+    const item = await execCheck({
+      politica,
+      overrides,
+      command: label,
+      cwd: checkCwd,
+      bin,
+      args,
+      timeoutMs: overrides.timeoutMs ?? Math.min(rawTimeout, MAX_CHECK_TIMEOUT_MS),
+      extraEnv,
+      slug: label,
+      n: results.length + 1,
+      header: `COMMAND: ${label}\nARGV: ${JSON.stringify([bin, ...args])}\nCWD: ${sc.cwd || "."}`,
+    });
+    results.push(item);
+    if (!item.ok) return { ok: false, results, failure: failureOf(item) };
+  }
+
+  return { ok: true, results };
+}
+
+// ---------------------------------------------------------------------------------------------------
+// Failures. A failed check is one of:
+// - "infra": the wrapper said the machine could not run it (its infraExitCodes, e.g. a lock not
+//   released in time) or the program could not start. Not the change's fault: the run pauses.
+// - "change": its output names a file this run changed. Back to the Taller once, with the log.
+// - "outside": neither, even after one retry (a flaky or slow test elsewhere). The run pauses.
+// A check that passes on the retry is ok, marked `flaky`. Config errors (an invalid command) stop.
+
+const DEFAULT_WRAPPER_TIMEOUT_MS = 90 * 60 * 1000;
+
+// The wrapper applies to the checks it lists, or by default to the full check only.
+export function wrapperFor(politica, command) {
+  const w = politica?.checkWrapper;
+  if (!w || !Array.isArray(w.argv) || w.argv.length === 0) return null;
+  const list = Array.isArray(w.commands) && w.commands.length ? w.commands : [String(politica.fullCheck || "").trim()].filter(Boolean);
+  return list.includes(command) ? w : null;
+}
+
+// Does the check's output point at a file this run changed (path, or a distinctive file name)?
+export function mentionsChange(text, changedPaths) {
+  const out = String(text || "");
+  return (changedPaths || []).some((p) => {
+    if (out.includes(p)) return true;
+    const name = p.split("/").pop();
+    // A bare name counts only when it is distinctive (curve.test.ts yes, index.ts no).
+    return name.length >= 9 && out.includes(name);
+  });
+}
+
+export function classifyFailure(outcome, { infraExitCodes = [], changedPaths = [] } = {}) {
+  if (outcome.spawnError || (outcome.exitCode !== null && infraExitCodes.includes(outcome.exitCode))) return "infra";
+  if (!outcome.timedOut && mentionsChange(`${outcome.stdoutFull || outcome.stdoutTail}\n${outcome.stderrFull || outcome.stderrTail}`, changedPaths)) {
+    return "change";
+  }
+  return "outside";
+}
+
+export function failureOf(item) {
+  const log = `${item.stdoutTail || ""}\n${item.stderrTail || ""}`.trim().slice(-4000);
+  return { kind: item.kind || "config", command: item.command, log };
+}
+
+async function execCheck({ politica, overrides, command, cwd, bin, args, timeoutMs, extraEnv = null, slug, n, header }) {
+  const wrapper = wrapperFor(politica, command);
+  const runBin = wrapper ? wrapper.argv[0] : bin;
+  const runArgs = wrapper ? [...wrapper.argv.slice(1), bin, ...args] : args;
+  const limit = wrapper ? overrides.timeoutMs ?? wrapper.timeoutMs ?? DEFAULT_WRAPPER_TIMEOUT_MS : timeoutMs;
+  const keepFull = true;
+  const cleanSlug = `${overrides.logPrefix || ""}${n}-${String(slug).replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48)}`;
+  const attempt = async (suffix) => {
+    const outcome = await runSingleCommand(cwd, runBin, runArgs, limit, keepFull, extraEnv);
     if (overrides.rootRunId) {
-      const slug = label.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 48);
       const logBody =
-        `COMMAND: ${label}\nARGV: ${JSON.stringify([bin, ...args])}\nCWD: ${sc.cwd || "."}\nEXIT: ${outcome.exitCode}  TIMED_OUT: ${outcome.timedOut}  DURATION_MS: ${outcome.durationMs}\n` +
+        `${header}${wrapper ? `\nWRAPPER: ${JSON.stringify(wrapper.argv)}` : ""}\nEXIT: ${outcome.exitCode}  TIMED_OUT: ${outcome.timedOut}  DURATION_MS: ${outcome.durationMs}\n` +
         `\n--- STDOUT ---\n${outcome.stdoutFull}\n\n--- STDERR ---\n${outcome.stderrFull}\n`;
       writeArtifact(
         overrides.rootRunId,
-        scopedArtifactPath(`checks/${results.length + 1}-${slug}.log`, { iteration }),
+        scopedArtifactPath(`checks/${cleanSlug}${suffix}.log`, { iteration: overrides.iteration ?? 1 }),
         logBody,
         overrides.runsRoot,
       );
     }
-    results.push({
-      command: label,
-      exitCode: outcome.exitCode,
-      durationMs: outcome.durationMs,
-      timedOut: outcome.timedOut,
-      ok: outcome.ok,
-      stdoutTail: outcome.stdoutTail,
-      stderrTail: outcome.stderrTail,
-    });
-    if (!outcome.ok) {
-      return { ok: false, results };
-    }
-  }
+    return outcome;
+  };
+  const toItem = (o, extra = {}) => ({
+    command,
+    exitCode: o.exitCode,
+    durationMs: o.durationMs,
+    timedOut: o.timedOut,
+    ok: o.ok,
+    stdoutTail: o.stdoutTail,
+    stderrTail: o.stderrTail,
+    ...(wrapper ? { wrapped: true } : {}),
+    ...extra,
+  });
+  const ctx = { infraExitCodes: wrapper?.infraExitCodes || [], changedPaths: overrides.changedPaths || [] };
+  const first = await attempt("");
+  if (first.ok) return toItem(first);
+  const kind = classifyFailure(first, ctx);
+  if (kind !== "outside") return toItem(first, { kind });
+  // Not pinned on this change: maybe flaky or slow under load. One more try.
+  const second = await attempt("-retry");
+  if (second.ok) return toItem(second, { retried: true, flaky: true, durationMs: first.durationMs + second.durationMs });
+  return toItem(second, { retried: true, kind: classifyFailure(second, ctx) });
+}
 
-  return { ok: true, results };
+// What the Taller gets when a check failed on its change: the command and the end of its log.
+export function checksFixFinding(arreglar) {
+  return (
+    `El check \`${arreglar?.command || "?"}\` falló en los archivos de este cambio. Arréglalo dentro de allowedPaths, ` +
+    `sin tocar el check, su configuración ni debilitar tests, y vuelve a correrlo si puedes. Final del log:\n${String(arreglar?.log || "").slice(-3000)}`
+  );
 }

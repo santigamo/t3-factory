@@ -10,6 +10,7 @@ import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
+import { checksFixFinding } from "./factory/stages/validation/checks.ts";
 import { defineValidationWorkflow } from "./factory/stages/validation/workflow.ts";
 
 const DEFAULT_MODELS = {
@@ -107,19 +108,19 @@ T3.workflow(
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
 
     // 02 · Taller (implementation)
-    const impl = yield* runStage(
+    const implPayload = {
+      project: payload.project,
+      task: payload.task,
+      rootRunId,
+      iteration,
+      politica: pre.value.politica,
+      validacion: pre.value.validacion,
+      revision: pre.value.revision,
+    };
+    let impl = yield* runStage(
       "implementation",
       implementation,
-      {
-        project: payload.project,
-        task: payload.task,
-        rootRunId,
-        iteration,
-        resumeWorktree: iteration > 1,
-        politica: pre.value.politica,
-        validacion: pre.value.validacion,
-        revision: pre.value.revision,
-      },
+      { ...implPayload, resumeWorktree: iteration > 1 },
       { rootRunId, runId: run.id, stage: "implementation", label: "Taller" },
     );
     if (!impl.ok) return yield* stopWith("implementation", impl.reason);
@@ -127,21 +128,48 @@ T3.workflow(
     yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation`, event: "implementation.archived" });
 
     // 03 · Pruebas (validation: local checks, then a draft PR and its CI)
-    const val = yield* runStage(
-      "validation",
-      validation,
-      {
-        project: payload.project,
-        task: payload.task,
-        rootRunId,
-        iteration,
-        politica: pre.value.politica,
-        implementation: impl.value,
-        ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
-      },
-      { rootRunId, runId: run.id, stage: "validation", label: "Pruebas" },
-    );
+    const valPayload = (implValue, attempt) => ({
+      project: payload.project,
+      task: payload.task,
+      rootRunId,
+      iteration,
+      politica: pre.value.politica,
+      implementation: implValue,
+      ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
+      ...(attempt > 1 ? { attempt } : {}),
+    });
+    let val = yield* runStage("validation", validation, valPayload(impl.value, 1), {
+      rootRunId,
+      runId: run.id,
+      stage: "validation",
+      label: "Pruebas",
+    });
     if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout });
+
+    // A check failed on the files this run changed: back to the Taller once, in the same worktree,
+    // with the check's log, and Pruebas again. Nothing was published yet (checks run before draft-pr).
+    let arregloChecks = null;
+    if (val.value.status === "checks_failed") {
+      arregloChecks = { command: val.value.arreglar?.command || "?" };
+      yield* Effect.sync(() =>
+        appendEventOnce(rootRunId, `${run.id}:checks.fix`, "factory.checks_fix", { iteration, command: arregloChecks.command }),
+      );
+      impl = yield* runStage(
+        "implementation-fix",
+        implementation,
+        { ...implPayload, resumeWorktree: true, attempt: 2, findings: [checksFixFinding(val.value.arreglar)] },
+        { rootRunId, runId: run.id, stage: "implementation", label: "Taller (arreglo de checks)" },
+      );
+      if (!impl.ok) return yield* stopWith("implementation", impl.reason, { arregloChecks });
+      yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix`, event: "implementation.archived" });
+      val = yield* runStage("validation-fix", validation, valPayload(impl.value, 2), {
+        rootRunId,
+        runId: run.id,
+        stage: "validation",
+        label: "Pruebas (tras el arreglo)",
+      });
+      if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout, arregloChecks });
+    }
     // The run is about its PR: link it so T3 shows it on the run.
     if (val.value.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.value.publish.prUrl);
 
@@ -155,7 +183,7 @@ T3.workflow(
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: pre.value, checkout: impl.value.checkout, validation: val.value }),
+      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: pre.value, checkout: impl.value.checkout, validation: val.value, arregloChecks }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 

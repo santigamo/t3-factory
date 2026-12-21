@@ -19,7 +19,7 @@ export function defineImplementationWorkflow(ctx) {
       const rootRunId = payload.rootRunId || run.id;
       const iteration = payload.iteration ?? 1;
       const ticket = payload.politica.taskId || payload.politica.branch;
-      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
+      yield* title(`Taller [${payload.politica.worker.model}]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}${(payload.attempt ?? 1) > 1 ? " · arreglo de checks" : ""}`);
       yield* tags(["factory", "implementation", `R${payload.politica.riskLevel}`]);
 
       // 2a. Worktree owned by rootRunId + branch (supports `resumeWorktree` for 04 -> 02 rework)
@@ -58,7 +58,7 @@ export function defineImplementationWorkflow(ctx) {
         return yield* stop(`Worker falló: ${res.reason}`);
       }
       yield* Effect.sync(() => {
-        writeArtifact(rootRunId, scopedArtifactPath("worker.json", { iteration }), res.value);
+        writeArtifact(rootRunId, scopedArtifactPath((payload.attempt ?? 1) > 1 ? `worker-${payload.attempt}.json` : "worker.json", { iteration }), res.value);
         appendEventOnce(rootRunId, `${run.id}:implementation.worker_done`, "implementation.worker_done", {
           iteration,
           estado: res.value.estado,
