@@ -7,7 +7,7 @@
 // right before the merge with the commit the factory delivered (the merge commit would mislead
 // with squash or rebase).
 import { randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { getRunDir } from "./telemetry.ts";
 
@@ -68,22 +68,35 @@ export function decisionRecord({ actor, actorId = null, decision, reasonCode = n
 // The PR as GitHub sees it now, against what the factory delivered.
 // `pr` is `gh pr view --json state,mergedAt,closedAt,headRefOid,mergeCommit,isDraft,url,baseRefName`.
 // `prCommits` is the PR's full commit list with parents (REST, paginated): `[{ sha, parents: [sha] }]`.
-// "Update branch" on GitHub adds merge commits that bring the base in without touching the change:
-// those get their own disposition instead of passing for someone's fix.
-export function forgeObservation(pr, factoryCommitSha, prCommits = []) {
+// "Update branch" adds merge commits that only bring the base in. Such a run is a candidate for
+// `merged_after_base_update` only when the history is exactly the factory's commit followed by a
+// straight chain of merges whose other parent comes from outside the PR, ending at the merged head;
+// syncPr then checks the net change still equals the factory's (a hand-resolved conflict does not).
+export function forgeObservation(pr, factoryCommitSha, prCommits = [], { baseUpdateVerified = null } = {}) {
   const commits = (Array.isArray(prCommits) ? prCommits : []).filter((c) => c?.sha);
   const idx = factoryCommitSha ? commits.findIndex((c) => c.sha === factoryCommitSha) : -1;
   // Commits after the factory's, or all of them if the factory's commit is no longer in the PR (force-push).
   const after = idx >= 0 ? commits.slice(idx + 1) : commits;
+  const inPr = new Set(commits.map((c) => c.sha));
   const baseMerges = after.filter((c) => Array.isArray(c.parents) && c.parents.length > 1).length;
+  let prev = factoryCommitSha;
+  const straightBaseMerges =
+    idx >= 0 &&
+    idx === commits.length - 1 - after.length &&
+    after.length > 0 &&
+    after.every((c) => {
+      const ok = Array.isArray(c.parents) && c.parents.length === 2 && c.parents[0] === prev && !inPr.has(c.parents[1]);
+      prev = c.sha;
+      return ok;
+    }) &&
+    after[after.length - 1].sha === pr?.headRefOid;
   const state = String(pr?.state || "").toUpperCase();
   const asDelivered = Boolean(factoryCommitSha) && pr?.headRefOid === factoryCommitSha;
-  const onlyBaseUpdates = idx >= 0 && after.length > 0 && baseMerges === after.length;
   const disposition =
     state === "MERGED"
       ? asDelivered
         ? "merged_as_is"
-        : onlyBaseUpdates
+        : straightBaseMerges && baseUpdateVerified === true
           ? "merged_after_base_update"
           : "merged_with_changes"
       : state === "CLOSED"
@@ -98,11 +111,26 @@ export function forgeObservation(pr, factoryCommitSha, prCommits = []) {
     mergeCommitSha: pr?.mergeCommit?.oid || null,
     extraCommitsAfterFactory: after.length,
     baseMergesAfterFactory: baseMerges,
+    baseUpdateCandidate: straightBaseMerges,
+    // The other parent of the last base merge: the base tip the PR was brought up to.
+    lastBaseTip: straightBaseMerges ? after[after.length - 1].parents[1] : null,
     factoryCommitInPr: idx >= 0,
     mergedAt: pr?.mergedAt || null,
     closedAt: pr?.closedAt || null,
     evidenceUrl: pr?.url || null,
   };
+}
+
+// Same files with the same added/removed line counts: the merges brought the base in and nothing
+// else. A hand-resolved conflict or an edit inside a merge changes some count.
+export function sameNetChange(factoryFiles, netFiles) {
+  const norm = (fs) =>
+    JSON.stringify(
+      (Array.isArray(fs) ? fs : [])
+        .map((f) => [f.filename, f.status, f.additions, f.deletions])
+        .sort((x, y) => String(x[0]).localeCompare(String(y[0]))),
+    );
+  return Array.isArray(factoryFiles) && Array.isArray(netFiles) && factoryFiles.length > 0 && norm(factoryFiles) === norm(netFiles);
 }
 
 const escapeRe = (t) => String(t).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -153,27 +181,47 @@ export function prRef(url) {
   return m ? { repo: m[1], number: Number(m[2]) } : null;
 }
 
-// One run, one PR: read it on GitHub through `gh` (injected) and log what changed.
-// Runs under a short per-run lock so two syncs at once cannot both append the same record.
-export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = withRunLock }) {
+// Reverts are looked for during this window after the merge; older merged PRs are not re-read.
+export const REVERT_WINDOW_DAYS = 30;
+
+// One run, one PR: read it on GitHub through `gh` (injected) and log what changed. All network
+// reads happen first; the per-run lock only covers read-dedupe-append, a few milliseconds.
+export function syncPr({ rootRunId, final, gh, runsRoot = undefined, lock = withRunLock, now = Date.now() }) {
   const ref = prRef(final?.pr?.url);
   if (!ref || !final?.pr?.commitSha) return { rootRunId, skipped: "sin PR" };
   const pr = JSON.parse(gh(["pr", "view", final.pr.url, "--json", "state,mergedAt,closedAt,headRefOid,mergeCommit,isDraft,url,baseRefName"]));
-  const prCommits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", ".[] | {sha, parents: [.parents[].sha]}"]);
-  const obs = forgeObservation(pr, final.pr.commitSha, prCommits);
+  const prCommits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/pulls/${ref.number}/commits?per_page=100`, "--jq", ".[] | {sha, parents: [.parents[].sha]} | @json"]);
+  let obs = forgeObservation(pr, final.pr.commitSha, prCommits);
+  if (obs.baseUpdateCandidate && String(pr?.state || "").toUpperCase() === "MERGED") {
+    let verified = false;
+    try {
+      // What the factory delivered as a whole: from the PR's starting point to its commit (one commit
+      // in a first iteration, several after review fixes).
+      const start = prCommits[0]?.parents?.[0];
+      if (!start) throw new Error("PR sin punto de partida");
+      const factoryFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${start}...${final.pr.commitSha}`, "--jq", "[.files[] | {filename, status, additions, deletions}]"]));
+      const netFiles = JSON.parse(gh(["api", `repos/${ref.repo}/compare/${obs.lastBaseTip}...${obs.headSha}`, "--jq", "[.files[] | {filename, status, additions, deletions}]"]));
+      verified = sameNetChange(factoryFiles, netFiles);
+    } catch {
+      verified = false; // cannot verify: count it as someone's change
+    }
+    obs = forgeObservation(pr, final.pr.commitSha, prCommits, { baseUpdateVerified: verified });
+  }
+  const seenBefore = readOutcomes(rootRunId, runsRoot);
+  let revertSha = undefined;
+  const base = obs.baseBranch || final.baseBranch;
+  const recent = obs.mergedAt && now - Date.parse(obs.mergedAt) < REVERT_WINDOW_DAYS * 86400000;
+  if (obs.disposition.startsWith("merged") && base && recent && !lastForgeRecord(seenBefore, ref.number)?.revertedBy) {
+    try {
+      const commits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/commits?sha=${encodeURIComponent(base)}&since=${encodeURIComponent(obs.mergedAt)}&per_page=100`, "--jq", ".[] | {sha, message: .commit.message} | @json"]);
+      const hit = revertOf(commits, { mergeCommitSha: obs.mergeCommitSha, repo: ref.repo, prNumber: ref.number });
+      revertSha = hit === true ? "unknown" : hit;
+    } catch {
+      revertSha = undefined; // could not check: leave whatever was known
+    }
+  }
   return lock(rootRunId, runsRoot, () => {
     const previous = readOutcomes(rootRunId, runsRoot);
-    let revertSha = undefined;
-    if (obs.disposition.startsWith("merged") && obs.mergedAt && !lastForgeRecord(previous, ref.number)?.revertedBy) {
-      try {
-        const base = obs.baseBranch || final.baseBranch;
-        const commits = ghLines(gh, ["api", "--paginate", `repos/${ref.repo}/commits?sha=${encodeURIComponent(base)}&since=${encodeURIComponent(obs.mergedAt)}&per_page=100`, "--jq", ".[] | {sha, message: .commit.message}"]);
-        const hit = revertOf(commits, { mergeCommitSha: obs.mergeCommitSha, repo: ref.repo, prNumber: ref.number });
-        revertSha = hit === true ? "unknown" : hit;
-      } catch {
-        revertSha = undefined; // could not check: leave whatever was known
-      }
-    }
     const record = forgeRecordIfChanged(previous, obs, { iteration: final.iteration ?? null, prNumber: ref.number, factoryCommitSha: final.pr.commitSha, revertSha });
     if (record) appendOutcome(rootRunId, record, runsRoot);
     return { rootRunId, pr: ref.number, disposition: obs.disposition, reverted: Boolean(record?.revertedBy ?? lastForgeRecord(previous, ref.number)?.revertedBy), logged: Boolean(record) };
@@ -191,32 +239,52 @@ function sleepMs(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-// Exclusive per-run lock (O_EXCL file). A lock older than 2 minutes is taken as left by a dead process.
+function lockIsStale(lockPath) {
+  try {
+    const held = JSON.parse(readFileSync(lockPath, "utf8") || "{}");
+    if (Number.isInteger(held.pid)) {
+      try {
+        process.kill(held.pid, 0);
+      } catch (err) {
+        if (err?.code === "ESRCH") return true; // its process is gone
+      }
+    }
+    return Date.now() - statSync(lockPath).mtimeMs > 120000;
+  } catch {
+    return false; // gone or half-written: retry
+  }
+}
+
+// Exclusive per-run lock (O_EXCL file holding pid + token). A lock whose process is dead, or older
+// than 2 minutes, is taken over; only the holder's own token is ever removed.
 export function withRunLock(rootRunId, runsRoot, fn) {
   const dir = getRunDir(rootRunId, runsRoot);
   if (!dir) throw new Error(`rootRunId inválido: ${rootRunId}`);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   const lockPath = join(dir, "outcomes.lock");
-  let fd = null;
-  for (let i = 0; i < 50 && fd === null; i++) {
+  const token = randomUUID();
+  let held = false;
+  for (let i = 0; i < 100 && !held; i++) {
     try {
-      fd = openSync(lockPath, "wx", 0o600);
+      const fd = openSync(lockPath, "wx", 0o600);
+      writeSync(fd, JSON.stringify({ pid: process.pid, token }));
+      closeSync(fd);
+      held = true;
     } catch (err) {
       if (err?.code !== "EEXIST") throw err;
-      try {
-        if (Date.now() - statSync(lockPath).mtimeMs > 120000) rmSync(lockPath, { force: true });
-      } catch {
-        // gone meanwhile
-      }
-      sleepMs(100);
+      if (lockIsStale(lockPath)) rmSync(lockPath, { force: true });
+      else sleepMs(50);
     }
   }
-  if (fd === null) throw new Error(`outcomes.jsonl ocupado por otro proceso (${lockPath})`);
+  if (!held) throw new Error(`outcomes.jsonl ocupado por otro proceso (${lockPath})`);
   try {
     return fn();
   } finally {
-    closeSync(fd);
-    rmSync(lockPath, { force: true });
+    try {
+      if (JSON.parse(readFileSync(lockPath, "utf8")).token === token) rmSync(lockPath, { force: true });
+    } catch {
+      // already gone
+    }
   }
 }
 
@@ -247,6 +315,10 @@ export function runFinals(rootRunId, runsRoot = undefined) {
 // The newest final.json for each PR a run opened (iteration 2 may stop before its PR, or open another).
 export function finalsByPr(rootRunId, runsRoot = undefined) {
   const byPr = new Map();
-  for (const f of runFinals(rootRunId, runsRoot)) if (f?.pr?.number) byPr.set(f.pr.number, f);
+  for (const f of runFinals(rootRunId, runsRoot)) {
+    if (!f?.pr?.number) continue;
+    byPr.delete(f.pr.number); // re-insert: the PR touched last comes last
+    byPr.set(f.pr.number, f);
+  }
   return [...byPr.values()];
 }

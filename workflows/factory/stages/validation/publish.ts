@@ -149,7 +149,8 @@ export function ghRunner(cwd) {
       cwd,
       input,
       timeout: 60000,
-      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      // Plain, one-JSON-per-line output even if the caller forces a TTY.
+      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_FORCE_TTY: "", NO_COLOR: "1" },
       maxBuffer: 10 * 1024 * 1024,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     }).toString("utf8");

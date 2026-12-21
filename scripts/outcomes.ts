@@ -23,7 +23,11 @@ function flag(name) {
       if (v === undefined || v.startsWith("--")) throw new Error(`--${name} necesita un valor`);
       return v;
     }
-    if (rest[i].startsWith(`--${name}=`)) return rest[i].slice(name.length + 3);
+    if (rest[i].startsWith(`--${name}=`)) {
+      const v = rest[i].slice(name.length + 3);
+      if (!v) throw new Error(`--${name} necesita un valor`);
+      return v;
+    }
   }
   return null;
 }

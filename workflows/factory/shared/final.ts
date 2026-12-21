@@ -33,13 +33,16 @@ export function approvalsFor(rules, changedPaths) {
 
 // Why the supervisor may not merge yet. Empty means it may. Fail-closed: anything the report cannot
 // vouch for (no PR, no green reading, a policy from before approval rules existed) blocks.
-export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null }) {
+export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null }) {
   const out = [];
   if (estado === "pr_ready") out.push("el repo no corre CI en este PR: revisarlo a mano");
   else if (estado !== "ci_passed") out.push(`la factory no terminó en CI verde (${estado})`);
   else {
     if (!pr?.number || !pr?.commitSha) out.push("sin PR ni commit publicados en el informe");
     if (ci?.verdict !== "passing") out.push(`sin lectura de CI en verde (${ci?.verdict ?? "ninguna"})`);
+    else if (!ci?.commitSha || ci.commitSha !== pr?.commitSha) out.push("la lectura de CI no es del commit publicado");
+    // Approval rules can only be checked against a verified diff.
+    if (!Array.isArray(changedPaths) || changedPaths.length === 0) out.push("sin diff verificado: no se pueden comprobar las aprobaciones");
     if (!Array.isArray(politica?.approvalRules)) out.push("la política de este run no evaluó las aprobaciones humanas (run anterior al contrato)");
   }
   for (const a of approvals) out.push(`requiere aprobación humana: ${a.motivo} (${a.rutas.slice(0, 5).join(", ")}${a.rutas.length > 5 ? ", …" : ""})`);
@@ -58,9 +61,16 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
   const publish = validation?.publish || pr;
   const ciResult = validation?.ci || ci;
   const diffResult = validation?.diff || diff;
-  const changedPaths = diffResult?.changedPaths || [];
+  const changedPaths = Array.isArray(diffResult?.changedPaths) ? diffResult.changedPaths : [];
   const approvals = approvalsFor(politica?.approvalRules, changedPaths);
-  const blockers = mergeBlockers({ estado, approvals, politica, pr: publish ? { number: publish.prNumber, commitSha: publish.commitSha } : null, ci: ciResult });
+  const blockers = mergeBlockers({
+    estado,
+    approvals,
+    politica,
+    pr: publish ? { number: publish.prNumber, commitSha: publish.commitSha } : null,
+    ci: ciResult,
+    changedPaths: Array.isArray(diffResult?.changedPaths) ? diffResult.changedPaths : null,
+  });
   const checksOk = (validation?.checks || checks)?.ok ?? null;
   const startedAt = manifest?.startedAt || null;
   const durationMs = startedAt && completedAt ? Date.parse(completedAt) - Date.parse(startedAt) : null;
@@ -70,7 +80,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     iteration,
     ticketId: politica?.taskId || null,
     project: manifest?.project || null,
-    kind: politica?.kind || null,
+    kind: politica?.kind || manifest?.kind || null,
     startedAt,
     completedAt,
     durationMs: Number.isFinite(durationMs) ? durationMs : null,

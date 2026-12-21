@@ -40,7 +40,7 @@ describe("final.json: may the supervisor merge?", () => {
   });
   test("green CI alone is not enough when a change needs a human approval", () => {
     const preflight = { politica: { riskLevel: 2, taskId: "eccos-1", approvalRules: APPROVAL, worker: { instanceId: "opencode", model: "m" } } };
-    const validation = { diff: { changedPaths: ["packages/contracts/x.ts"] }, checks: { ok: true }, ci: { verdict: "passing", rounds: 2 }, publish: { prNumber: 3, commitSha: "abc" } };
+    const validation = { diff: { changedPaths: ["packages/contracts/x.ts"] }, checks: { ok: true }, ci: { verdict: "passing", rounds: 2, commitSha: "abc" }, publish: { prNumber: 3, commitSha: "abc" } };
     const r = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight, validation });
     expect(r.listoParaMerge).toBe(false);
     expect(r.requiereAprobacionHumana).toBe(true);
@@ -54,8 +54,11 @@ describe("final.json: may the supervisor merge?", () => {
     expect(mergeBlockers({ estado: "stopped", approvals: [] })[0]).toContain("no terminó en CI verde");
   });
   test("fail-closed: a run from before approval rules, or without PR or green reading, is not ready", () => {
-    const ok = { estado: "ci_passed", approvals: [], politica: { approvalRules: [] }, pr: { number: 1, commitSha: "a" }, ci: { verdict: "passing" } };
+    const ok = { estado: "ci_passed", approvals: [], politica: { approvalRules: [] }, pr: { number: 1, commitSha: "a" }, ci: { verdict: "passing", commitSha: "a" }, changedPaths: ["x.ts"] };
     expect(mergeBlockers(ok)).toEqual([]);
+    expect(mergeBlockers({ ...ok, ci: { verdict: "passing", commitSha: "b" } })[0]).toContain("no es del commit publicado");
+    expect(mergeBlockers({ ...ok, changedPaths: null })[0]).toContain("sin diff verificado");
+    expect(mergeBlockers({ ...ok, changedPaths: [] })[0]).toContain("sin diff verificado");
     expect(mergeBlockers({ ...ok, politica: {} })[0]).toContain("anterior al contrato");
     expect(mergeBlockers({ ...ok, pr: { number: 1 } })[0]).toContain("sin PR ni commit");
     expect(mergeBlockers({ ...ok, ci: { verdict: "none" } })[0]).toContain("sin lectura de CI en verde");
@@ -148,8 +151,15 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     expect(forgeObservation(pr(), FACTORY, [c(A), c(FACTORY)])).toMatchObject({ disposition: "merged_as_is", extraCommitsAfterFactory: 0, factoryCommitInPr: true });
     const B = "b".repeat(40);
     expect(forgeObservation(pr({ headRefOid: B }), FACTORY, [c(FACTORY), c(B, [FACTORY])])).toMatchObject({ disposition: "merged_with_changes", extraCommitsAfterFactory: 1, baseMergesAfterFactory: 0 });
-    // "Update branch": a merge commit bringing main in, nothing else.
-    expect(forgeObservation(pr({ headRefOid: B }), FACTORY, [c(FACTORY), c(B, [FACTORY, "9".repeat(40)])])).toMatchObject({ disposition: "merged_after_base_update", baseMergesAfterFactory: 1 });
+    // "Update branch": a merge bringing main in. Only with the net change verified equal.
+    const upd = [c(FACTORY), c(B, [FACTORY, "9".repeat(40)])];
+    expect(forgeObservation(pr({ headRefOid: B }), FACTORY, upd)).toMatchObject({ disposition: "merged_with_changes", baseUpdateCandidate: true, lastBaseTip: "9".repeat(40) });
+    expect(forgeObservation(pr({ headRefOid: B }), FACTORY, upd, { baseUpdateVerified: true }).disposition).toBe("merged_after_base_update");
+    // A merge whose other parent is someone's commit inside the PR is not a base update.
+    const H = "h".repeat(40);
+    expect(forgeObservation(pr({ headRefOid: B }), FACTORY, [c(H), c(FACTORY), c(B, [FACTORY, H])], { baseUpdateVerified: true }).disposition).toBe("merged_with_changes");
+    // The merge chain must end at the merged head.
+    expect(forgeObservation(pr({ headRefOid: "z".repeat(40) }), FACTORY, upd, { baseUpdateVerified: true }).disposition).toBe("merged_with_changes");
     const C = "c".repeat(40);
     expect(forgeObservation(pr({ headRefOid: C }), FACTORY, [c(C)])).toMatchObject({ disposition: "merged_with_changes", factoryCommitInPr: false, extraCommitsAfterFactory: 1 });
     expect(forgeObservation(pr({ state: "CLOSED" }), FACTORY, []).disposition).toBe("closed_unmerged");
@@ -198,6 +208,36 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     expect(syncPr({ rootRunId: "run-s", final, gh })).toMatchObject({ logged: false });
     expect(readOutcomes("run-s").filter((r) => r.kind === "forge")).toHaveLength(1);
   });
+  test("a base update counts only if the net change equals the factory's (a hand-resolved conflict does not)", () => {
+    tmpHome();
+    const B = "b".repeat(40);
+    const TIP = "9".repeat(40);
+    const final = { iteration: 1, baseBranch: "main", pr: { number: 12, url: "https://github.com/o/r/pull/12", commitSha: FACTORY } };
+    const files = [{ filename: "a.ts", status: "modified", additions: 3, deletions: 1 }];
+    const ghWith = (net: any[]) => (args: string[]) => {
+      if (args[0] === "pr") return JSON.stringify(pr({ headRefOid: B }));
+      if (args[2]?.includes("/pulls/12/commits")) return `${JSON.stringify(c(FACTORY, ["s".repeat(40)]))}\n${JSON.stringify(c(B, [FACTORY, TIP]))}\n`;
+      if (args[1] === `repos/o/r/compare/${"s".repeat(40)}...${FACTORY}`) return JSON.stringify(files);
+      if (args[1] === `repos/o/r/compare/${TIP}...${B}`) return JSON.stringify(net);
+      if (args[2]?.includes("/commits?sha=")) return "";
+      throw new Error(`unexpected ${args.join(" ")}`);
+    };
+    expect(syncPr({ rootRunId: "run-u1", final, gh: ghWith(files) }).disposition).toBe("merged_after_base_update");
+    expect(syncPr({ rootRunId: "run-u2", final, gh: ghWith([{ ...files[0], additions: 5 }]) }).disposition).toBe("merged_with_changes");
+  });
+  test("merged PRs older than the revert window are not re-read", () => {
+    tmpHome();
+    const final = { iteration: 1, baseBranch: "main", pr: { number: 12, url: "https://github.com/o/r/pull/12", commitSha: FACTORY } };
+    const calls: string[][] = [];
+    const gh = (args: string[]) => {
+      calls.push(args);
+      if (args[0] === "pr") return JSON.stringify(pr({ mergedAt: "2026-01-01T00:00:00Z" }));
+      if (args[2]?.includes("/pulls/12/commits")) return `${JSON.stringify(c(FACTORY))}\n`;
+      throw new Error(`unexpected ${args.join(" ")}`);
+    };
+    expect(syncPr({ rootRunId: "run-w", final, gh, now: Date.parse("2026-03-01T00:00:00Z") }).disposition).toBe("merged_as_is");
+    expect(calls.some((a) => a[2]?.includes("/commits?sha="))).toBe(false);
+  });
   test("every PR a run opened is synced, the newest report of each", () => {
     const home = tmpHome();
     const art = path.join(home, "factory-runs", "run-i", "artifacts");
@@ -207,6 +247,10 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     fs.writeFileSync(path.join(art, "iter-2", "final.json"), JSON.stringify({ iteration: 2, pr: { number: 15 } }));
     fs.writeFileSync(path.join(art, "iter-3", "final.json"), JSON.stringify({ iteration: 3, pr: null }));
     expect(finalsByPr("run-i").map((f) => [f.pr.number, f.iteration])).toEqual([[12, 1], [15, 2]]);
+    // Iteration 4 goes back to #12: #12 is now the last one touched.
+    fs.mkdirSync(path.join(art, "iter-4"), { recursive: true });
+    fs.writeFileSync(path.join(art, "iter-4", "final.json"), JSON.stringify({ iteration: 4, pr: { number: 12 } }));
+    expect(finalsByPr("run-i").map((f) => [f.pr.number, f.iteration])).toEqual([[15, 2], [12, 4]]);
   });
   test("a lock left by a dead process does not block, a live one is respected", () => {
     const home = tmpHome();
@@ -217,6 +261,12 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     fs.utimesSync(lock, old, old);
     expect(withRunLock("run-l", undefined, () => "ran")).toBe("ran");
     expect(fs.existsSync(lock)).toBe(false);
+    // A fresh lock of a process that no longer exists is taken over at once.
+    fs.writeFileSync(lock, JSON.stringify({ pid: 999999, token: "dead" }));
+    expect(withRunLock("run-l", undefined, () => "ran again")).toBe("ran again");
+    // The holder never removes a lock that someone else took over meanwhile.
+    withRunLock("run-l", undefined, () => fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, token: "someone-else" })));
+    expect(JSON.parse(fs.readFileSync(lock, "utf8")).token).toBe("someone-else");
   });
   test("decisions are validated and appended, never rewritten", () => {
     tmpHome();
