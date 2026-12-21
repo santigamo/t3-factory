@@ -151,7 +151,8 @@ export function ghRunner(cwd) {
       input,
       timeout: 60000,
       // Plain, one-JSON-per-line output even if the caller forces a TTY.
-      env: { ...process.env, GH_PROMPT_DISABLED: "1", GH_FORCE_TTY: "", NO_COLOR: "1" },
+      // GH_REPO would win over the folder: the repo is always the one in `cwd`.
+      env: { ...process.env, GH_REPO: "", GH_PROMPT_DISABLED: "1", GH_FORCE_TTY: "", NO_COLOR: "1" },
       maxBuffer: 10 * 1024 * 1024,
       stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
     }).toString("utf8");

@@ -102,7 +102,8 @@ try {
     const want = flag("pr");
     if (!want || !(/^\d+$/.test(want) || prRef(want))) throw new Error("link necesita --pr <número o URL del PR>");
     const last = runFinals(id).pop() || {};
-    const manifest = JSON.parse(readFileSync(join(getRunDir(id), "manifest.json"), "utf8"));
+    const manifestPath = join(getRunDir(id), "manifest.json");
+    const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
     const project = last.project || manifest.project;
     if (!project || !existsSync(project)) throw new Error(`No encuentro el repo del run (${project || "sin project"})`);
     // Read in the run's repo: a bare number means that repo, and a URL must be of it.
@@ -110,7 +111,7 @@ try {
     const pr = JSON.parse(gh(["pr", "view", want, "--json", "number,url,state,headRefName,headRefOid"]));
     const repo = JSON.parse(gh(["repo", "view", "--json", "nameWithOwner"])).nameWithOwner;
     if (prRef(pr.url)?.repo.toLowerCase() !== String(repo).toLowerCase()) throw new Error(`El PR es de ${prRef(pr.url)?.repo}, y el run de ${repo}`);
-    const runIds = readdirSync(getRunsRoot(), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
+    const runIds = () => readdirSync(getRunsRoot(), { withFileTypes: true }).filter((e) => e.isDirectory()).map((e) => e.name);
     const res = linkPr({ rootRunId: id, pr, actor: flag("actor") || "supervisor", actorId: flag("actor-id"), note: flag("note"), runBranch: manifest.branch || null, runIds });
     console.log(JSON.stringify(res));
     console.error(`[index] ${JSON.stringify(index())}`);

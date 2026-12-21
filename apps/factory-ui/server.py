@@ -1031,7 +1031,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
 # Lightweight run summaries for the run list (the full runs payload is ~1 MB).
 # ---------------------------------------------------------------------------
 
-STAGE_BY_WORKFLOW = {"pre-check": "preflight", "preflight": "preflight", "implementation": "implementation", "validation": "validation"}
+STAGE_BY_WORKFLOW = {"pre-check": "preflight", "preflight": "preflight", "implementation": "implementation", "validation": "validation", "review": "review"}
 FAILED_STATES = {"stopped", "failed", "cancelled", "paused"}
 
 

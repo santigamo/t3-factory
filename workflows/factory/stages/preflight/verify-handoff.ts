@@ -5,7 +5,7 @@ import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitTry } from "../../shared/git.ts";
-import { isGlobPattern, matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 
 const SKIP_EXPORTS = new Set([
   "JSON", "SQL", "PII", "RPC", "API", "CLI", "DTO", "NULL", "JOIN", "LEFT", "SELECT", "GROUP", "WHERE",
@@ -326,7 +326,7 @@ export function verifyHandoff(projectDir, validacion, policy = {}) {
   errores.push(...prCheck.errores);
   avisos.push(...prCheck.avisos);
   for (const p of Array.isArray(validacion.allowedPaths) ? validacion.allowedPaths : []) {
-    const hit = (policy.hardStayClearPaths || []).find((g) => matchGlob(g, p));
+    const hit = (policy.hardStayClearPaths || []).find((g) => matchGuard(g, p));
     if (hit) errores.push(`"${p}" está en allowedPaths, pero quien lanzó el run cerró esa ruta ("${hit}").`);
   }
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");

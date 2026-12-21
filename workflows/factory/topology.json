@@ -124,6 +124,13 @@
           "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
         },
         {
+          "id": "preguntar-ampliacion",
+          "label": "Preparar pregunta",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Deja por escrito qué archivos pide y por qué, para quien decide"
+        },
+        {
           "id": "ampliar-alcance",
           "label": "Ampliar alcance",
           "kind": "human",
@@ -157,6 +164,13 @@
           "kind": "agent",
           "conditional": true,
           "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
+        },
+        {
+          "id": "preguntar-ampliacion-2",
+          "label": "Preparar pregunta",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Deja por escrito qué archivos pide y por qué, para quien decide"
         },
         {
           "id": "ampliar-alcance-2",
@@ -194,6 +208,13 @@
           "description": "Solo lectura: dice si la ampliación es consecuencia directa del cambio"
         },
         {
+          "id": "preguntar-ampliacion-3",
+          "label": "Preparar pregunta",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Deja por escrito qué archivos pide y por qué, para quien decide"
+        },
+        {
           "id": "ampliar-alcance-3",
           "label": "Ampliar alcance",
           "kind": "human",
@@ -212,24 +233,27 @@
         { "from": "prepare-worktree", "to": "implement" },
         { "from": "implement", "to": "juzgar-ampliacion", "label": "fuera del plan", "conditional": true },
         { "from": "juzgar-ampliacion", "to": "asesorar-ampliacion", "label": "dudoso", "conditional": true },
-        { "from": "juzgar-ampliacion", "to": "ampliar-alcance", "label": "riesgo", "conditional": true },
-        { "from": "asesorar-ampliacion", "to": "ampliar-alcance", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion", "to": "preguntar-ampliacion", "label": "riesgo", "conditional": true },
+        { "from": "preguntar-ampliacion", "to": "ampliar-alcance", "conditional": true },
+        { "from": "asesorar-ampliacion", "to": "preguntar-ampliacion", "label": "no claro", "conditional": true },
         { "from": "juzgar-ampliacion", "to": "aplicar-ampliacion", "conditional": true },
         { "from": "asesorar-ampliacion", "to": "aplicar-ampliacion", "conditional": true },
         { "from": "ampliar-alcance", "to": "aplicar-ampliacion", "conditional": true },
         { "from": "aplicar-ampliacion", "to": "implement-ampliado", "conditional": true },
         { "from": "implement-ampliado", "to": "juzgar-ampliacion-2", "label": "fuera del plan", "conditional": true },
         { "from": "juzgar-ampliacion-2", "to": "asesorar-ampliacion-2", "label": "dudoso", "conditional": true },
-        { "from": "juzgar-ampliacion-2", "to": "ampliar-alcance-2", "label": "riesgo", "conditional": true },
-        { "from": "asesorar-ampliacion-2", "to": "ampliar-alcance-2", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion-2", "to": "preguntar-ampliacion-2", "label": "riesgo", "conditional": true },
+        { "from": "preguntar-ampliacion-2", "to": "ampliar-alcance-2", "conditional": true },
+        { "from": "asesorar-ampliacion-2", "to": "preguntar-ampliacion-2", "label": "no claro", "conditional": true },
         { "from": "juzgar-ampliacion-2", "to": "aplicar-ampliacion-2", "conditional": true },
         { "from": "asesorar-ampliacion-2", "to": "aplicar-ampliacion-2", "conditional": true },
         { "from": "ampliar-alcance-2", "to": "aplicar-ampliacion-2", "conditional": true },
         { "from": "aplicar-ampliacion-2", "to": "implement-ampliado-2", "conditional": true },
         { "from": "implement-ampliado-2", "to": "juzgar-ampliacion-3", "label": "fuera del plan", "conditional": true },
         { "from": "juzgar-ampliacion-3", "to": "asesorar-ampliacion-3", "label": "dudoso", "conditional": true },
-        { "from": "juzgar-ampliacion-3", "to": "ampliar-alcance-3", "label": "riesgo", "conditional": true },
-        { "from": "asesorar-ampliacion-3", "to": "ampliar-alcance-3", "label": "no claro", "conditional": true },
+        { "from": "juzgar-ampliacion-3", "to": "preguntar-ampliacion-3", "label": "riesgo", "conditional": true },
+        { "from": "preguntar-ampliacion-3", "to": "ampliar-alcance-3", "conditional": true },
+        { "from": "asesorar-ampliacion-3", "to": "preguntar-ampliacion-3", "label": "no claro", "conditional": true },
         { "from": "juzgar-ampliacion-3", "to": "aplicar-ampliacion-3", "conditional": true },
         { "from": "asesorar-ampliacion-3", "to": "aplicar-ampliacion-3", "conditional": true },
         { "from": "ampliar-alcance-3", "to": "aplicar-ampliacion-3", "conditional": true }
@@ -294,22 +318,29 @@
       "number": "04",
       "workflowId": "review",
       "label": "04 · Inspección",
-      "description": "Panel ciego independiente (N0–N2), filtro de hallazgos y parada humana de frontera",
-      "status": "planned",
+      "description": "Un panel ciego lee el commit publicado, otro agente comprueba lo grave en el código y lo que queda abierto bloquea el merge",
+      "status": "active",
       "steps": [
+        {
+          "id": "preparar-inspeccion",
+          "label": "Preparar",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Elige el nivel y prepara los hechos y las lentes de cada revisor"
+        },
         {
           "id": "review-panel",
           "label": "Panel ciego",
           "kind": "agent",
-          "status": "planned",
-          "description": "Revisores independientes en solo lectura (Opus + Neon + Codex en riesgo 2)"
+          "conditional": true,
+          "description": "Revisores independientes en solo lectura; descarta lo que cita código que no existe"
         },
         {
           "id": "filter-findings",
-          "label": "Filtrar",
+          "label": "Comprobar y filtrar",
           "kind": "deterministic",
-          "status": "planned",
-          "description": "Consolida bloqueantes/majors y decide aprobar o retornar 04→02"
+          "conditional": true,
+          "description": "Un verificador comprueba los hallazgos graves en el código; lo confirmado o sin comprobar queda abierto"
         },
         {
           "id": "approval",
@@ -321,6 +352,7 @@
         }
       ],
       "edges": [
+        { "from": "preparar-inspeccion", "to": "review-panel" },
         { "from": "review-panel", "to": "filter-findings" },
         { "from": "filter-findings", "to": "approval", "conditional": true }
       ]
@@ -365,7 +397,7 @@
   "stageEdges": [
     { "from": "preflight", "to": "implementation", "fromStep": "detectar-conflictos", "toStep": "prepare-worktree" },
     { "from": "implementation", "to": "validation", "fromStep": "implement", "toStep": "verify-diff" },
-    { "from": "validation", "to": "review", "fromStep": "wait-ci", "toStep": "review-panel", "dim": true },
+    { "from": "validation", "to": "review", "fromStep": "wait-ci", "toStep": "preparar-inspeccion", "dim": true },
     { "from": "review", "to": "staging", "fromStep": "filter-findings", "toStep": "merge-staging", "dim": true },
     { "from": "staging", "to": "release", "fromStep": "merge-staging", "toStep": "manual-release", "dim": true },
     { "from": "review", "to": "implementation", "fromStep": "filter-findings", "toStep": "implement", "conditional": true, "label": "1 arreglo" }

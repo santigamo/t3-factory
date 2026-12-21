@@ -58,6 +58,8 @@ export function makePreflightSchemas(Schema, shared) {
     // Title and summary of the PR the factory opens (published: the repo may be public).
     pr: Schema.optional(shared.PrTextSchema),
     fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
+    // How deep 04 should look (only asked when the policy has `review`; the factory may raise it).
+    nivelRevision: Schema.optional(Schema.Literals([0, 1, 2])),
   });
 
   const HandoffContextSchema = Schema.Struct({

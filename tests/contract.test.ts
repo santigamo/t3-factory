@@ -399,7 +399,7 @@ describe("outcomes.jsonl: what happened to the PR", () => {
     };
     art("run-stop", { iteration: 1, estado: "stopped", baseBranch: "main", pr: null });
     art("run-ok", { iteration: 1, estado: "ci_passed", pr: { number: 7, url: "https://github.com/o/r/pull/7", commitSha: FACTORY } });
-    const runIds = ["run-stop", "run-ok"];
+    const runIds = () => ["run-stop", "run-ok"];
     const view = (n: number) => ({ number: n, url: `https://github.com/o/r/pull/${n}`, headRefName: "feat/x", headRefOid: A });
     const link = (id: string, n: number) => linkPr({ rootRunId: id, pr: view(n), note: "hecho a mano", runBranch: "feat/x", runIds });
     expect(link("run-stop", 12)).toMatchObject({ kind: "link", actor: "supervisor", prNumber: 12, sameBranch: true, logged: true });
@@ -420,6 +420,66 @@ describe("outcomes.jsonl: what happened to the PR", () => {
       estado: "stopped", prNumber: 12, finishedBy: "supervisor", forgeDisposition: "merged_finished_by_supervisor",
       prs: [{ number: 12, linked: true }], lastDecision: { decision: "approve" },
     });
+    // Same PR, other casing: still taken.
+    expect(() => linkPr({ rootRunId: "run-ok", pr: { ...view(12), url: "https://github.com/O/R/pull/12" }, runIds })).toThrow(/otro run/);
+    // The run opened a PR and stopped (red CI); its work was finished in another one.
+    art("run-red", { iteration: 1, estado: "stopped", pr: { number: 8, url: "https://github.com/o/r/pull/8", commitSha: FACTORY } });
+    link("run-red", 13);
+    expect(indexRow("run-red")).toMatchObject({ prNumber: 13, finishedBy: "supervisor", prs: [{ number: 8 }, { number: 13, linked: true }] });
     expect(indexRow("run-ok")).toMatchObject({ prNumber: 7, finishedBy: "factory", prs: [{ number: 7, linked: false }] });
+  });
+});
+
+describe("PRs linked by hand, rule by rule", () => {
+  const SHA = "a".repeat(40);
+  const url = (n: number) => `https://github.com/o/r/pull/${n}`;
+  const view = (n: number, over: any = {}) => ({ number: n, url: url(n), headRefName: "feat/x", headRefOid: SHA, ...over });
+  const link = (n: number) => ({ kind: "link", actor: "supervisor", prNumber: n, prUrl: url(n), branch: null });
+  const art = (home: string, id: string, final: any) => {
+    const d = path.join(home, "factory-runs", id, "artifacts");
+    fs.mkdirSync(d, { recursive: true });
+    fs.writeFileSync(path.join(d, "final.json"), JSON.stringify(final));
+  };
+
+  test("only a known actor links, the branch is compared, and the write goes under the run's lock", () => {
+    tmpHome();
+    expect(() => linkPr({ rootRunId: "r1", pr: view(3), actor: "robot" })).toThrow(/actor/);
+    const locked: string[] = [];
+    const lock = (id: string, _root: any, fn: () => any) => (locked.push(id), fn());
+    expect(linkPr({ rootRunId: "r1", pr: view(3, { headRefName: "other" }), runBranch: "feat/x", lock })).toMatchObject({ sameBranch: false });
+    expect(linkPr({ rootRunId: "r2", pr: view(4), lock }).sameBranch).toBeNull();
+    expect(locked).toEqual(["r1", "r2"]);
+  });
+  test("a link to the PR the run opened itself is not a second PR", () => {
+    const home = tmpHome();
+    art(home, "run-own", { iteration: 1, pr: { number: 7, url: url(7), commitSha: "f".repeat(40) } });
+    appendOutcome("run-own", link(7));
+    expect(prsOfRun("run-own")).toHaveLength(1);
+    expect(indexRow("run-own")!.prs).toEqual([{ number: 7, disposition: null, revertedBy: null, linked: false }]);
+  });
+  test("a PR finished by hand is reported as GitHub shows it until it is merged", () => {
+    tmpHome();
+    const final = { linked: true, iteration: 1, pr: { number: 12, url: url(12), commitSha: null } };
+    const gh = (state: string) => (args: string[]) =>
+      args[0] === "pr"
+        ? JSON.stringify({ state, headRefOid: SHA, mergedAt: null, isDraft: false, url: url(12), baseRefName: "main" })
+        : args[2].includes("/pulls/12/commits")
+          ? `${JSON.stringify({ sha: SHA, parents: [] })}\n`
+          : "";
+    expect(syncPr({ rootRunId: "run-x", final, gh: gh("OPEN") }).disposition).toBe("open");
+    expect(syncPr({ rootRunId: "run-x", final, gh: gh("CLOSED") }).disposition).toBe("closed_unmerged");
+  });
+  test("a run's row: no PR means nobody finished it, its own PR beats a linked one, else the last linked", () => {
+    const home = tmpHome();
+    art(home, "run-none", { iteration: 1, estado: "stopped", pr: null, ampliaciones: [{ path: "a" }, { path: "b" }] });
+    art(home, "run-bare", { iteration: 1, estado: "stopped" });
+    expect(indexRow("run-none")).toMatchObject({ prNumber: null, finishedBy: null, ampliaciones: 2 });
+    expect(indexRow("run-bare")!.ampliaciones).toBeNull();
+    appendOutcome("run-none", link(12));
+    appendOutcome("run-none", link(13));
+    expect(indexRow("run-none")).toMatchObject({ prNumber: 13, finishedBy: "supervisor" });
+    art(home, "run-both", { iteration: 1, pr: { number: 7, url: url(7), commitSha: "f".repeat(40) } });
+    appendOutcome("run-both", link(20));
+    expect(indexRow("run-both")).toMatchObject({ prNumber: 7, finishedBy: "factory", prs: [{ number: 7, linked: false }, { number: 20, linked: true }] });
   });
 });

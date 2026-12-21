@@ -6,6 +6,7 @@ import { applyPolicy, hardStayClearOf, loadRepoPolicy } from "./apply-policy.ts"
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
+import { missingLenses } from "../review/lenses.ts";
 import { readPrTemplate } from "../../shared/pr-template.ts";
 import { verifyHandoff, verifyScope } from "./verify-handoff.ts";
 
@@ -170,6 +171,8 @@ export function definePreflightWorkflow(ctx) {
                     (Array.isArray(r.structuredChecks) && r.structuredChecks.length > 0),
                 ));
             const allowNoChecks = p.allowNoChecks === true;
+            const lentes = missingLenses(p.review);
+            if (lentes.length) throw new Error(`review: no se pueden leer estas lentes: ${lentes.join(", ")}`);
             if (!hasChecks && !allowNoChecks) {
               return {
                 ok: false,

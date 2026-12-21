@@ -62,3 +62,9 @@ export function matchGlob(pattern, target) {
   re += "$";
   return new RegExp(re).test(tgt);
 }
+
+// For rules that restrict (closed paths, risk, approvals): on a case-insensitive disk `INFRA/x` is
+// `infra/x`, so a different casing must not slip past them.
+export function matchGuard(pattern, target) {
+  return matchGlob(String(pattern).toLowerCase(), String(target).toLowerCase());
+}

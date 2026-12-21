@@ -72,7 +72,7 @@ t3 workflow start factory \
 
 Notes:
 - Reusing the same `--key` returns the existing run instead of starting a duplicate.
-- Optional overrides in `--input`: `baseSha`, `prNumber`, `kind` (`"new"` | `"review-fixes"`), `label`, `techLeadModel`, `advisorModel`.
+- Optional overrides in `--input`: `baseSha`, `prNumber`, `kind` (`"new"` | `"review-fixes"`), `label`, `techLeadModel`, `advisorModel`, `stayClearPaths` (paths only a person can open during the run, see 4b).
 - Pass `launchedBy` (who launched it, e.g. `"supervisor"`): the UI shows it next to the brief, which it shows whole from second 0.
 - Optional `beadMeta` (`{ id, issueType, priority, labels, parent: { id, title } | null, hasAcceptanceCriteria }`, from `bd show <id> --json`) shows the task's tracker facts in the UI from second 0. The Factory UI adds it when you launch from a loaded bead.
 - Stage 01 returns a `ficha` (tipo, impacto, objetivo, porQue, origen) so a human can tell what the task is and why. `origen` and `porQue` are `null` when the task doesn't state them; they are never inferred.
@@ -122,13 +122,13 @@ t3 workflow signal \
 
 Only in repos whose policy sets `scopeExpansion`. The worker needs a file outside the plan and the factory will not add it alone: it brings new risk, the file is protected, the launcher closed it, or the advisor doubts. Most requests never get here (small test edits and clear consequences go on by themselves). It waits **2 days**, then the run stops.
 
-Read `artifacts/ampliacion-pendiente.json`: `waitRunId` (the `implementation` child to signal), `wait` (`ampliar-alcance`, `-2` or `-3`: use it as is) and `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, proposed `diff`). Ask the human, then send their answer; it covers all the files at once:
+Read `artifacts/ampliacion-pendiente.json`: `waitRunId` (the `implementation` child to signal), `wait` (`ampliar-alcance`, `-2` or `-3`: use it as is) and `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, `diff`: the real one if the file was already edited, else the proposed one). Ask the human, then send their answer; it covers all the files at once:
 
 ```bash
 t3 workflow signal --run <waitRunId> --wait <wait> --id "<rootRunId>:<wait>:<waitRunId>" '{"accion":"ampliar","nota":""}'
 ```
 
-`"parar"` stops the run as blocked. `nota` is binding for the worker.
+`"parar"` stops the run as blocked. `nota` is binding for the worker, but only when `admiteNota` is `true`: otherwise the files are already edited, the worker has no turns left and nobody would read it, so approve as is or stop.
 
 To close paths when launching, add `"stayClearPaths": ["infra/", "…"]` to the input: the Tech Lead cannot plan them and only a person can open them. The Tech Lead's own `stayClearPaths` are softer: a request may override them.
 
@@ -165,11 +165,13 @@ On `stopped`:
 
 `arregloChecks` is set when a check failed twice and the Taller went back once to fix it or judge it (`ajeno: true` when it said the failure is not its doing; `ajeno: false` with `tocoWorktree: true` when it said so but changed files anyway) (its logs are the `checks/a2-*` ones); `senales.checksInestables` lists checks that failed and passed on their retry.
 
-`ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`) and `razon`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
+`inspeccion` is what 04 found on the published commit, only in repos whose policy sets `review` (otherwise `null`). `veredicto`: `limpia`, `con_hallazgos`, or `incompleta` (a reviewer did not answer twice, or the worktree changed meanwhile: a review with a hole is not a review). `confirmados` are blockers and majors a second agent checked in the code; `sinComprobar` are serious ones it could not settle; both block the merge. `tocaDiseno: true` means the fix changes a contract, the data model, permissions or a product decision: take it to the human before anyone fixes it. `review.json` also has the minors (unchecked) and what was dropped, with why. 04 does not fix anything yet: fix by hand in the worktree or launch a run, and review the new commit, because the report is about `inspeccion.commitSha` only.
+
+`ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`), `razon` and the human's `nota`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
 
 Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).
 
-There is no rework loop yet (04 Inspección is planned): fixing a factory PR after review is not a new iteration of the same run. Ask the human whether it is a new run or a fix by hand.
+There is no rework loop yet (04 only reads): fixing a factory PR after review is not a new iteration of the same run. Ask the human whether it is a new run or a fix by hand.
 
 ## 8. After the run: what happened to the PR
 
@@ -185,5 +187,5 @@ node --experimental-strip-types scripts/outcomes.ts show <rootRunId>
 
 - Run `sync` after any merge, close or revert of a factory PR. "Merged as delivered" comes from GitHub (the PR head right before the merge is the factory's commit), never from the supervisor's word.
 - `record` the decisions taken on the PR: `--actor human` when the human decided, `--actor supervisor` (the default) when the supervisor did under the repo's rules. `--reason` is required with `close` and `request_changes`. It only works on runs with a PR, their own or linked (the last one, or `--pr <n>`). Keep `--note` free of private data.
-- `link` when a run stopped and its work was finished by hand in a PR the factory did not open: from then on `sync`, `record` and the index count that PR as the run's result, with `finishedBy: "supervisor"` and, once merged, `merged_finished_by_supervisor` (never as delivered by the factory). The PR must be in the run's repo and belong to no other run.
+- `link` when a run stopped and its work was finished by hand in a PR the factory did not open: from then on `sync`, `record` and the index count that PR as the run's result, (when the run stopped, even with a PR of its own) with `finishedBy: "supervisor"` and, once merged, `merged_finished_by_supervisor` (never as delivered by the factory). The PR must be in the run's repo and belong to no other run.
 - Run data (`metrics.json`, `conversations/`, the global `index.jsonl`) is frozen by the factory at every exit; `node --experimental-strip-types scripts/outcomes.ts freeze <rootRunId>` only if a run was killed outside it.

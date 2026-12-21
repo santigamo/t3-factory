@@ -26,6 +26,9 @@ const STEP_LABEL = {
   "fingerprint-after": "Comprobar árbol",
   "draft-pr": "PR en borrador",
   "wait-ci": "CI",
+  "preparar-inspeccion": "Preparar inspección",
+  "review-panel": "Panel ciego",
+  "filter-findings": "Comprobar y filtrar",
 };
 
 
@@ -33,6 +36,7 @@ const STEP_LABEL = {
 const EXPANSION_LABEL = {
   "juzgar-ampliacion": "Juzgar ampliación",
   "asesorar-ampliacion": "Asesor de alcance",
+  "preguntar-ampliacion": "Preparar pregunta",
   "ampliar-alcance": "Ampliar alcance",
   "aplicar-ampliacion": "Aplicar ampliación",
   "implement-ampliado": "Implementar ampliado",
@@ -42,6 +46,8 @@ export function stepLabel(name) {
   if (!name) return "";
   if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
   if (CI_STEP_RE.test(name)) return "CI";
+  if (name.startsWith("revisor-")) return "Panel ciego";
+  if (name.startsWith("verificar-hallazgos-")) return "Comprobar y filtrar";
   const expansion = EXPANSION_LABEL[name.replace(/-\d$/, "")];
   if (expansion) return expansion;
   return STEP_LABEL[name] || name;

@@ -27,8 +27,11 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
         diff: Schema.String,
         via: ViaSchema,
         razon: Schema.String,
-        // An automatic approval already edited that outgrew its limits (not a new request).
+        // An earlier approval that no longer fits what was edited (not a new request).
         medida: Schema.Boolean,
+        // Size of the edit being decided and, when it is already in the worktree, its hash.
+        lineas: Schema.Number,
+        huella: Schema.optional(Schema.String),
       }),
     ),
     invalidas: Schema.Array(Schema.String),

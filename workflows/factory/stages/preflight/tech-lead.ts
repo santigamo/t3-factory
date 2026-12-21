@@ -43,6 +43,9 @@ export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "  - `siguientePaso`: 1 frase (≤240): qué haría falta para que sí se pueda (qué preguntar, cómo partirla, quién la responde).\n" +
     "  - `partes`: solo con `epica`, 2-6 tareas (≤120 caracteres cada una), cada una entregable y verificable sola, en orden; en otro caso omítelo.\n" +
     "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo. Con `2` y archivos de código en el plan se exige una prueba negativa: incluye en `allowedPaths` el archivo de test donde irá (`*.test.*`, `*.spec.*` o `test_*.py`), o el plan se parará por inviable.\n" +
+    (policy?.review
+      ? "- `nivelRevision`: cuánta revisión pide el cambio terminado. `0` (limpieza, textos, docs o dependencias menores, sin lógica que pueda hacer daño), `1` (lo normal) o `2` (permisos, datos persistentes, dinero, concurrencia, contratos o despliegue). Ante la duda, el más alto; la factory puede subirlo, nunca bajarlo.\n"
+      : "") +
     "- `allowedPaths`: rutas relativas exactas que el implementador SÍ puede crear o editar (vacío `[]` solo si `yaResuelto` o `fueraDeAlcance`).\n" +
     "- `stayClearPaths`: rutas/carpetas relativas (pueden acabar en `/` o `*`) que NO debe tocar.\n\n" +
     "3. RÚBRICA DE 3 NIVELES (`confirmables` y `notas` pueden ir vacíos `[]`, no rellenes por inercia):\n" +

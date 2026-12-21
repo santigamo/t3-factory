@@ -7,7 +7,7 @@ import { STAGE_LABEL, stepLabel } from "./runList.js";
 const ACTIVE_RUN = new Set(["running", "waiting", "paused"]);
 
 // Child workflow that runs each stage (children[].parentWait / workflow).
-const STAGE_OF_CHILD = { "pre-check": "preflight", preflight: "preflight", implementation: "implementation", validation: "validation" };
+const STAGE_OF_CHILD = { "pre-check": "preflight", preflight: "preflight", implementation: "implementation", validation: "validation", review: "review" };
 
 export const STEP_STATUS_WORD = {
   completed: "hecho",
@@ -171,6 +171,12 @@ export function stepSummary(id, result, status, fixedLater = false) {
       const n = (via) => (r.items || []).filter((i) => i.via === via).length;
       return [n("juez") && `${n("juez")} sin preguntar`, n("asesor") && `${n("asesor")} al asesor`, n("humano") && `${n("humano")} a una persona`].filter(Boolean).join(", ") || "nada que ampliar";
     }
+    case "asesorar-ampliacion":
+    case "asesorar-ampliacion-2":
+    case "asesorar-ampliacion-3": {
+      const d = r.decisiones || [];
+      return `${d.filter((x) => x.veredicto === "consecuencia_directa").length} de ${d.length} aprobados`;
+    }
     case "aplicar-ampliacion":
     case "aplicar-ampliacion-2":
     case "aplicar-ampliacion-3":
@@ -190,6 +196,15 @@ export function stepSummary(id, result, status, fixedLater = false) {
       if (r.ok === false) return r.error || "no se publicó";
       if (!r.publish) return "";
       return r.publish.prNumber ? `PR #${r.publish.prNumber} en borrador` : "commit local, sin PR";
+    case "preparar-inspeccion":
+      return `nivel ${r.nivel}, ${plural(r.seats?.length || 0, "revisor", "revisores")}`;
+    case "review-panel":
+      return `${plural(r.hallazgos?.length || 0, "hallazgo", "hallazgos")}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
+    case "filter-findings": {
+      const open = (r.confirmados?.length || 0) + (r.sinComprobar?.length || 0);
+      if (r.veredicto === "limpia") return "nada grave abierto";
+      return `${r.veredicto === "incompleta" ? "inspección incompleta, " : ""}${plural(open, "hallazgo grave abierto", "hallazgos graves abiertos")}`;
+    }
     case "wait-ci":
       return CI_VERDICT[r.verdict] ? CI_VERDICT[r.verdict](r) : "";
     default:
@@ -370,6 +385,8 @@ const STEP_ARTIFACTS = {
   "aplicar-ampliacion": ["policy-ampliada.json"],
   "draft-pr": ["pr.json"],
   "wait-ci": ["ci.json"],
+  "preparar-inspeccion": ["review/hechos.md"],
+  "filter-findings": ["review.json"],
 };
 
 const ARTIFACT_LABEL = {
@@ -386,6 +403,8 @@ const ARTIFACT_LABEL = {
   "revision.json": "Tu revisión (JSON)",
   "pr.json": "PR publicado (JSON)",
   "ci.json": "Lectura de la CI (JSON)",
+  "review/hechos.md": "Lo que reciben los revisores",
+  "review.json": "Inspección completa (JSON)",
   "final.json": "Informe final (JSON)",
   "events.jsonl": "Eventos del run",
   "manifest.json": "Manifiesto del run",
@@ -426,7 +445,8 @@ export function artifactsForStep(stepId, artifacts) {
     });
   }
   const out = [];
-  for (const name of STEP_ARTIFACTS[stepId] || []) {
+  // Every round of a scope widening shares its files.
+  for (const name of STEP_ARTIFACTS[stepId] || STEP_ARTIFACTS[stepId.replace(/-\d$/, "")] || []) {
     const it = newestIteration(artifacts, (rel) => rel === name);
     const hit = paths.find((p) => {
       const { iteration, rel } = splitArtifact(p);

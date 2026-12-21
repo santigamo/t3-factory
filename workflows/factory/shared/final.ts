@@ -4,7 +4,7 @@
 // the PR later goes to outcomes.jsonl (shared/outcomes.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { matchGlob, normalizeRelPath } from "./glob.ts";
+import { matchGuard, normalizeRelPath } from "./glob.ts";
 import { getRunDir, scopedArtifactPath, writeArtifact } from "./telemetry.ts";
 
 export const FINAL_SCHEMA_VERSION = 2;
@@ -25,7 +25,7 @@ const readArtifactJson = (rootRunId, relPath) => readRunJson(rootRunId, join("ar
 export function approvalsFor(rules, changedPaths) {
   const out = [];
   for (const r of Array.isArray(rules) ? rules : []) {
-    const paths = (changedPaths || []).filter((p) => (r.match || []).some((pat) => matchGlob(pat, p)));
+    const paths = (changedPaths || []).filter((p) => (r.match || []).some((pat) => matchGuard(pat, p)));
     if (paths.length) out.push({ motivo: r.reason || "regla de la política", rutas: paths });
   }
   return out;
@@ -33,8 +33,21 @@ export function approvalsFor(rules, changedPaths) {
 
 // Why the supervisor may not merge yet. Empty means it may. Fail-closed: anything the report cannot
 // vouch for (no PR, no green reading, a policy from before approval rules existed) blocks.
-export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null, diffOk = null }) {
+export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null, diffOk = null, inspeccion = null }) {
   const out = [];
+  // The repo asked for a review (policy `review`): without a complete one of the published commit, no merge.
+  if (politica?.inspeccion && (estado === "ci_passed" || estado === "pr_ready")) {
+    if (!inspeccion) out.push("la inspección no llegó a hacerse");
+    else {
+      if (inspeccion.commitSha !== pr?.commitSha) out.push("la inspección no es del commit publicado");
+      if (inspeccion.veredicto === "incompleta") {
+        const fallidos = inspeccion.asientos.filter((a) => !a.ok).map((a) => a.id);
+        out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
+      }
+      if (inspeccion.confirmados.length) out.push(`inspección: ${inspeccion.confirmados.length} hallazgos graves confirmados`);
+      if (inspeccion.sinComprobar.length) out.push(`inspección: ${inspeccion.sinComprobar.length} hallazgos graves sin comprobar`);
+    }
+  }
   if (estado === "pr_ready") out.push("el repo no corre CI en este PR: revisarlo a mano");
   else if (estado !== "ci_passed") out.push(`la factory no terminó en CI verde (${estado})`);
   else {
@@ -53,7 +66,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -76,6 +89,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     ci: ciResult,
     changedPaths: Array.isArray(diffResult?.changedPaths) ? diffResult.changedPaths : null,
     diffOk: typeof diffResult?.ok === "boolean" ? diffResult.ok : null,
+    inspeccion,
   });
   const checksOk = (validation?.checks || checks)?.ok ?? null;
   const startedAt = manifest?.startedAt || null;
@@ -138,6 +152,20 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     decisiones,
     // Files added to the plan during the run: why, and who approved each (juez, asesor or humano).
     ampliaciones: (politica?.scopeExpansions || []).map((e) => ({ path: e.path, motivo: e.motivo, por: e.por, razon: e.razon, nota: e.nota || null })),
+    // What 04 found on the published commit (review.json has it whole). null: the repo has no `review`.
+    inspeccion: inspeccion
+      ? {
+          veredicto: inspeccion.veredicto,
+          nivel: inspeccion.nivel,
+          motivos: inspeccion.motivos,
+          commitSha: inspeccion.commitSha,
+          asientos: inspeccion.asientos,
+          confirmados: inspeccion.confirmados,
+          sinComprobar: inspeccion.sinComprobar,
+          menores: inspeccion.menores.length,
+          descartados: inspeccion.descartados.length,
+        }
+      : null,
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,

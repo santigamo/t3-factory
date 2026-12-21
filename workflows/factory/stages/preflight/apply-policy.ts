@@ -2,9 +2,10 @@
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
-import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
+import { validateReview } from "../review/config.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 
 // Prose and static media: nothing a negative test could assert on (legal pages, docs, images).
@@ -80,6 +81,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "prTemplate",
   "checkWrapper",
   "scopeExpansion",
+  "review",
   "ciTimeout",
   "ciRequiredChecks",
 ]);
@@ -213,6 +215,7 @@ export function validatePolicy(policy, source = "inline") {
     throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
   }
   if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
+  if (policy.review !== undefined) validateReview(policy.review, source, isValidModelChoice);
   if (policy.scopeExpansion !== undefined) validateScopeExpansion(policy.scopeExpansion, source);
   if (policy.prTemplate !== undefined && typeof policy.prTemplate !== "boolean") {
     throw new Error(`Política inválida en ${source}: prTemplate debe ser true o false.`);
@@ -257,6 +260,9 @@ export function validatePolicy(policy, source = "inline") {
   }
   if (policy.contextHints !== undefined && (!Array.isArray(policy.contextHints) || policy.contextHints.some((h) => typeof h !== "string"))) {
     throw new Error(`Política inválida en ${source}: contextHints debe ser un array de strings.`);
+  }
+  if (Array.isArray(policy.riskRules) && policy.riskRules.some((r) => r?.requiresFullCheck === true) && !(typeof policy.fullCheck === "string" && policy.fullCheck.trim())) {
+    throw new Error(`Política inválida en ${source}: hay una riskRule con requiresFullCheck y falta fullCheck.`);
   }
   if (policy.riskRules !== undefined) {
     if (!Array.isArray(policy.riskRules)) {
@@ -441,11 +447,11 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
 
   for (const rule of Array.isArray(policy.riskRules) ? policy.riskRules : []) {
     const patterns = Array.isArray(rule.match) ? rule.match : [];
-    const hit = allowed.some((f) => patterns.some((pat) => matchGlob(pat, f)));
+    const hit = allowed.some((f) => patterns.some((pat) => matchGuard(pat, f)));
     if (!hit) continue;
     const rRisk = rule.risk === 2 ? 2 : 1;
     if (rRisk > riskFloor) riskFloor = rRisk;
-    if (rRisk === 2) for (const f of allowed) if (patterns.some((pat) => matchGlob(pat, f))) decidedByRule.add(f);
+    if (rRisk === 2) for (const f of allowed) if (patterns.some((pat) => matchGuard(pat, f))) decidedByRule.add(f);
     if (rule.requiresNegativeTest === true || (rule.requiresNegativeTest !== false && rRisk === 2)) {
       requiresNegativeTest = true;
     }
@@ -536,6 +542,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     allowedPaths: allowed,
     stayClearPaths: stayClear,
     ...(hardStayClear.length ? { hardStayClearPaths: hardStayClear } : {}),
+    ...(policy.review ? { inspeccion: true, ...([0, 1, 2].includes(validacion.nivelRevision) ? { nivelRevision: validacion.nivelRevision } : {}) } : {}),
     ...(policy.scopeExpansion ? { scopeExpansion: { ...SCOPE_EXPANSION_DEFAULTS, ...policy.scopeExpansion } } : {}),
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),

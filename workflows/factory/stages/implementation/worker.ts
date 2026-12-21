@@ -37,7 +37,9 @@ export function buildWorkerPrompt(payload, checkout) {
     `Trabaja ÚNICAMENTE dentro de este worktree (${checkout.path}) en la rama \`${checkout.branch}\` (base \`${checkout.baseBranch}\` @ \`${checkout.baseSha.slice(0, 12)}\`).\n` +
     "Lee `AGENTS.md` y los archivos directamente implicados antes de editar. Puedes leer en solo lectura callers, callees, tests hermanos y docs relacionados fuera de `allowedPaths` para verificar cada afirmación contra el código real; las ediciones siguen estrictamente cerradas a `allowedPaths`.\n\n" +
     "REGLAS Y PRECEDENCIA:\n" +
-    "1. `allowedPaths` es una lista CERRADA para editar/crear/borrar. `stayClearPaths` tiene prioridad absoluta.\n" +
+    "1. `allowedPaths` es una lista CERRADA para editar/crear/borrar. `stayClearPaths` tiene prioridad absoluta" +
+    (politica.scopeExpansions?.length ? `, salvo en las rutas que ya se te ampliaron: ${JSON.stringify(politica.scopeExpansions.map((e) => e.path))}` : "") +
+    ".\n" +
     "   - allowedPaths: " + JSON.stringify(politica.allowedPaths) + "\n" +
     "   - stayClearPaths: " + JSON.stringify(politica.stayClearPaths) + "\n" +
     "2. Las decisiones humanas prevalecen sobre defaults y notas. No inventes decisiones de producto ni nombres/IDs/cifras de clientes en el repo: si falta algo, devuelve `estado: \"bloqueado\"`. Toda afirmación de comportamiento u operativa en docs o `resumen` debe estar verificada en código real; si no pudiste comprobarla, márcala explícitamente como `sin comprobar`.\n" +

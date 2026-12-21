@@ -28,8 +28,10 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
   const forge = outcomes.filter((r) => r.kind === "forge");
   const lastForgeOf = (n) => [...forge].reverse().find((r) => r.prNumber === n) || null;
   const linked = linkedFinals(rootRunId, runsRoot);
-  // The row's PR: the last iteration's, or the last one the supervisor linked after finishing by hand.
-  const rowPr = final?.pr?.number != null ? final.pr : linked.length ? linked[linked.length - 1].pr : null;
+  // The row's PR: the one the run delivered. If the run stopped (with a PR of its own or not) and the
+  // supervisor finished the work by hand, the last PR linked.
+  const byHand = linked.length > 0 && (final?.pr?.number == null || final.estado === "stopped");
+  const rowPr = byHand ? linked[linked.length - 1].pr : final?.pr?.number != null ? final.pr : null;
   // The row's forge fields are about the row's PR; every PR is in prs.
   const lastForge = rowPr ? lastForgeOf(rowPr.number) : null;
   const linkedNumbers = new Set(linked.map((f) => f.pr.number));
@@ -62,7 +64,10 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     prNumber: rowPr?.number ?? null,
     prUrl: rowPr?.url ?? null,
     // "supervisor": the run stopped and its PR was finished and opened by hand (outcomes link).
-    finishedBy: rowPr ? (final?.pr?.number != null ? "factory" : "supervisor") : null,
+    finishedBy: rowPr ? (byHand ? "supervisor" : "factory") : null,
+    inspeccion: final?.inspeccion
+      ? { veredicto: final.inspeccion.veredicto, nivel: final.inspeccion.nivel, confirmados: final.inspeccion.confirmados.length, sinComprobar: final.inspeccion.sinComprobar.length, menores: final.inspeccion.menores }
+      : null,
     ampliaciones: Array.isArray(final?.ampliaciones) ? final.ampliaciones.length : null,
     ciVerdict: final?.ci?.verdict ?? null,
     ciRounds: final?.ci?.rounds ?? final?.senales?.ciRondas ?? null,

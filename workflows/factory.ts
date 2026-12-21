@@ -1,5 +1,6 @@
 // Software Factory — main composition (hot-reloaded by T3 Code).
-// Stations run here: preflight → implementation → validation (up to a draft PR with CI green) → review.
+// Stations run here: preflight → implementation → validation (up to a draft PR with CI green) → review
+// (a panel that reads the published commit, only when the repo's policy has `review`).
 // Staging and production belong to whoever supervises the run (reads artifacts/final.json).
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
@@ -11,6 +12,7 @@ import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
 import { checksFixFinding, keepNegativeTest } from "./factory/stages/validation/checks.ts";
+import { defineReviewWorkflow } from "./factory/stages/review/workflow.ts";
 import { defineValidationWorkflow } from "./factory/stages/validation/workflow.ts";
 
 const DEFAULT_MODELS = {
@@ -38,6 +40,7 @@ const ctx = {
 const preflight = definePreflightWorkflow(ctx);
 const implementation = defineImplementationWorkflow(ctx);
 const validation = defineValidationWorkflow(ctx);
+const review = defineReviewWorkflow(ctx);
 
 // T3 compacts its event log after about a day: freeze the run's metrics and conversations at every
 // exit (best effort, never changes how the run ends) and refresh the global index.
@@ -189,6 +192,29 @@ T3.workflow(
     // The run is about its PR: link it so T3 shows it on the run.
     if (val.value.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.value.publish.prUrl);
 
+    // 04 · Inspección: reads what was published and changes nothing. Open findings block the merge.
+    let inspeccion = null;
+    if (politica.inspeccion && val.value.publish) {
+      const rev = yield* runStage(
+        "review",
+        review,
+        {
+          project: payload.project,
+          task: payload.task,
+          rootRunId,
+          iteration,
+          politica,
+          checkout: impl.value.checkout,
+          publish: val.value.publish,
+          changedPaths: val.value.diff.changedPaths,
+          decisiones: (pre.value.revision?.decisiones || []).map((d) => ({ pregunta: d.pregunta, respuesta: d.respuesta, nota: d.nota || "" })),
+        },
+        { rootRunId, runId: run.id, stage: "review", label: "Inspección" },
+      );
+      if (!rev.ok) return yield* stopWith("review", rev.reason, { preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks });
+      inspeccion = rev.value;
+    }
+
     yield* Effect.sync(() =>
       appendEventOnce(rootRunId, `${run.id}:completed`, "factory.completed", {
         iteration,
@@ -199,7 +225,7 @@ T3.workflow(
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks }),
+      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: { ...pre.value, politica }, checkout: impl.value.checkout, validation: val.value, arregloChecks, inspeccion }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 

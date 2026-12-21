@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
-import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
+import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 
 export const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.py$|\/test_[^/]+\.py$|^test_[^/]+\.py$)/i;
 const CODE_FILE_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
@@ -266,7 +266,7 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
       violations.push(`Archivo fuera de allowedPaths: "${n.path}".`);
     }
     for (const sc of widened.has(n.path) ? [] : stayClear) {
-      if (matchGlob(sc, n.path) || sc === n.path) {
+      if (matchGuard(sc, n.path) || sc === n.path) {
         violations.push(`Archivo prohibido por stayClearPaths ("${sc}"): "${n.path}".`);
       }
     }

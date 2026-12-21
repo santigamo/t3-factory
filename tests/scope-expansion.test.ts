@@ -136,7 +136,7 @@ describe("the widened plan", () => {
     expect(next.allowedPaths).toEqual(["src/a.ts", LIST]);
     expect(next.requiredChecks.sort()).toEqual(["pnpm run core", "pnpm run lint"]);
     expect(next).toMatchObject({ riskLevel: 2, requiresNegativeTest: true, branch: r.politica.branch, worker: r.politica.worker });
-    expect(next.scopeExpansions).toEqual([{ path: LIST, motivo: "m", por: "juez", razon: "z" }]);
+    expect(next.scopeExpansions).toEqual([{ path: LIST, motivo: "m", por: "juez", razon: "z", lineas: 0 }]);
     const infra = expandPolitica(r.dir, r.politica, [{ path: "infra/a.ts", motivo: "m", via: "humano", razon: "z" }], { nota: "ok" });
     expect(infra).toMatchObject({ riskLevel: 2, requiresNegativeTest: true });
     expect(infra.scopeExpansions[0].nota).toBe("ok");
@@ -175,15 +175,23 @@ describe("the widened plan", () => {
 });
 
 // Drives the real node with fakes: agents and waits answer from a script, steps run for real.
-function drive(r: any, { first, turns = [], advice = null, answer = null }: any) {
+function drive(r: any, { first, turns = [], advice = null, answer = null, extra = {} }: any) {
   const log: string[] = [];
   const op = (v: any) => ({ *[Symbol.iterator]() { return v; } }) as any;
   const Effect = {
     fn: (g: any) => (...a: any[]) => g(...a),
     sync: (f: any) => ({ run: f, *[Symbol.iterator]() { return f(); } }),
     try: ({ try: t }: any) => ({ run: t }),
+    // Only the freeze before a wait uses `gen`: note it, without running the archiver.
+    gen: () => ({ *[Symbol.iterator]() { log.push("(freeze)"); } }),
   };
-  const agent = { try: (name: string, spec: any) => (log.push(name), op(name.startsWith("asesorar") ? advice : { outcome: "done", thread: spec.thread, value: turns.shift()() })) };
+  const calls: { name: string; spec: any }[] = [];
+  // A turn may return `{ __outcome }` to hand back a whole agent result (a failure, a result without thread).
+  const turn = (spec: any) => {
+    const v = turns.shift()();
+    return v?.__outcome ?? { outcome: "done", thread: spec.thread, value: v };
+  };
+  const agent = { try: (name: string, spec: any) => (log.push(name), calls.push({ name, spec }), op(name.startsWith("asesorar") ? advice : turn(spec))) };
   const T3 = {
     agent,
     step: (name: string, _o: any, eff: any) => (log.push(name), op(JSON.parse(JSON.stringify(eff.run())))),
@@ -191,9 +199,9 @@ function drive(r: any, { first, turns = [], advice = null, answer = null }: any)
     wait: (name: string) => (log.push(name), op(answer)),
   };
   const Option = { isNone: (x: any) => x === null };
-  const node = makeScopeExpansionNode({ T3, Effect, Option, schemas: {}, defaultModels: {} });
-  const it = node({ project: r.dir, task: "t", politica: r.politica }, { id: "run1" }, r.checkout, { outcome: "done", thread: { threadId: "th" }, value: first }, { rootRunId: "root1", iteration: 1, timeout: "25 minutes" });
-  return { log, out: () => it.next().value };
+  const node = makeScopeExpansionNode({ T3, Effect, Option, Schema: {}, schemas: {}, defaultModels: {} });
+  const it = node({ project: r.dir, task: "t", politica: r.politica, ...extra }, { id: "run1" }, r.checkout, { outcome: "done", thread: { threadId: "th" }, value: first }, { rootRunId: "root1", iteration: 1, timeout: "25 minutes" });
+  return { log, calls, out: () => it.next().value };
 }
 const ask = (...paths: string[]) => ({ estado: "ampliar", resumen: "", bloqueos: [], ampliaciones: paths.map((p) => ({ path: p, motivo: "m", diff: LIST_DIFF })) });
 const DONE = { estado: "implementado", resumen: "ok", bloqueos: [] };
@@ -223,7 +231,7 @@ describe("the round trip", () => {
     const run = (answer: any) => drive(r, { first: ask(LIST), turns: [() => (r.write(LIST, "x\n".repeat(40)), DONE)], advice, answer });
     const yes = run({ value: { accion: "ampliar" } });
     expect(yes.out().politica.scopeExpansions.map((e: any) => e.por)).toEqual(["humano"]);
-    expect(yes.log.slice(3)).toEqual(["juzgar-ampliacion-2", "asesorar-ampliacion-2", "ampliar-alcance-2", "aplicar-ampliacion-2"]);
+    expect(yes.log.slice(3)).toEqual(["juzgar-ampliacion-2", "asesorar-ampliacion-2", "preguntar-ampliacion-2", "(freeze)", "ampliar-alcance-2", "aplicar-ampliacion-2"]);
     r.write(LIST, 'test("ids", () => {\n  expect(ids).toEqual(["a"]);\n});\n');
     expect(() => run({ value: { accion: "parar" } }).out()).toThrow(/STOP Worker bloqueado: ampliar el alcance a packages/);
   });
@@ -286,5 +294,284 @@ describe("policy, prompts and the launcher's closed paths", () => {
     expect(steps.find((s: any) => s.id === "implement")).toMatchObject({ status: "completed", summary: "pide 1 archivo más" });
     expect(steps.find((s: any) => s.id === "ampliar-alcance-2").status).toBe("waiting");
     expect(stepLabel("ampliar-alcance-2")).toBe("Ampliar alcance");
+  });
+});
+
+const commitAll = (r: any, msg = "next") => {
+  execFileSync("git", ["add", "-A"], { cwd: r.dir });
+  execFileSync("git", ["commit", "-qm", msg], { cwd: r.dir });
+  return execFileSync("git", ["rev-parse", "HEAD"], { cwd: r.dir }).toString().trim();
+};
+const eventsOf = (r: any) =>
+  fs.readFileSync(path.join(r.home, "factory-runs/root1/events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+const NONE = () => ({ added: [], removed: [], borrado: false });
+
+describe("measuring and judging, rule by rule", () => {
+  test("only hunks are measured: a removed or added line that looks like a header still counts", () => {
+    const r = repo();
+    r.write("n.sql", "-- old\n");
+    const base = commitAll(r);
+    r.write("n.sql", "++ new\n");
+    expect(measurePath(r.dir, base, "n.sql")).toMatchObject({ added: ["++ new"], removed: ["-- old"] });
+  });
+  test("a binary file that changed cannot be measured: it counts as a doubt", () => {
+    const r = repo();
+    fs.writeFileSync(path.join(r.dir, "b.bin"), Buffer.from([0, 1, 2, 3]));
+    const base = commitAll(r);
+    fs.writeFileSync(path.join(r.dir, "b.bin"), Buffer.from([0, 9, 9, 9]));
+    expect(measurePath(r.dir, base, "b.bin").borrado).toBe(true);
+  });
+  test("approvals already edited use up the file limit of the round", () => {
+    const r = repo({ scopeExpansion: { maxFiles: 1 } });
+    const politica = { ...r.politica, scopeExpansions: [{ path: "a.test.ts", motivo: "m", por: "juez", razon: "z" }] };
+    const small = () => ({ added: ["a"], removed: [], borrado: false, diff: "+a" });
+    const { items } = judgeRound({ peticiones: [{ path: "b.test.ts", motivo: "m", diff: "+x" }], politica, riskRules: RULES, measure: small });
+    expect(items.map((i: any) => i.via)).toEqual(["asesor"]);
+  });
+  test("the worker's reason and diff are cut before they travel", () => {
+    const r = repo();
+    const { items } = judgeRound({ peticiones: [{ path: "a.test.ts", motivo: "m".repeat(700), diff: "+x".repeat(5000) }], politica: r.politica, riskRules: RULES, measure: NONE });
+    expect(items[0].motivo).toHaveLength(600);
+    expect(items[0].diff).toHaveLength(6000);
+  });
+  test("the advisor's word applies only to the advisor's items, by path, one answer each", () => {
+    const A = { path: "src/other.ts", via: "asesor", razon: "r" };
+    const B = { path: "src/b.ts", via: "asesor", razon: "r" };
+    const H = { path: "x.ts", via: "humano", razon: "h" };
+    const J = { path: "y.test.ts", via: "juez", razon: "j" };
+    const said = (path: string, veredicto = "consecuencia_directa") => ({ path, veredicto, explicacion: "e" });
+    const [a, b, h, j] = mergeAdvice([A, B, H, J], { outcome: "done", value: { decisiones: [said(A.path), said(B.path, "cambio_de_diseno")] } });
+    expect(a).toMatchObject({ via: "asesor", aprobada: true });
+    expect(b.via).toBe("humano");
+    expect([h, j]).toEqual([H, J]);
+    // Two answers for one path are no answer.
+    expect(mergeAdvice([A], { outcome: "done", value: { decisiones: [said(A.path), said(A.path, "dudoso")] } })[0].via).toBe("humano");
+  });
+  test("the advisor's reasons are cut like the worker's", () => {
+    const it = { path: "src/other.ts", via: "asesor", razon: "r" };
+    const [a] = mergeAdvice([it], { outcome: "done", value: { decisiones: [{ path: it.path, veredicto: "consecuencia_directa", explicacion: "e".repeat(900) }] } });
+    expect(a.razon).toHaveLength(600);
+  });
+});
+
+describe("the widened plan, rule by rule", () => {
+  // `infra/**` asks for the full check and brings its own checks; the full check already runs `lint`.
+  function wide() {
+    const r = repo({
+      fullCheck: "pnpm run check",
+      riskRules: [
+        { match: ["infra/**"], risk: 2, reason: "Infra", requiresFullCheck: true, checks: ["pnpm run infra"], structuredChecks: [{ label: "infra-lint", bin: "echo", args: ["ok"] }] },
+        RULES[1],
+      ],
+    });
+    r.write("package.json", JSON.stringify({ scripts: { check: "pnpm run lint && pnpm run core", lint: "x", core: "y" } }));
+    return r;
+  }
+  const item = (p: string, via = "humano") => ({ path: p, motivo: "m", via, razon: "z" });
+
+  test("risk floor and reasons, the full check and structured checks of the new path are kept", () => {
+    const r = wide();
+    const next = expandPolitica(r.dir, r.politica, [item("infra/a.ts")]);
+    expect(next).toMatchObject({ riskFloor: 2, riskLevel: 2, requiresFullCheck: true, riskReasons: ["Infra"] });
+    expect(next.structuredChecks.map((c: any) => c.label)).toEqual(["infra-lint"]);
+    expect(next.requiredChecks.sort()).toEqual(["pnpm run check", "pnpm run infra"]);
+  });
+  test("what the full check already runs is not run twice, and the full check itself stays", () => {
+    const r = wide();
+    const first = expandPolitica(r.dir, r.politica, [item("infra/a.ts")]);
+    expect(first.requiredChecks).not.toContain("pnpm run lint");
+    // A second widening starts from a plan whose old checks include the full check.
+    expect(expandPolitica(r.dir, first, [item(LIST, "juez")]).requiredChecks).toContain("pnpm run check");
+  });
+  test("the Tech Lead's suggested risk is still honoured", () => {
+    const r = repo();
+    expect(expandPolitica(r.dir, { ...r.politica, riskSuggested: 2, riskLevel: 1 }, [item(LIST, "juez")]).riskLevel).toBe(2);
+  });
+  test("a person's note is kept on what the person approved, not on the automatic approvals beside it", () => {
+    const r = repo();
+    const next = expandPolitica(r.dir, r.politica, [item(LIST, "juez"), item("infra/a.ts")], { nota: "ok" });
+    expect(next.scopeExpansions.map((e: any) => e.nota)).toEqual([undefined, "ok"]);
+  });
+});
+
+describe("the round trip, rule by rule", () => {
+  test("a blocked worker ends the loop even with automatic approvals waiting to be measured", () => {
+    const r = repo();
+    const politica = { ...r.politica, scopeExpansions: [{ path: LIST, motivo: "m", por: "juez", razon: "z" }] };
+    const d = drive({ ...r, politica }, { first: { ...DONE, estado: "bloqueado", bloqueos: ["x"] } });
+    expect(d.out().res.value.estado).toBe("bloqueado");
+    expect(d.log).toEqual([]);
+  });
+  test("the limit of two requests counts requests, not the measuring pass after the last turn", () => {
+    const r = repo();
+    const d = drive(r, { first: ask("a.test.ts"), turns: [() => ask("b.test.ts"), () => DONE] });
+    const out = d.out();
+    expect(out.res.value.estado).toBe("implementado");
+    expect(out.politica.scopeExpansions.map((e: any) => e.path)).toEqual(["a.test.ts", "b.test.ts"]);
+    expect(d.log.at(-1)).toBe("juzgar-ampliacion-3");
+  });
+  test("a person's answer is recorded: events, note in the plan and in the worker's brief", () => {
+    const r = repo();
+    const d = drive(r, { first: ask("infra/a.ts"), turns: [() => DONE], answer: { value: { accion: "ampliar", nota: "  solo eso  " } } });
+    const out = d.out();
+    const ev = eventsOf(r);
+    expect(ev.find((e: any) => e.event === "implementation.scope_asked")).toMatchObject({ iteration: 1, paths: ["infra/a.ts"] });
+    expect(ev.find((e: any) => e.event === "implementation.scope_expanded")).toMatchObject({ archivos: [{ path: "infra/a.ts", por: "humano" }] });
+    expect(out.politica.scopeExpansions[0].nota).toBe("solo eso");
+    expect(d.calls.find((c) => c.name === "implement-ampliado")!.spec.brief).toContain("solo eso");
+  });
+  test("a failed follow-up ends the loop with its failure", () => {
+    const r = repo();
+    const d = drive(r, { first: ask(LIST), turns: [() => ({ __outcome: { outcome: "failed", reason: "timeout" } })] });
+    expect(d.out().res).toMatchObject({ outcome: "failed", reason: "timeout" });
+  });
+  test("every follow-up goes on in the worker's thread, even if T3 does not repeat it", () => {
+    const r = repo();
+    const d = drive(r, {
+      first: ask("a.test.ts"),
+      turns: [() => ({ __outcome: { outcome: "done", thread: { threadId: "t2" }, value: ask("b.test.ts") } }), () => ({ __outcome: { outcome: "done", value: DONE } })],
+    });
+    const out = d.out();
+    const thread = (n: string) => d.calls.find((c) => c.name === n)!.spec.thread;
+    expect(thread("implement-ampliado")).toEqual({ threadId: "th" });
+    expect(thread("implement-ampliado-2")).toEqual({ threadId: "t2" });
+    // The last turn came back without a thread: the worker's first one stands.
+    expect(out.res.thread).toEqual({ threadId: "th" });
+    const lone = drive(r, { first: ask(LIST), turns: [() => ({ __outcome: { outcome: "done", value: DONE } })] });
+    expect(lone.out().res.thread).toEqual({ threadId: "th" });
+  });
+});
+
+describe("limits, reports and closed paths, rule by rule", () => {
+  test("scopeExpansion limits have a ceiling", () => {
+    expect(() => validatePolicy({ scopeExpansion: { maxLinesPerFile: 501 } })).toThrow(/maxLinesPerFile/);
+    expect(() => validatePolicy({ scopeExpansion: { maxFiles: 21 } })).toThrow(/maxFiles/);
+    expect(() => validatePolicy({ scopeExpansion: { maxLinesPerFile: 500, maxFiles: 20 } })).not.toThrow();
+  });
+  test("the launcher's closed paths are listed once", () => {
+    expect(hardStayClearOf(["infra/", "infra/", "docs/"]).paths).toEqual(["infra/", "docs/"]);
+  });
+  test("a decision to run in parallel adds to the closed paths already there", () => {
+    const { politica } = applyConflictDecisions(
+      { allowedPaths: ["a.ts"], stayClearPaths: ["infra/"], hardStayClearPaths: ["infra/"] },
+      { decisiones: [{ id: "pr-conflict", optionId: "parallel" }] },
+      { conflicts: [{ otherPaths: ["b.test.ts"] }] },
+    );
+    expect(politica.hardStayClearPaths).toEqual(["infra/", "b.test.ts"]);
+  });
+  test("final.json: a run that never reached a plan has no count, and a person's note is kept", () => {
+    expect(buildFinalReport({ rootRunId: "r", estado: "stopped" }).senales.ampliaciones).toBeNull();
+    const scopeExpansions = [{ path: LIST, motivo: "m", por: "humano", razon: "z", nota: "solo eso" }];
+    expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: { politica: { scopeExpansions } } }).ampliaciones[0].nota).toBe("solo eso");
+  });
+  test("the PR carries a short reason only where the body may carry decisions", () => {
+    const base = { summary: "s", changedPaths: [LIST], checks: null, negativeTestStatus: "", riskLevel: 1, rootRunId: "r", iteration: 1 };
+    const body = buildPrBody({ ...base, ampliaciones: [{ path: LIST, motivo: "m".repeat(400), por: "asesor" }], secciones: [{ titulo: "Why", texto: "x" }] });
+    expect(body).toContain(`(approved by advisor): ${"m".repeat(300)}\n`);
+    expect(body).not.toContain("m".repeat(301));
+  });
+});
+
+describe("what was approved is what ends up in the worktree", () => {
+  const yes = (p: string) => ({ outcome: "done", value: { decisiones: [{ path: p, veredicto: "consecuencia_directa", explicacion: "ok" }] } });
+  const no = (p: string) => ({ outcome: "done", value: { decisiones: [{ path: p, veredicto: "cambio_de_diseno", explicacion: "no" }] } });
+
+  test("an edit approved by the advisor is looked at again when it is not what it saw", () => {
+    const r = repo();
+    // As proposed: nobody is asked again.
+    let d = drive(r, { first: ask("src/other.ts"), turns: [() => (r.write("src/other.ts", "export const o = 2;\n"), DONE)], advice: yes("src/other.ts") });
+    expect(d.out().politica.scopeExpansions.map((e: any) => e.por)).toEqual(["asesor"]);
+    expect(d.log.filter((n) => n.startsWith("asesorar"))).toHaveLength(1);
+    // 200 lines instead: the advisor sees the real diff, and a second yes is remembered.
+    const r2 = repo();
+    d = drive(r2, { first: ask("src/other.ts"), turns: [() => (r2.write("src/other.ts", "x\n".repeat(200)), DONE)], advice: yes("src/other.ts") });
+    const out = d.out();
+    expect(d.log.filter((n) => n.startsWith("asesorar"))).toEqual(["asesorar-ampliacion", "asesorar-ampliacion-2"]);
+    expect(out.politica.scopeExpansions[0].lineas).toBe(201);
+    const measure = (p: string) => measurePath(r2.dir, r2.checkout.baseSha, p);
+    expect(judgeRound({ politica: out.politica, riskRules: RULES, measure }).items).toEqual([]);
+    r2.write("src/other.ts", "y\n".repeat(400));
+    expect(judgeRound({ politica: out.politica, riskRules: RULES, measure }).items).toHaveLength(1);
+  });
+  test("a test the advisor approved cannot be emptied after", () => {
+    const r = repo();
+    const politica = expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: "asesor", razon: "z", lineas: 2 }]);
+    const items = () => judgeRound({ politica, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) }).items;
+    r.write(LIST, 'test("ids", () => {\n});\n');
+    expect(items()[0]).toMatchObject({ via: "asesor", medida: true });
+    expect(items()[0].diff).toContain("-  expect(ids)");
+    fs.rmSync(path.join(r.dir, LIST));
+    expect(items()).toHaveLength(1);
+    // A person approves the path, as if it had been in the plan.
+    const human = expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: "humano", razon: "z" }]);
+    expect(judgeRound({ politica: human, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) }).items).toEqual([]);
+  });
+  test("saying 'not my doing' on a fix pass does not skip the measuring; a plain blocked does", () => {
+    const r = repo();
+    const politica = expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: "juez", razon: "z", lineas: 2 }]);
+    r.write(LIST, 'test("ids", () => {\n});\n');
+    const blocked = { estado: "bloqueado", resumen: "", bloqueos: ["x"], checkAjeno: true };
+    const d = drive({ ...r, politica }, { first: blocked, advice: no(LIST), extra: { attempt: 2 } });
+    expect(() => d.out()).toThrow(/nadie respondió/);
+    const first = drive({ ...r, politica }, { first: blocked });
+    first.out();
+    expect(first.log).toEqual([]);
+  });
+  test("a person's note on work already edited gets a turn, or is not offered", () => {
+    const r = repo();
+    const pending = () => JSON.parse(fs.readFileSync(path.join(r.home, "factory-runs/root1/artifacts/ampliacion-pendiente.json"), "utf8"));
+    const big = () => (r.write(LIST, "x\n".repeat(40)), DONE);
+    const d = drive(r, { first: ask(LIST), turns: [big, () => DONE], advice: no(LIST), answer: { value: { accion: "ampliar", nota: "quita el bucle" } } });
+    d.out();
+    expect(pending()).toMatchObject({ admiteNota: true });
+    expect(pending().archivos[0].diff).toContain("+x");
+    expect(d.calls.at(-1)).toMatchObject({ name: "implement-ampliado-2" });
+    expect(d.calls.at(-1)!.spec.brief).toContain("quita el bucle");
+    // No turns left: the note is not offered and nobody is called.
+    r.write(LIST, 'test("ids", () => {\n  expect(ids).toEqual(["a"]);\n});\n');
+    const e = drive(r, { first: ask(LIST), turns: [() => ask("b.test.ts"), big], advice: no(LIST), answer: { value: { accion: "ampliar", nota: "n" } } });
+    e.out();
+    expect(pending()).toMatchObject({ admiteNota: false, wait: "ampliar-alcance-3" });
+    expect(e.log.at(-1)).toBe("aplicar-ampliacion-3");
+  });
+  test("commented out, Go, options, focused tests and early returns count as weaker", () => {
+    const w = (d: string) => weakensTests(diffLines(d));
+    for (const d of [
+      "-  expect(x).toBe(1);\n+  // expect(x).toBe(1);",
+      '-test("a", () => {\n+// test("a", () => {',
+      "-    assert x == 1\n+    # assert x == 1",
+      "-func TestAuth(t *testing.T) {",
+      '-\tt.Errorf("bad")',
+      '+\tt.Skip("later")',
+      '+test("a", { skip: true }, () => {',
+      '+fit("a", () => {',
+      "+  return;",
+    ]) expect([d, w(d)]).not.toEqual([d, null]);
+    expect(w("+  // a note\n+  expect(y).toBe(2);")).toBeNull();
+  });
+  test("binaries and links are never read as small text edits", () => {
+    const r = repo();
+    const measure = (p: string) => measurePath(r.dir, r.checkout.baseSha, p);
+    fs.writeFileSync(path.join(r.dir, "a.test.bin"), Buffer.from([1, 0, 2]));
+    fs.symlinkSync("/does/not/exist", path.join(r.dir, "b.test.ts"));
+    expect(measure("a.test.bin").borrado).toBe(true);
+    expect(measure("b.test.ts").borrado).toBe(true);
+  });
+  test("another casing does not slip past closed paths, risk or protected files", () => {
+    const p = repo().politica;
+    const via = (file: string, politica = p) => judgePath({ path: file, diff: LIST_DIFF }, { politica, riskRules: RULES }).via;
+    expect(via("INFRA/x.test.ts")).toBe("humano");
+    expect(via("Docs/x.test.ts", { ...p, hardStayClearPaths: ["docs/"] })).toBe("humano");
+    for (const f of ["AGENTS.MD", "Package.json", "dockerfile", ".claude/settings.json", "apps/x/Makefile", "docker-compose.dev.yml", ".husky/pre-commit"]) expect(isProtectedPath(f)).toBe(true);
+    // An app's own config is code, not tooling.
+    expect(isProtectedPath("src/auth/oauth.config.ts")).toBe(false);
+  });
+  test("a rule that asks for the full check needs one, before any run", () => {
+    expect(() => validatePolicy({ riskRules: [{ match: ["a/**"], requiresFullCheck: true }] })).toThrow(/fullCheck/);
+  });
+  test("the worker is told which closed paths were opened for it", () => {
+    const r = repo();
+    const politica = expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: "juez", razon: "z" }]);
+    expect(buildWorkerPrompt({ task: "t", politica, validacion: {}, revision: null }, r.checkout)).toContain(`ya se te ampliaron: ["${LIST}"]`);
   });
 });

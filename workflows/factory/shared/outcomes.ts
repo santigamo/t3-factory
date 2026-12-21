@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getRunsRoot } from "./paths.ts";
 import { getRunDir } from "./telemetry.ts";
 
 export const OUTCOME_SCHEMA_VERSION = 1;
@@ -88,12 +89,12 @@ export function linkRecord({ actor = "supervisor", actorId = null, note = null, 
 // The PRs linked by hand, shaped like a final.json so sync and record treat them alike. They have no
 // commit of the factory's: nothing in them counts as delivered as is.
 export function linkedFinals(rootRunId, runsRoot = undefined) {
-  const own = new Set(runFinals(rootRunId, runsRoot).map((f) => f?.pr?.url).filter(Boolean));
+  const own = new Set(runFinals(rootRunId, runsRoot).map((f) => prKey(f?.pr?.url)).filter(Boolean));
   const last = runFinals(rootRunId, runsRoot).pop() || null;
   const byUrl = new Map();
   for (const r of readOutcomes(rootRunId, runsRoot)) {
-    if (r.kind !== "link" || own.has(r.prUrl) || byUrl.has(r.prUrl)) continue;
-    byUrl.set(r.prUrl, { iteration: last?.iteration ?? null, baseBranch: last?.baseBranch ?? null, linked: true, pr: { number: r.prNumber, url: r.prUrl, commitSha: null } });
+    if (r.kind !== "link" || own.has(prKey(r.prUrl)) || byUrl.has(prKey(r.prUrl))) continue;
+    byUrl.set(prKey(r.prUrl), { iteration: last?.iteration ?? null, baseBranch: last?.baseBranch ?? null, linked: true, pr: { number: r.prNumber, url: r.prUrl, commitSha: null } });
   }
   return [...byUrl.values()];
 }
@@ -101,16 +102,20 @@ export function linkedFinals(rootRunId, runsRoot = undefined) {
 // Every PR that is a result of the run: the factory's first, then the linked ones.
 export const prsOfRun = (rootRunId, runsRoot = undefined) => [...finalsByPr(rootRunId, runsRoot), ...linkedFinals(rootRunId, runsRoot)];
 
-// Tie a PR to a run, once. `runIds` are all the runs: one PR is the result of one run only.
-export function linkPr({ rootRunId, pr, actor, actorId, note, runBranch, runIds = [], runsRoot = undefined, lock = withRunLock }) {
+// Tie a PR to a run, once. `runIds()` lists all the runs: one PR is the result of one run only, so the
+// search and the write share a lock over all of them (two links of the same PR cannot both pass).
+export function linkPr({ rootRunId, pr, actor, actorId, note, runBranch, runIds = () => [], runsRoot = getRunsRoot(), lock = withRunLock }) {
   const record = linkRecord({ actor, actorId, note, pr, runBranch });
-  const has = (id) => prsOfRun(id, runsRoot).find((f) => f.pr.url === record.prUrl);
-  const owner = runIds.find((id) => id !== rootRunId && has(id));
-  if (owner) throw new Error(`El PR #${record.prNumber} ya es de otro run (${owner})`);
-  return lock(rootRunId, runsRoot, () => {
-    const mine = has(rootRunId);
-    if (mine && !mine.linked) throw new Error(`El PR #${record.prNumber} lo abrió este run: no hace falta enlazarlo`);
-    return mine ? { rootRunId, pr: record.prNumber, logged: false } : { ...appendOutcome(rootRunId, record, runsRoot), logged: true };
+  const has = (id) => prsOfRun(id, runsRoot).find((f) => prKey(f.pr.url) === prKey(record.prUrl));
+  mkdirSync(runsRoot, { recursive: true, mode: 0o700 });
+  return withFileLock(join(runsRoot, "link.lock"), () => {
+    const owner = runIds().find((id) => id !== rootRunId && has(id));
+    if (owner) throw new Error(`El PR #${record.prNumber} ya es de otro run (${owner})`);
+    return lock(rootRunId, runsRoot, () => {
+      const mine = has(rootRunId);
+      if (mine && !mine.linked) throw new Error(`El PR #${record.prNumber} lo abrió este run: no hace falta enlazarlo`);
+      return mine ? { rootRunId, pr: record.prNumber, logged: false } : { ...appendOutcome(rootRunId, record, runsRoot), logged: true };
+    });
   });
 }
 
@@ -274,6 +279,12 @@ export function forgeRecordIfChanged(previous, observation, { iteration, prNumbe
 export function prRef(url) {
   const m = /github\.com\/([^/]+\/[^/]+)\/pull\/(\d+)/.exec(String(url || ""));
   return m ? { repo: m[1], number: Number(m[2]) } : null;
+}
+
+// The same PR whatever the casing of its URL.
+export function prKey(url) {
+  const ref = prRef(url);
+  return ref ? `${ref.repo.toLowerCase()}#${ref.number}` : null;
 }
 
 // Reverts are looked for during this window after the merge; older merged PRs are not re-read.

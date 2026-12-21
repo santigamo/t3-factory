@@ -36,6 +36,29 @@ function Lines({ items, tone }) {
   );
 }
 
+function Findings({ title, items }) {
+  if (!items?.length) return null;
+  return (
+    <div>
+      <Label>
+        {title} ({items.length})
+      </Label>
+      <ul className="flex flex-col gap-2">
+        {items.map((h) => (
+          <li key={h.id} className="min-w-0">
+            <div className="text-foreground">{h.titulo}</div>
+            <div className="font-mono text-[11px] break-all text-muted-foreground">
+              {h.archivo}:{h.linea} · {h.severidad} · {[h.asiento, ...(h.tambien || [])].join(", ")}
+            </div>
+            <p className="mt-0.5 text-foreground/90">{h.escenario}</p>
+            {h.comprobacion && <p className="text-muted-foreground">Comprobación: {h.comprobacion}</p>}
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 function ArtifactButton({ path, onOpen }) {
   return (
     <Button size="xs" variant="outline" onClick={() => onOpen(path)}>
@@ -281,6 +304,20 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
               <Lines items={r.bloqueos} tone="bad" />
             </div>
           )}
+        </div>
+      );
+    case "preparar-inspeccion":
+      return r ? <Lines items={[...(r.motivos || []), ...(r.seats || []).map((s) => `${s.id}: ${s.model?.model} (${(s.lenses || []).map((l) => l.split("/").pop()).join(", ")})`)]} /> : null;
+    case "review-panel":
+      return r ? <Lines items={(r.asientos || []).map((a) => `${a.id} (${a.model}): ${a.ok ? `${(r.hallazgos || []).filter((h) => h.asiento === a.id).length} hallazgos` : `no respondió: ${a.error}`}`)} /> : null;
+    case "filter-findings":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          <Findings title="Graves confirmados" items={r.confirmados} />
+          <Findings title="Graves sin comprobar" items={r.sinComprobar} />
+          <Findings title="Menores (sin comprobar)" items={r.menores} />
+          {r.descartados?.length > 0 && <p className="text-muted-foreground">Descartados: {r.descartados.length}. El motivo de cada uno está en el JSON.</p>}
         </div>
       );
     case "verify-diff":

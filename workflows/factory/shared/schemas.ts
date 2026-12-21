@@ -76,6 +76,9 @@ export function makeSharedSchemas(Schema) {
     stayClearPaths: Schema.Array(Schema.String),
     // The part of stayClearPaths closed by whoever launched the run or by a PR decision, not by the Tech Lead.
     hardStayClearPaths: Schema.optional(Schema.Array(Schema.String)),
+    // 04 Inspección runs for this repo (policy `review`), and the level the Tech Lead proposed for it.
+    inspeccion: Schema.optional(Schema.Boolean),
+    nivelRevision: Schema.optional(Schema.Number),
     // How the worker may widen allowedPaths during the run (absent: it may not), and what was widened.
     scopeExpansion: Schema.optional(
       Schema.Struct({ autoMatch: Schema.Array(Schema.String), maxLinesPerFile: Schema.Number, maxFiles: Schema.Number, advisor: Schema.Boolean }),
@@ -87,6 +90,9 @@ export function makeSharedSchemas(Schema) {
           motivo: Schema.String,
           por: Schema.Literals(["juez", "asesor", "humano"]),
           razon: Schema.String,
+          // What was approved: its size and, if it was already edited, the hash of its diff.
+          lineas: Schema.optional(Schema.Number),
+          huella: Schema.optional(Schema.String),
           nota: Schema.optional(Schema.String),
         }),
       ),
