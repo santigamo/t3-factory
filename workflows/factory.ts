@@ -1,8 +1,10 @@
 // Software Factory — main composition (hot-reloaded by T3 Code).
-// 6 faithful stations: preflight → implementation → validation → review → staging → release.
+// Stations run here: preflight → implementation → validation (up to a draft PR with CI green) → review.
+// Staging and production belong to whoever supervises the run (reads artifacts/final.json).
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
 import { makeSchemas } from "./factory/schemas.ts";
+import { writeFinalReport } from "./factory/shared/final.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
@@ -76,7 +78,14 @@ T3.workflow(
           ? `detenido en Encargo (${res.value.accionFinal})`
           : `Encargo ${res.outcome}: ${res.reason}`,
     });
-    if (!pre.ok) return yield* T3.stop(pre.reason);
+    const stopWith = (stopStage, reason, extra = {}) =>
+      Effect.gen(function* () {
+        yield* Effect.sync(() =>
+          writeFinalReport({ rootRunId, iteration, estado: "stopped", stopStage, stopReason: reason, preflight: pre.value || null, ...extra }),
+        );
+        return yield* T3.stop(reason);
+      });
+    if (!pre.ok) return yield* stopWith("preflight", pre.reason);
 
     // 02 · Taller (implementation)
     const impl = yield* runStage(
@@ -94,9 +103,9 @@ T3.workflow(
       },
       { rootRunId, runId: run.id, stage: "implementation", label: "Taller" },
     );
-    if (!impl.ok) return yield* T3.stop(impl.reason);
+    if (!impl.ok) return yield* stopWith("implementation", impl.reason);
 
-    // 03 · Pruebas (validation — local pass; Incremento B adds cleanup, draft-pr, wait-ci)
+    // 03 · Pruebas (validation: local checks, then a draft PR and its CI)
     const val = yield* runStage(
       "validation",
       validation,
@@ -107,10 +116,13 @@ T3.workflow(
         iteration,
         politica: pre.value.politica,
         implementation: impl.value,
+        ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
       },
       { rootRunId, runId: run.id, stage: "validation", label: "Pruebas" },
     );
-    if (!val.ok) return yield* T3.stop(val.reason);
+    if (!val.ok) return yield* stopWith("validation", val.reason, { checkout: impl.value.checkout });
+    // The run is about its PR: link it so T3 shows it on the run.
+    if (val.value.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.value.publish.prUrl);
 
     yield* Effect.sync(() =>
       appendEventOnce(rootRunId, `${run.id}:completed`, "factory.completed", {
@@ -118,11 +130,16 @@ T3.workflow(
         estado: val.value.status,
         branch: impl.value.checkout.branch,
         changedPaths: val.value.diff.changedPaths,
+        pr: val.value.publish?.prUrl || null,
       }),
+    );
+    const final = yield* Effect.sync(() =>
+      writeFinalReport({ rootRunId, iteration, estado: val.value.status, preflight: pre.value, checkout: impl.value.checkout, validation: val.value }),
     );
 
     return {
       estado: val.value.status,
+      final,
       checkout: impl.value.checkout,
       worker: impl.value.worker,
       validation: val.value,

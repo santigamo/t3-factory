@@ -1,0 +1,191 @@
+// Stage 03 · draft-pr: commit exactly the verified change, push it without force and open a draft
+// PR (0 tokens). Every part is idempotent so a replay after a crash between them redoes nothing:
+// an existing commit of this run and iteration, a remote already at it, or an open PR on the branch
+// are reused. Repo hooks never run here: the repo's own checks already ran in `checks`, and hooks
+// (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
+import { execFileSync } from "node:child_process";
+import { git, gitBuf, gitTry, splitNullPaths } from "../../shared/git.ts";
+import { describeFindings, diffFindings, sensitivePathFindings, textFindings } from "../../shared/publish-guard.ts";
+
+const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
+
+function gitIn(cwd, args, { input, timeout = 30000 } = {}) {
+  return execFileSync("git", [...NO_HOOKS, ...args], {
+    cwd,
+    input,
+    timeout,
+    env: GIT_ENV,
+    maxBuffer: 20 * 1024 * 1024,
+    stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+  });
+}
+
+function errText(err) {
+  const s = err?.stderr;
+  return (Buffer.isBuffer(s) ? s.toString("utf8") : String(s || err?.message || err)).trim().slice(0, 400);
+}
+
+export function trailersOf(message) {
+  const out = {};
+  for (const line of String(message || "").split("\n")) {
+    const m = /^(Factory-[A-Za-z]+):\s*(.+)$/.exec(line.trim());
+    if (m) out[m[1]] = m[2].trim();
+  }
+  return out;
+}
+
+export function commitMessage({ title, summary, rootRunId, iteration }) {
+  return `${title.trim()}\n\n${String(summary || "").trim()}\n\nFactory-Run: ${rootRunId}\nFactory-Iteration: ${iteration}\n`;
+}
+
+function sameSet(a, b) {
+  const sa = new Set(a);
+  const sb = new Set(b);
+  return sa.size === sb.size && [...sa].every((x) => sb.has(x));
+}
+
+function changedSince(cwd, from, to = null) {
+  const args = ["diff", "--name-only", "-z", "--no-renames", from];
+  if (to) args.push(to);
+  else args.splice(1, 0, "--cached");
+  return splitNullPaths(gitBuf(cwd, args, 30000));
+}
+
+// Commit this iteration's verified change on top of `expectedHead`.
+// `currentFingerprint()` recomputes the workspace fingerprint (only meaningful before committing).
+export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, summary, rootRunId, iteration, fingerprint, currentFingerprint }) {
+  const head = git(cwd, ["rev-parse", "HEAD"]);
+  if (head !== expectedHead) {
+    // Replay after a crash: HEAD is already this run's commit for this iteration, on top of expectedHead.
+    const parent = gitTry(cwd, ["rev-parse", "HEAD^"]).stdout;
+    const t = trailersOf(git(cwd, ["log", "-1", "--format=%B", "HEAD"]));
+    const clean = git(cwd, ["status", "--porcelain"]) === "";
+    if (parent === expectedHead && t["Factory-Run"] === rootRunId && t["Factory-Iteration"] === String(iteration) && clean
+      && sameSet(changedSince(cwd, expectedHead, "HEAD"), changedPaths)) {
+      return { commitSha: head, reused: true };
+    }
+    throw new Error(`HEAD se movió (${head.slice(0, 12)}, se esperaba ${expectedHead.slice(0, 12)}): no se publica nada.`);
+  }
+  if (changedPaths.length === 0) throw new Error("No hay cambios que publicar.");
+  if (currentFingerprint() !== fingerprint) {
+    throw new Error("El árbol de trabajo cambió después de las pruebas: no se publica lo que no se probó.");
+  }
+  const sensitive = sensitivePathFindings(changedPaths);
+  if (sensitive.length) throw new Error(`No se publica: ${describeFindings(sensitive)}.`);
+
+  try {
+    gitIn(cwd, ["add", "-A", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"], {
+      input: changedPaths.join("\0") + "\0",
+    });
+  } catch (err) {
+    throw new Error(`git add falló: ${errText(err)}`);
+  }
+  const staged = changedSince(cwd, expectedHead);
+  if (!sameSet(staged, changedPaths)) {
+    throw new Error(`Lo preparado para commit no coincide con lo verificado (${staged.length} frente a ${changedPaths.length} rutas).`);
+  }
+  // Anything not staged (an unverified new file, an edit after staging) would stay out: stop first.
+  const loose = splitNullPaths(gitBuf(cwd, ["status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"], 30000))
+    .filter((e) => /^(\?\?|.[^ ])/.test(e))
+    .map((e) => e.slice(3));
+  if (loose.length) throw new Error(`Hay cambios fuera de lo verificado: ${loose.slice(0, 5).join(", ")}`);
+  const raw = gitBuf(cwd, ["diff", "--cached", "--raw", "--no-renames", expectedHead], 30000).toString("utf8");
+  if (/^:\d{6} 160000 |^:160000 /m.test(raw)) throw new Error("El cambio toca un submódulo: no se publica.");
+  const leaks = diffFindings(gitBuf(cwd, ["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", expectedHead], 60000, 50 * 1024 * 1024).toString("utf8"));
+  if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
+
+  try {
+    gitIn(cwd, ["commit", "--no-verify", "-F", "-"], { input: commitMessage({ title, summary, rootRunId, iteration }) });
+  } catch (err) {
+    throw new Error(`git commit falló: ${errText(err)}`);
+  }
+  const commitSha = git(cwd, ["rev-parse", "HEAD"]);
+  const left = git(cwd, ["status", "--porcelain"]);
+  if (left) throw new Error(`Quedaron cambios fuera del commit: ${left.split("\n").slice(0, 5).join(", ")}`);
+  return { commitSha, reused: false };
+}
+
+export function remoteBranchSha(cwd, branch) {
+  const r = gitTry(cwd, ["ls-remote", "origin", `refs/heads/${branch}`], 30000);
+  if (!r.ok) throw new Error(`No se pudo leer origin: ${r.stderr.trim().slice(0, 300)}`);
+  return r.stdout.split(/\s+/)[0] || null;
+}
+
+// Push without force. A rejected push is fine only when the remote already points at our commit.
+export function pushBranch({ cwd, branch, commitSha }) {
+  try {
+    gitIn(cwd, ["push", "--no-verify", "origin", `${commitSha}:refs/heads/${branch}`], { timeout: 120000 });
+    return { pushed: true };
+  } catch (err) {
+    const remote = remoteBranchSha(cwd, branch);
+    if (remote === commitSha) return { pushed: false };
+    throw new Error(`git push falló (origin/${branch} en ${remote ? remote.slice(0, 12) : "nada"}): ${errText(err)}`);
+  }
+}
+
+export function ghRunner(cwd) {
+  return (args, input) =>
+    execFileSync("gh", args, {
+      cwd,
+      input,
+      timeout: 60000,
+      env: { ...process.env, GH_PROMPT_DISABLED: "1" },
+      maxBuffer: 10 * 1024 * 1024,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
+    }).toString("utf8");
+}
+
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function prNumberOf(url) {
+  const m = /\/pull\/(\d+)/.exec(url || "");
+  return m ? Number(m[1]) : null;
+}
+
+// The open PR from `branch` into `base`, or a new draft. Never creates a second PR on the branch.
+export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remoteSha, wait = sleepMs }) {
+  const findOpen = () => {
+    const list = JSON.parse(gh(["pr", "list", "--head", branch, "--base", base, "--state", "open", "--json", "number,url,headRefOid,isDraft"]) || "[]");
+    return Array.isArray(list) && list.length ? list[0] : null;
+  };
+  let pr = findOpen();
+  if (pr) {
+    // GitHub can take a moment to see a fresh push.
+    for (let i = 0; i < 3 && pr.headRefOid !== commitSha; i++) {
+      wait(2000);
+      pr = findOpen() || pr;
+    }
+    if (pr.headRefOid !== commitSha && remoteSha() !== commitSha) {
+      throw new Error(`El PR #${pr.number} apunta a otro commit (${String(pr.headRefOid).slice(0, 12)}): alguien empujó a ${branch}.`);
+    }
+    return { number: pr.number, url: pr.url, draft: Boolean(pr.isDraft), reused: true };
+  }
+  const leaks = [...textFindings(title, "título del PR", { prose: true }), ...textFindings(body, "cuerpo del PR", { prose: true }), ...textFindings(branch, "nombre de la rama")];
+  if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
+  const url = gh(["pr", "create", "--draft", "--base", base, "--head", branch, "--title", title, "--body-file", "-"], body).trim().split("\n").pop();
+  const number = prNumberOf(url);
+  if (!number) throw new Error(`gh pr create no devolvió la URL del PR: ${url.slice(0, 200)}`);
+  return { number, url, draft: true, reused: false };
+}
+
+// What the PR says. The repo may be public: no task text, tracker ids, decisions or notes, only the
+// Tech Lead's public summary, the files and what was checked.
+export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration }) {
+  const files = changedPaths.slice(0, 60).map((p) => `- \`${p}\``);
+  if (changedPaths.length > 60) files.push(`- … ${changedPaths.length - 60} more`);
+  const checkLines = (checks?.results || []).map(
+    (r) => `- ${r.ok ? "✅" : "❌"} \`${String(r.command).slice(0, 120)}\` (${Math.round((r.durationMs || 0) / 1000)} s)`,
+  );
+  const negative = negativeTestStatus === "present" ? "\n\nIncludes a negative test." : "";
+  return [
+    String(summary || "").trim(),
+    `## Files (${changedPaths.length})\n\n${files.join("\n")}`,
+    `## Checked locally\n\n${checkLines.join("\n") || "- (no checks)"}${negative}`,
+    `---\nOpened as a draft by the factory · risk ${riskLevel} · run \`${rootRunId}\`${iteration > 1 ? ` · iteration ${iteration}` : ""}`,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+}

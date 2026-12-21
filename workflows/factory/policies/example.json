@@ -1,6 +1,8 @@
 {
   "baseBranch": "main",
   "forge": "github",
+  "prTitlePattern": "^(feat|fix|docs|refactor|test|build|ci|chore)\\([a-z0-9-]+\\)!?: \\S.*$",
+  "ciTimeout": "45 minutes",
   "allowNoChecks": false,
   "defaultChecks": ["pnpm run check:fast"],
   "fullCheck": "pnpm run check",

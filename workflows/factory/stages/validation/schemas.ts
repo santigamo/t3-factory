@@ -34,13 +34,49 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     expectedHead: Schema.optional(Schema.NullOr(Schema.String)),
     politica: shared.PoliticaSchema,
     implementation: implementation.ImplementationResultSchema,
+    // Tech Lead's PR title and summary (absent in runs from before draft-pr).
+    pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+  });
+
+  const PublishResultSchema = Schema.Struct({
+    commitSha: Schema.String,
+    commitReused: Schema.Boolean,
+    branch: Schema.String,
+    baseBranch: Schema.String,
+    pushed: Schema.Boolean,
+    prNumber: Schema.NullOr(Schema.Number),
+    prUrl: Schema.NullOr(Schema.String),
+    draft: Schema.NullOr(Schema.Boolean),
+    prReused: Schema.Boolean,
+    title: Schema.String,
+  });
+
+  const CiCheckSchema = Schema.Struct({
+    name: Schema.String,
+    workflow: Schema.NullOr(Schema.String),
+    state: Schema.Literals(["passing", "failing", "pending"]),
+    url: Schema.NullOr(Schema.String),
+  });
+
+  const CiResultSchema = Schema.Struct({
+    verdict: Schema.Literals(["passing", "failing", "pending", "none", "closed", "moved", "timeout"]),
+    commitSha: Schema.String,
+    required: Schema.Array(Schema.String),
+    missing: Schema.Array(Schema.String),
+    checks: Schema.Array(CiCheckSchema),
+    failing: Schema.Array(CiCheckSchema),
+    rounds: Schema.Number,
   });
 
   const ValidationResultSchema = Schema.Struct({
-    status: Schema.Literals(["local_validation_passed", "pr_ready", "ci_passed"]),
+    status: Schema.Literals(["local_validation_passed", "committed_local", "pr_ready", "ci_passed"]),
     diff: DiffResultSchema,
     checks: ChecksResultSchema,
     fingerprintAfter: Schema.String,
+    // Absent in runs from before draft-pr / wait-ci.
+    publish: Schema.optional(PublishResultSchema),
+    ci: Schema.optional(CiResultSchema),
+    avisos: Schema.optional(Schema.Array(Schema.String)),
   });
 
   return {
@@ -48,6 +84,9 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     CheckItemSchema,
     ChecksResultSchema,
     ValidationPayloadSchema,
+    PublishResultSchema,
+    CiCheckSchema,
+    CiResultSchema,
     ValidationResultSchema,
   };
 }

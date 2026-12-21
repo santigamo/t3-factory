@@ -4,7 +4,7 @@
 
 # t3-factory
 
-A durable, policy-driven software factory built on [T3 Code](https://t3.codes/) workflow primitives. A read-only Tech Lead agent plans each task, a worker agent implements it in an isolated git worktree, and deterministic checks verify the result. When there is a real doubt, the run stops and asks you. Runs survive a T3 restart and pick up where they left off, and a local dashboard shows each one step by step.
+A durable, policy-driven software factory built on [T3 Code](https://t3.codes/) workflow primitives. A read-only Tech Lead agent plans each task, a worker agent implements it in an isolated git worktree, deterministic checks verify the result, and the factory opens a draft PR and waits for its CI. When there is a real doubt, the run stops and asks you. Runs survive a T3 restart and pick up where they left off, and a local dashboard shows each one step by step.
 
 ```mermaid
 flowchart TD
@@ -22,9 +22,9 @@ flowchart TD
   W --> V
   subgraph V["03 Pruebas · verify"]
     direction LR
-    D["Diff stays in scope"] --> C["Lint, typecheck, tests"] --> F["Tree intact"]
+    D["Diff stays in scope"] --> C["Lint, typecheck, tests"] --> F["Tree intact"] --> PR["Draft PR"] --> CI["CI green"]
   end
-  V --> R([Branch ready for you])
+  V --> R([Draft PR ready for you])
 ```
 
 ## Screenshots
@@ -39,16 +39,17 @@ flowchart TD
 
 ## Status
 
-Implemented and validated end-to-end (Stages 01–03 local):
+Implemented (Stages 01–03):
 
 1. **`preflight` (`pre-check`)** — Read-only Tech Lead analysis, deterministic handoff linter (`verify-handoff`), strict fail-closed policy engine (`apply-policy`), Forge PR overlap check (`detect-pr-conflicts`, supports `github` or `none`), parallel blocker advisor, and human review gate with stable option IDs.
 2. **`implementation`** — Isolated git worktree owned by `rootRunId + branch` (supports `resumeWorktree` for rework loops) and scoped worker execution (`implement`).
-3. **`validation` (local)** — Deterministic diff & scope verifier (`verify-diff`, separates `diffBase` and `expectedHead`), complete review patch capture (`changes.patch`, including untracked files), non-shell check runner (`checks`: scripts validated against `baseSha:package.json`, `pnpm --filter <pkg> <action>`, and structured `argv` checks with canonical symlink/dangling-ancestor containment), and post-check fingerprint re-verification.
+3. **`validation` (local)** — Deterministic diff & scope verifier (`verify-diff`, separates `diffBase` and `expectedHead`), complete review patch capture (`changes.patch`, including untracked files), non-shell check runner (`checks`: scripts validated against `baseSha:package.json`, `pnpm --filter <pkg> <action>`, and structured `argv` checks with canonical symlink/dangling-ancestor containment), and post-check fingerprint re-verification. Then **`draft-pr`** commits exactly the verified paths (repo hooks off: the repo's checks already ran), pushes without force and opens a draft PR with the Tech Lead's title and summary; **`wait-ci`** lets T3 watch the PR (no tokens while waiting) and reads the checks on that exact commit, requiring the base branch's required checks (rulesets and branch protection) and counting any red check. Every part is idempotent, so a replay after a crash reuses the commit, the push or the open PR.
+
+The run ends with `artifacts/final.json`, written on every way out (finished or stopped): the PR and its commit, the CI verdict with failing checks, risk, your decisions and warnings. It is the contract for whoever supervises runs; merging, staging and production stay with that supervisor, not the factory.
 
 Planned stations declared in `workflows/factory/topology.json`:
-- `validation` delivery (`cleanup`, `draft-pr`, `wait-ci`)
+- `cleanup` in `validation`
 - `review` (independent blind review panel + `04 -> 02` rework loop)
-- `staging` and manual `release`
 
 ## Layout
 
@@ -123,6 +124,7 @@ See [`workflows/factory/policies/example.json`](workflows/factory/policies/examp
   - Guardrails (`requiresNegativeTest`, `requiresFullCheck`). A risk-2 rule asks for a negative test unless it sets `requiresNegativeTest: false`; a risk 2 raised only by the Tech Lead asks for one only when the plan touches code (content such as `.md` or `.html` is exempt). A plan that requires a negative test but allows no test file stops in Encargo (`viabilidad`), before the Taller runs. When a rule requires the full check, checks the full check provably runs (followed through `package.json` script references, stopping at any `cd`) are dropped so nothing runs twice.
   - Role & risk model routing (`models.techLead`, `models.advisor`, `workerByRisk["1" | "2"]`).
   - Repo-specific Tech Lead guidance (`contextHints`) without hardcoding trackers, wikis, or conventions into the factory.
+  - Pull requests: `prTitlePattern` (regex the PR title must match, checked before the worker runs), `ciTimeout` (`"45 minutes"` by default) and `ciRequiredChecks` (checks to wait for besides the base branch's required ones).
 - **How to configure a repo:** copy `workflows/factory/policies/example.json` to `<repo>/.t3/factory.policy.json` (versioned with the repo) or `$T3_HOME/factory/policies/<repo-name>.json` (local/private), adjust `baseBranch`, `forge`, `defaultChecks`, `fullCheck`, `riskRules`, and models, then verify with `bun test` (or `validatePolicy` in `workflows/factory/stages/preflight/apply-policy.ts`).
 
 ## For AI Agents
@@ -147,6 +149,7 @@ Three levels: the task list (what waits for you, what runs, what finished), one 
 
 - `.t3/factory.policy.json` and global policy files execute commands (`checks` and `structuredChecks`). Treat policy files as **trusted code**; review changes to policy files carefully (note that while shell binaries like `sh`/`bash` are blocked in `structuredChecks`, trusted binaries like `node`/`python` can still execute code).
 - The UI server only accepts local requests (Host and Origin checks) and JSON bodies on POST, so a web page cannot start runs or side-question threads through it.
+- The factory publishes (commit, branch, PR title and body) to repos that may be public. Before anything leaves the machine it stops on sensitive files (`.env*`, keys, `.beads/`) and on secret shapes or local paths in the added lines, the title, the body and the branch. The PR body carries only the Tech Lead's summary, the files and the checks, never the task text, decisions or notes.
 - Artifact files under `$T3_HOME/factory-runs/<rootRunId>/` are created with mode `0o700`/`0o600` and recursively redacted. **Do not apply or commit `changes.patch`** directly — it is a redacted review artifact.
 
 ## Development & Tests

@@ -1,4 +1,5 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
+import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitTry } from "../../shared/git.ts";
@@ -171,6 +172,32 @@ export function verifyFicha(validacion) {
   return errores;
 }
 
+// The PR title and summary are published as written (the repo may be public). The title follows the
+// repo's pattern when its policy sets one; length over 72 is only a warning (CI lints decide).
+export function verifyPr(validacion, policy = {}) {
+  const errores = [];
+  const avisos = [];
+  if (validacion?.veredicto === "yaResuelto" || policy?.forge === "none") return { errores, avisos };
+  const pr = validacion?.pr;
+  if (!pr) return { errores: ["Falta `pr` (titulo y resumen del PR que se abrirá)."], avisos };
+  const titulo = typeof pr.titulo === "string" ? pr.titulo.trim() : "";
+  const resumen = typeof pr.resumen === "string" ? pr.resumen.trim() : "";
+  if (!titulo) errores.push("pr.titulo vacío.");
+  else {
+    if (titulo.includes("\n")) errores.push("pr.titulo debe ser una sola línea.");
+    if (titulo.length > 100) errores.push(`pr.titulo demasiado largo (${titulo.length} > 100 caracteres).`);
+    else if (titulo.length > 72) avisos.push(`pr.titulo pasa de 72 caracteres (${titulo.length}).`);
+    if (policy?.prTitlePattern && !new RegExp(policy.prTitlePattern).test(titulo)) {
+      errores.push(`pr.titulo "${titulo}" no sigue la convención del repo (${policy.prTitlePattern}).`);
+    }
+  }
+  if (!resumen) errores.push("pr.resumen vacío.");
+  else if (resumen.length > 600) errores.push(`pr.resumen demasiado largo (${resumen.length} > 600 caracteres).`);
+  const leaks = [...textFindings(titulo, "pr.titulo", { prose: true }), ...textFindings(resumen, "pr.resumen", { prose: true })];
+  if (leaks.length) errores.push(`pr no es publicable: ${describeFindings(leaks)}.`);
+  return { errores, avisos };
+}
+
 // Code-ish tokens that do not belong in the plain-language part of a question:
 // backticks, snake_case, dotted names, camelCase/PascalCase identifiers, file paths.
 // (Two inner capitals, so product names like WhatsApp or GitHub don't count.)
@@ -215,9 +242,12 @@ export function verifyBloqueantes(validacion) {
   return { errores, avisos };
 }
 
-export function verifyHandoff(projectDir, validacion) {
+export function verifyHandoff(projectDir, validacion, policy = {}) {
   const errores = [...verifyFicha(validacion)];
   const avisos = [];
+  const prCheck = verifyPr(validacion, policy);
+  errores.push(...prCheck.errores);
+  avisos.push(...prCheck.avisos);
   const bytes = Buffer.byteLength(JSON.stringify(validacion), "utf8");
   if (bytes > 6800) {
     errores.push(

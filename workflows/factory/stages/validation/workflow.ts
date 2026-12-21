@@ -1,7 +1,9 @@
 // Stage 03 · Pruebas (`validation`): deterministic diff verification + local checks.
 import { gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
-import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
+import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
+import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { runChecks } from "./checks.ts";
+import { buildPrBody, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
 // Pure, testable review-patch builder including both tracked changes and untracked new files.
@@ -25,8 +27,23 @@ export function capturePatch(worktreePath, diffBase, untrackedPaths = []) {
   return { patch, warnings };
 }
 
+// Rounds of "wait for CI, then read it": a round ends early when only some checks exist yet.
+export const CI_MAX_ROUNDS = 6;
+
+export function ciStopReason(ci, pr) {
+  const where = pr?.prUrl ? ` (${pr.prUrl})` : "";
+  if (ci.verdict === "failing") return `CI en rojo${where}: ${ci.failing.map((c) => c.name).join(", ")}`;
+  if (ci.verdict === "closed") return `El PR se cerró o se fusionó mientras esperaba la CI${where}.`;
+  if (ci.verdict === "moved") return `Alguien empujó otro commit a la rama mientras esperaba la CI${where}.`;
+  if (ci.verdict === "timeout" || ci.verdict === "pending") {
+    const left = ci.missing.length ? `; sin aparecer: ${ci.missing.join(", ")}` : "";
+    return `La CI no terminó a tiempo${where}${left}.`;
+  }
+  return null;
+}
+
 export function defineValidationWorkflow(ctx) {
-  const { T3, Effect, schemas } = ctx;
+  const { T3, Effect, Option, Schema, schemas } = ctx;
   const { workflow, step, stop, title, tags } = T3;
 
   return workflow(
@@ -142,12 +159,145 @@ export function defineValidationWorkflow(ctx) {
         return yield* stop("El árbol de trabajo cambió durante la ejecución de los checks.");
       }
 
-      return {
-        status: "local_validation_passed",
-        diff,
-        checks,
-        fingerprintAfter: fpCheck.fingerprint,
+      const base = { diff, checks, fingerprintAfter: fpCheck.fingerprint };
+      const prText = payload.pr;
+      if (!prText?.titulo) {
+        // Runs planned before the Tech Lead wrote PR texts: stop where the factory used to.
+        return { status: "local_validation_passed", ...base, avisos: ["Sin título de PR del Tech Lead: no se publicó nada."] };
+      }
+
+      // 3c. draft-pr: commit exactly what was verified, push without force, open a draft PR.
+      const cwd = implementation.checkout.path;
+      const forge = politica.forge || "github";
+      const published = yield* step(
+        "draft-pr",
+        {
+          returns: Schema.Struct({
+            ok: Schema.Boolean,
+            error: Schema.NullOr(Schema.String),
+            publish: Schema.NullOr(schemas.PublishResultSchema),
+          }),
+        },
+        Effect.sync(() => {
+          try {
+            const commit = commitVerifiedChange({
+              cwd,
+              expectedHead: expectedHead || diffBase,
+              changedPaths: diff.changedPaths,
+              title: prText.titulo,
+              summary: prText.resumen,
+              rootRunId,
+              iteration,
+              fingerprint: fpCheck.fingerprint,
+              currentFingerprint: () => computeWorkspaceFingerprint(cwd, diffBase, listUntrackedPaths(cwd)),
+            });
+            const branch = implementation.checkout.branch;
+            const baseBranch = implementation.checkout.baseBranch;
+            let publish = {
+              commitSha: commit.commitSha,
+              commitReused: commit.reused,
+              branch,
+              baseBranch,
+              pushed: false,
+              prNumber: null,
+              prUrl: null,
+              draft: null,
+              prReused: false,
+              title: prText.titulo,
+            };
+            if (forge === "github") {
+              const push = pushBranch({ cwd, branch, commitSha: commit.commitSha });
+              const pr = ensureDraftPr({
+                branch,
+                base: baseBranch,
+                commitSha: commit.commitSha,
+                title: prText.titulo,
+                body: buildPrBody({
+                  summary: prText.resumen,
+                  changedPaths: diff.changedPaths,
+                  checks,
+                  negativeTestStatus: diff.negativeTestStatus,
+                  riskLevel: politica.riskLevel,
+                  rootRunId,
+                  iteration,
+                }),
+                gh: ghRunner(cwd),
+                remoteSha: () => remoteBranchSha(cwd, branch),
+              });
+              publish = { ...publish, pushed: push.pushed, prNumber: pr.number, prUrl: pr.url, draft: pr.draft, prReused: pr.reused };
+            }
+            writeArtifact(rootRunId, scopedArtifactPath("pr.json", { iteration }), publish);
+            updateManifest(rootRunId, { pr: { number: publish.prNumber, url: publish.prUrl, commitSha: publish.commitSha, branch } });
+            appendEventOnce(rootRunId, `${run.id}:validation.published`, "validation.published", publish);
+            return { ok: true, error: null, publish };
+          } catch (err) {
+            return { ok: false, error: String(err?.message || err), publish: null };
+          }
+        }),
+      );
+      if (!published.ok) {
+        return yield* stop(`draft-pr: ${published.error}`);
+      }
+      const publish = published.publish;
+      if (!publish.prUrl) {
+        return { status: "committed_local", ...base, publish, avisos: ["El repo no usa forge: commit local, sin push ni PR."] };
+      }
+      if (typeof T3.subject === "function") yield* T3.subject(publish.prUrl);
+
+      // 3d. wait-ci: T3 watches the PR (0 tokens) until no check is pending; then GitHub is read on
+      // the exact commit. A round that finds required checks still missing waits again.
+      const timeout = politica.ciTimeout || "45 minutes";
+      const requiredFor = (gh) => {
+        let fromRepo = [];
+        try {
+          fromRepo = requiredChecksOf(gh, publish.baseBranch);
+        } catch {
+          fromRepo = [];
+        }
+        return [...new Set([...fromRepo, ...(politica.ciRequiredChecks || [])])];
       };
+      let ci = null;
+      for (let round = 1; round <= CI_MAX_ROUNDS; round++) {
+        const sfx = round === 1 ? "" : `-${round}`;
+        let timedOut = false;
+        if (T3.pullRequests?.wait) {
+          const standing = yield* T3.pullRequests.wait(`wait-ci${sfx}`, { project: payload.project, url: publish.prUrl }, { until: "checks", timeout });
+          timedOut = Option.isOption(standing) ? Option.isNone(standing) : standing == null;
+        } else {
+          yield* T3.sleep(`wait-ci${sfx}`, "2 minutes");
+        }
+        ci = yield* step(
+          `ci-result${sfx}`,
+          { returns: schemas.CiResultSchema },
+          Effect.sync(() => {
+            const gh = ghRunner(cwd);
+            const required = requiredFor(gh);
+            let ev;
+            try {
+              ev = evaluateCi({ pr: readPr(gh, publish.prNumber), expectedSha: publish.commitSha, required });
+            } catch {
+              // gh or GitHub hiccup: count it as not finished yet, the next round reads again.
+              ev = { verdict: "pending", checks: [], missing: [], failing: [] };
+            }
+            const last = round === CI_MAX_ROUNDS;
+            const verdict = ev.verdict === "pending" && (timedOut || last) ? "timeout" : ev.verdict;
+            const result = { verdict, commitSha: publish.commitSha, required, missing: ev.missing, checks: ev.checks, failing: ev.failing, rounds: round };
+            writeArtifact(rootRunId, scopedArtifactPath("ci.json", { iteration }), result);
+            return result;
+          }),
+        );
+        if (ci.verdict !== "pending") break;
+        yield* T3.sleep(`ci-pausa${sfx}`, "1 minute");
+      }
+      yield* Effect.sync(() =>
+        appendEventOnce(rootRunId, `${run.id}:validation.ci`, "validation.ci", { verdict: ci.verdict, rounds: ci.rounds, failing: ci.failing.map((c) => c.name) }),
+      );
+      const reason = ciStopReason(ci, publish);
+      if (reason) return yield* stop(reason);
+      if (ci.verdict === "none") {
+        return { status: "pr_ready", ...base, publish, ci, avisos: ["El repo no corre CI en este PR."] };
+      }
+      return { status: "ci_passed", ...base, publish, ci, avisos: [] };
     }),
   );
 }

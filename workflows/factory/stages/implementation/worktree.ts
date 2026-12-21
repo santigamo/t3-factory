@@ -78,6 +78,13 @@ export function prepareWorktree(projectDir, politica, ownerKey, options = {}) {
   if (refExists(projectDir, `refs/heads/${branch}`)) {
     throw new Error(`La rama "${branch}" ya existe en local; abortando para no sobrescribir trabajo previo.`);
   }
+  // The run ends pushing this branch: fail now, not after the whole Taller, if origin already has it.
+  if ((politica.forge || "github") === "github" && politica.kind !== "review-fixes") {
+    const remote = gitTry(projectDir, ["ls-remote", "--heads", "origin", branch], 20000);
+    if (remote.ok && remote.stdout.trim()) {
+      throw new Error(`La rama "${branch}" ya existe en origin; abortando para no publicar encima de otro trabajo.`);
+    }
+  }
 
   const baseSha =
     politica.baseShaOverride && /^[0-9a-f]{7,40}$/i.test(politica.baseShaOverride)

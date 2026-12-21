@@ -1,4 +1,5 @@
 // Pure helpers for the run list (level 1). Input: summaries from GET /api/runs-summary.
+import { CI_STEP_RE } from "./format.js";
 
 export const STAGE_LABEL = {
   preflight: "01 Encargo",
@@ -22,11 +23,15 @@ const STEP_LABEL = {
   "verify-diff": "Revisar el diff",
   checks: "Checks",
   "fingerprint-after": "Comprobar árbol",
+  "draft-pr": "PR en borrador",
+  "wait-ci": "CI",
 };
+
 
 export function stepLabel(name) {
   if (!name) return "";
   if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
+  if (CI_STEP_RE.test(name)) return "CI";
   return STEP_LABEL[name] || name;
 }
 
@@ -79,10 +84,20 @@ export function statusLine(run) {
   }
   if (state === "done") {
     const n = run.outcome?.changedFiles;
-    if (run.outcome?.estado === "local_validation_passed") {
-      return `Validado en local${n ? ` · ${n} ${n === 1 ? "archivo" : "archivos"}` : ""}`;
+    const files = n ? ` · ${n} ${n === 1 ? "archivo" : "archivos"}` : "";
+    const pr = run.outcome?.prNumber ? `PR #${run.outcome.prNumber}` : "PR";
+    switch (run.outcome?.estado) {
+      case "ci_passed":
+        return `${pr} en borrador · CI en verde${files}`;
+      case "pr_ready":
+        return `${pr} en borrador · sin CI${files}`;
+      case "committed_local":
+        return `Commit local, sin PR${files}`;
+      case "local_validation_passed":
+        return `Validado en local${files}`;
+      default:
+        return "Completado";
     }
-    return "Completado";
   }
   if (state === "cancelled") return run.reason ? `Cancelado: ${shortReason(run.reason)}` : "Cancelado";
   if (state === "queued") return `Encolado: ${shortReason(run.reason)}`;

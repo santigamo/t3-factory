@@ -165,14 +165,14 @@ export function definePreflightWorkflow(ctx) {
       let verificacion = yield* step(
         "verificar-handoff",
         { returns: schemas.VerifyResultSchema },
-        Effect.sync(() => verifyHandoff(payload.project, validacion.value)),
+        Effect.sync(() => verifyHandoff(payload.project, validacion.value, repoPolicy)),
       );
       if (!verificacion.ok) {
         validacion = yield* techLead.fix(validacion.thread, verificacion.errores);
         verificacion = yield* step(
           "verificar-handoff-2",
           { returns: schemas.VerifyResultSchema },
-          Effect.sync(() => verifyHandoff(payload.project, validacion.value)),
+          Effect.sync(() => verifyHandoff(payload.project, validacion.value, repoPolicy)),
         );
         if (!verificacion.ok) {
           return yield* stop(
@@ -327,7 +327,14 @@ export function definePreflightWorkflow(ctx) {
         politica,
         conflictosPr,
         asesorias,
-        validacion: { veredicto, bloqueantes, confirmables, notas, fuentesConsultadas },
+        validacion: {
+          veredicto,
+          bloqueantes,
+          confirmables,
+          notas,
+          fuentesConsultadas,
+          ...(validacion.value.pr ? { pr: validacion.value.pr } : {}),
+        },
         revision,
       };
     }),

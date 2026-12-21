@@ -124,7 +124,7 @@
           "label": "Limpieza",
           "kind": "agent",
           "status": "planned",
-          "description": "Deslop acotado al diff propio (Incremento B)"
+          "description": "Deslop acotado al diff propio"
         },
         {
           "id": "checks",
@@ -142,15 +142,13 @@
           "id": "draft-pr",
           "label": "PR Draft",
           "kind": "deterministic",
-          "status": "planned",
-          "description": "Commit, push y PR en Draft con evidencia (Incremento B)"
+          "description": "Commit de lo verificado, push sin force y PR en borrador (sin hooks; para si ve secretos o ficheros sensibles)"
         },
         {
           "id": "wait-ci",
           "label": "CI verde",
-          "kind": "deterministic",
-          "status": "planned",
-          "description": "Espera CI en verde sobre el SHA exacto (Incremento B)"
+          "kind": "watch",
+          "description": "T3 vigila el PR (0 tokens) y se lee la CI sobre el commit exacto, con los checks requeridos de la rama base"
         }
       ],
       "edges": [
@@ -202,7 +200,7 @@
       "number": "05",
       "workflowId": "staging",
       "label": "05 · Staging",
-      "description": "Merge automático con 0 fallos graves y smoke real",
+      "description": "Fuera de la factory: lo hace el agente supervisor a partir de artifacts/final.json",
       "status": "planned",
       "steps": [
         {
@@ -220,7 +218,7 @@
       "number": "06",
       "workflowId": "release",
       "label": "06 · Producción",
-      "description": "Liberación manual a producción",
+      "description": "Fuera de la factory: release manual o del supervisor",
       "status": "manual",
       "steps": [
         {

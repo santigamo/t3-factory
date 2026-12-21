@@ -1,7 +1,20 @@
 // Tech Lead agent (read-only): reads raw context, validates task, proposes scope.
 import { resolveModel } from "./apply-policy.ts";
 
-function buildTechLeadPrompt(task, contextHints = []) {
+export function prSection(policy = {}) {
+  if (policy?.forge === "none") return "";
+  const pattern = typeof policy?.prTitlePattern === "string" && policy.prTitlePattern.trim()
+    ? ` El repo exige que el título case con \`${policy.prTitlePattern}\`.`
+    : " Si el repo tiene convención de títulos (mira `git log` reciente, `AGENTS.md` o el lint de títulos de su CI), síguela.";
+  return (
+    "5. PR (`pr`, obligatorio salvo `yaResuelto`): la factory abrirá un PR en borrador con estos textos TAL CUAL. El repo puede ser público.\n" +
+    `- \`titulo\`: una línea, ≤72 caracteres, en el idioma de los commits recientes del repo.${pattern}\n` +
+    "- `resumen`: 2-4 frases (≤400 caracteres) en ese mismo idioma: qué cambia y por qué.\n" +
+    "- Aptos para público: sin ids del tracker, nombres de clientes, datos personales (teléfonos, emails, cuentas), rutas locales, URLs internas ni secretos.\n\n"
+  );
+}
+
+function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
   const extraHints = contextHints.length
     ? `\n\nPISTAS DEL PROYECTO:\n${contextHints.map((h) => `- ${h}`).join("\n")}`
     : "";
@@ -24,7 +37,8 @@ function buildTechLeadPrompt(task, contextHints = []) {
     "- `objetivo`: 1 frase (≤140 caracteres) con lo que cambia cuando esté hecho.\n" +
     "- `porQue`: 1 frase (≤160) con el problema o la necesidad, SOLO si consta en la tarea, su épica o una fuente citada; si no, `null`.\n" +
     "- `origen`: de dónde viene la petición (incidente, épica, revisión, PR o petición citada), ≤120 caracteres, SOLO si consta literalmente. Nunca lo deduzcas ni lo inventes: si no consta, `null`.\n\n" +
-    "5. AUTOVERIFICACIÓN:\n" +
+    prSection(policy) +
+    "6. AUTOVERIFICACIÓN:\n" +
     "- Distingue hechos comprobados de hipótesis pendientes de validar.\n" +
     "- `allowedPaths` y `stayClearPaths` deben ser relativas, sin `..` y sin solaparse.\n" +
     "- Respeta límites y requisitos literales del ticket/épica; no inventes tolerancias ni recortes cobertura pedida. No sustituyas ni omitas un criterio explícito de aceptación o verificación del ticket: si crees que no aplica o no es viable, escálalo en `bloqueantes`.\n" +
@@ -48,7 +62,7 @@ export function makeTechLeadNode({ T3, schemas, defaultModels }) {
         model: selectedModel,
         title: `pre-check [${tagModel}]: ${payload.task.slice(0, 44)}`,
         timeout: "10 minutes",
-        brief: buildTechLeadPrompt(payload.task, hints),
+        brief: buildTechLeadPrompt(payload.task, hints, policy),
         returns: ValidacionSchema,
       });
     },

@@ -76,7 +76,13 @@ const ALLOWED_POLICY_KEYS = new Set([
   "models",
   "workerByRisk",
   "riskRules",
+  "prTitlePattern",
+  "ciTimeout",
+  "ciRequiredChecks",
 ]);
+
+// "45 minutes", "2 hours": what T3's durable waits accept.
+export const CI_TIMEOUT_RE = /^[1-9]\d{0,3} (minute|minutes|hour|hours)$/;
 const ALLOWED_MODEL_ROLES = new Set(["techLead", "advisor"]);
 const ALLOWED_RISK_RULE_KEYS = new Set([
   "match",
@@ -150,6 +156,20 @@ export function validatePolicy(policy, source = "inline") {
   }
   if (policy.fullCheck !== undefined && policy.fullCheck !== null && typeof policy.fullCheck !== "string") {
     throw new Error(`Política inválida en ${source}: fullCheck debe ser string o null.`);
+  }
+  if (policy.prTitlePattern !== undefined) {
+    try {
+      if (typeof policy.prTitlePattern !== "string" || !policy.prTitlePattern.trim()) throw new Error("vacío");
+      new RegExp(policy.prTitlePattern);
+    } catch (err) {
+      throw new Error(`Política inválida en ${source}: prTitlePattern debe ser una expresión regular válida (${err?.message || err}).`);
+    }
+  }
+  if (policy.ciTimeout !== undefined && (typeof policy.ciTimeout !== "string" || !CI_TIMEOUT_RE.test(policy.ciTimeout))) {
+    throw new Error(`Política inválida en ${source}: ciTimeout debe ser como "45 minutes" o "2 hours".`);
+  }
+  if (policy.ciRequiredChecks !== undefined && (!Array.isArray(policy.ciRequiredChecks) || policy.ciRequiredChecks.some((c) => typeof c !== "string" || !c.trim()))) {
+    throw new Error(`Política inválida en ${source}: ciRequiredChecks debe ser un array de nombres de check.`);
   }
   if (policy.workerByRisk !== undefined) {
     if (typeof policy.workerByRisk !== "object" || !policy.workerByRisk || Array.isArray(policy.workerByRisk)) {
@@ -432,6 +452,8 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     allowedPaths: allowed,
     stayClearPaths: stayClear,
     worker,
+    ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
+    ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),
   };
   return { ...politica, viabilidad: verifyFeasibility(politica, validacion) };
 }

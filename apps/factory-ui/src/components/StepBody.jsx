@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { FileText } from "lucide-react";
+import { ExternalLink, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
@@ -303,6 +303,61 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
             );
           })}
         </ul>
+      );
+    }
+    case "draft-pr": {
+      if (!r) return null;
+      if (r.ok === false) return <p className="text-destructive">{r.error}</p>;
+      const p = r.publish;
+      if (!p) return null;
+      return (
+        <div className="flex flex-col gap-1.5">
+          {p.prUrl ? (
+            <a href={p.prUrl} target="_blank" rel="noreferrer" className="inline-flex w-fit items-center gap-1 text-foreground underline underline-offset-2">
+              PR #{p.prNumber} · {p.title}
+              <ExternalLink aria-hidden="true" className="size-3" />
+            </a>
+          ) : (
+            <p className="text-foreground">{p.title}</p>
+          )}
+          <p className="text-muted-foreground">
+            <span className="font-mono">{p.branch}</span> → <span className="font-mono">{p.baseBranch}</span> · commit{" "}
+            <span className="font-mono">{String(p.commitSha).slice(0, 12)}</span>
+            {p.draft === false && " · ya no está en borrador"}
+            {(p.commitReused || p.prReused) && " · reutilizado tras un reintento"}
+          </p>
+        </div>
+      );
+    }
+    case "wait-ci": {
+      if (!r) return null;
+      const checks = Array.isArray(r.checks) ? r.checks : [];
+      return (
+        <div className="flex flex-col gap-2">
+          {r.missing?.length > 0 && <p className="text-amber-700 dark:text-amber-400">Requeridos sin aparecer: {r.missing.join(", ")}</p>}
+          {checks.length > 0 && (
+            <ul className="flex flex-col gap-1">
+              {checks.map((c) => (
+                <li key={`${c.workflow || ""}/${c.name}`} className="flex flex-wrap items-center gap-2">
+                  <span className={cn(c.state === "failing" ? "text-destructive" : c.state === "pending" ? "text-muted-foreground" : "text-foreground")}>
+                    {c.state === "failing" ? "✗" : c.state === "pending" ? "…" : "✓"} {c.workflow ? `${c.workflow} › ` : ""}
+                    {c.name}
+                    {r.required?.includes(c.name) && <span className="text-muted-foreground"> (requerido)</span>}
+                  </span>
+                  {c.url && (
+                    <a href={c.url} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 text-muted-foreground hover:text-foreground">
+                      ver <ExternalLink aria-hidden="true" className="size-3" />
+                    </a>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+          <p className="text-muted-foreground">
+            Commit <span className="font-mono">{String(r.commitSha || "").slice(0, 12)}</span>
+            {r.rounds > 1 && ` · ${r.rounds} lecturas`}
+          </p>
+        </div>
       );
     }
     case "fingerprint-after":

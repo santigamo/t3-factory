@@ -67,8 +67,48 @@ export function allStepsOf(run) {
   return Array.isArray(run.childSteps) ? run.childSteps : run.steps || [];
 }
 
+// The CI wait runs in rounds: wait-ci, ci-result, ci-pausa, then wait-ci-2…
+export const CI_STEP_RE = /^(wait-ci|ci-result|ci-pausa)(-\d+)?$/;
+const CI_BAD_VERDICTS = new Set(["failing", "closed", "moved", "timeout"]);
+
+function asParsed(result) {
+  if (typeof result !== "string") return result ?? null;
+  try {
+    return JSON.parse(result);
+  } catch {
+    return null;
+  }
+}
+
+// All rounds of the CI wait as one step: running while any round is open, then the last reading.
+function ciStep(steps) {
+  const subs = steps.filter((s) => CI_STEP_RE.test(s.name));
+  if (subs.length === 0) return null;
+  const readings = subs.filter((s) => s.name.startsWith("ci-result") && s.status === "completed");
+  const last = readings[readings.length - 1] || null;
+  const verdict = asParsed(last?.result)?.verdict;
+  const running = subs.some((s) => s.status === "running");
+  const status = running ? "running" : CI_BAD_VERDICTS.has(verdict) ? "failed" : last ? "completed" : subs[subs.length - 1].status;
+  const starts = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
+  const ends = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
+  const startMs = starts.length ? Math.min(...starts) : NaN;
+  const endMs = !running && ends.length ? Math.max(...ends) : NaN;
+  return {
+    name: "wait-ci",
+    kind: "wait",
+    status,
+    attempts: 1,
+    startedAt: Number.isNaN(startMs) ? null : new Date(startMs).toISOString(),
+    endedAt: Number.isNaN(endMs) ? null : new Date(endMs).toISOString(),
+    durationMs: !Number.isNaN(startMs) && !Number.isNaN(endMs) ? endMs - startMs : null,
+    result: last?.result ?? null,
+    metrics: null,
+  };
+}
+
 export function findStep(run, stepId, childRunId = null) {
   const steps = allStepsOf(run).filter((s) => !childRunId || s.childRunId === childRunId);
+  if (stepId === "wait-ci") return ciStep(steps);
   if (stepId === "advise-blockers") {
     const subs = steps.filter((s) => s.name.startsWith("advise-blocker-"));
     const consolidated = [...steps].reverse().find((s) => s.name === "advise-blockers") || null;

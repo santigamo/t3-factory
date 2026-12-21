@@ -73,6 +73,9 @@ export function makeSharedSchemas(Schema) {
     worker: ModelChoiceSchema,
     // Can this plan pass Pruebas at all? Absent in runs older than the check.
     viabilidad: Schema.optional(Schema.Struct({ ok: Schema.Boolean, errores: Schema.Array(Schema.String) })),
+    // How long wait-ci waits for CI, and checks it requires besides the base branch's required ones.
+    ciTimeout: Schema.optional(Schema.String),
+    ciRequiredChecks: Schema.optional(Schema.Array(Schema.String)),
   });
 
   const CheckoutSchema = Schema.Struct({

@@ -88,6 +88,16 @@ function stepStatus(def, live, result, run, ctx) {
   return live.status || "pending";
 }
 
+export const CI_VERDICT = {
+  passing: () => "CI en verde",
+  failing: (r) => `CI en rojo: ${(r.failing || []).map((c) => c.name).join(", ")}`,
+  pending: () => "esperando a la CI",
+  none: () => "el repo no corre CI en este PR",
+  timeout: (r) => (r.missing?.length ? `no terminó a tiempo; sin aparecer: ${r.missing.join(", ")}` : "no terminó a tiempo"),
+  closed: () => "el PR se cerró mientras esperaba",
+  moved: () => "alguien empujó otro commit a la rama",
+};
+
 function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -96,6 +106,7 @@ function plural(n, one, many) {
 export function stepSummary(id, result, status, fixedLater = false) {
   const r = result && typeof result === "object" ? result : null;
   if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
+  if (id === "wait-ci" && status === "running") return "esperando a la CI";
   if (!r) return "";
   if (id === "advise-blockers") return Array.isArray(r) ? plural(r.length, "consejo", "consejos") : "";
   switch (id) {
@@ -138,6 +149,12 @@ export function stepSummary(id, result, status, fixedLater = false) {
     }
     case "fingerprint-after":
       return r.ok ? "árbol intacto" : "el árbol cambió tras los checks";
+    case "draft-pr":
+      if (r.ok === false) return r.error || "no se publicó";
+      if (!r.publish) return "";
+      return r.publish.prNumber ? `PR #${r.publish.prNumber} en borrador` : "commit local, sin PR";
+    case "wait-ci":
+      return CI_VERDICT[r.verdict] ? CI_VERDICT[r.verdict](r) : "";
     default:
       return "";
   }
@@ -277,6 +294,8 @@ const STEP_ARTIFACTS = {
   implement: ["worker.json"],
   "verify-diff": ["changes.patch", "diff.json"],
   "revision-humana": ["revision.json"],
+  "draft-pr": ["pr.json"],
+  "wait-ci": ["ci.json"],
 };
 
 const ARTIFACT_LABEL = {
@@ -288,6 +307,9 @@ const ARTIFACT_LABEL = {
   "changes.patch": "Ver diff",
   "diff.json": "Revisión del diff (JSON)",
   "revision.json": "Tu revisión (JSON)",
+  "pr.json": "PR publicado (JSON)",
+  "ci.json": "Lectura de la CI (JSON)",
+  "final.json": "Informe final (JSON)",
   "events.jsonl": "Eventos del run",
   "manifest.json": "Manifiesto del run",
 };

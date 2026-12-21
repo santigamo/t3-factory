@@ -1198,7 +1198,12 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
         "ficha": {"tipo": ficha.get("tipo"), "impacto": ficha.get("impacto"), "objetivo": ficha.get("objetivo")} if ficha else None,
         "riskLevel": politica.get("riskLevel"),
         "bead": {"issueType": meta.get("issueType"), "priority": meta.get("priority"), "parentTitle": (meta.get("parent") or {}).get("title")} if meta else None,
-        "outcome": {"estado": result.get("estado"), "changedFiles": len(changed)} if result else None,
+        "outcome": {
+            "estado": result.get("estado"),
+            "changedFiles": len(changed),
+            "prNumber": (((result.get("validation") or {}).get("publish")) or {}).get("prNumber"),
+            "prUrl": (((result.get("validation") or {}).get("publish")) or {}).get("prUrl"),
+        } if result else None,
     }
 
 
