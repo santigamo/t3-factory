@@ -296,6 +296,9 @@ function lockIsStale(lockPath) {
 
 // Remove the lock if it is stale: one remover per lock inode, and the staleness is judged only while
 // holding that remover's mark and with the lock still being the same file. Returns whether it removed it.
+// Known window, accepted: if a remover's mark is itself orphaned (>2 min) and two processes clear it at
+// the same instant, both can remove, and the second may delete the first's new lock. At worst two syncs
+// run together and append a duplicate forge record to the append-only log; nothing is lost.
 function reapStale(lockPath) {
   let ino;
   try {
