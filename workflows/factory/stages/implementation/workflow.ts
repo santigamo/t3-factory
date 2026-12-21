@@ -72,14 +72,14 @@ export function defineImplementationWorkflow(ctx) {
           `Worker bloqueado: ${(res.value.bloqueos || []).join(" | ") || res.value.resumen}`,
         );
       }
-      const worker = ajenoBloqueado
+      const informe = ajenoBloqueado
         ? { ...res.value, estado: "implementado", bloqueos: [], resumen: `${res.value.resumen} (bloqueos: ${(res.value.bloqueos || []).join(" | ")})` }
         : res.value;
 
       return {
         checkout,
         workerThread: res.thread,
-        worker,
+        worker: informe,
       };
     }),
   );
