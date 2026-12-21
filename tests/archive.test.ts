@@ -2,7 +2,8 @@ import { afterEach, describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { archiveRun, freezeOnce, freezeRunData } from "../workflows/factory/shared/archive.ts";
+import { pathToFileURL } from "node:url";
+import { archiveRun, freezeOnce, freezeRunData, outcomesCliPath } from "../workflows/factory/shared/archive.ts";
 import { appendOutcome, forgeObservation, forgeRecordIfChanged, MAX_LOGGED_COMMITS } from "../workflows/factory/shared/outcomes.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 import { textFindings } from "../workflows/factory/shared/publish-guard.ts";
@@ -60,19 +61,36 @@ describe("freezing never fails the run", () => {
     };
     expect(await freezeRunData("r", { script, run: throwing as any })).toEqual({ ok: false, error: "spawn failed" });
   });
-  test("at close, freeze and index run in another process and both results are read", async () => {
+  test("at close, the freeze is python's and the index runs in another process", async () => {
     const cli = path.join(tmp(), "outcomes.ts");
     fs.writeFileSync(cli, "");
     const calls: any[] = [];
-    const ok = await archiveRun("r", {
-      cli,
-      run: (cmd: string, args: string[], _o: any, cb: any) => (calls.push([cmd, args]), cb(null, '{"rootRunId":"r","turns":2}\n{"index":{"path":"p","runs":4}}\n', "")),
-    });
-    expect(calls[0]).toEqual(["node", ["--experimental-strip-types", cli, "freeze", "r"]]);
-    expect(ok).toEqual({ frozen: { ok: true, summary: { rootRunId: "r", turns: 2 } }, index: { ok: true, path: "p", runs: 4 } });
-    const half = await archiveRun("r", { cli, run: (_c: string, _a: string[], _o: any, cb: any) => cb(new Error("exit 1"), '{"rootRunId":"r","error":"db"}\n{"index":{"path":"p","runs":4}}\n', "") });
-    expect(half).toEqual({ frozen: { ok: false, error: "db" }, index: { ok: true, path: "p", runs: 4 } });
-    expect((await archiveRun("r", { cli: path.join(tmp(), "none.ts") })).frozen.ok).toBe(false);
+    const freeze = async () => ({ ok: true, summary: { rootRunId: "r", turns: 2 } });
+    const run = (cmd: string, args: string[], _o: any, cb: any) => (calls.push([cmd, args]), cb(null, '{"path":"p","runs":4}\n', ""));
+    expect(await archiveRun("r", { cli, run, freeze })).toEqual({ frozen: { ok: true, summary: { rootRunId: "r", turns: 2 } }, index: { ok: true, path: "p", runs: 4 } });
+    expect(calls).toEqual([["node", ["--experimental-strip-types", cli, "index"]]]);
+    // No node on T3's PATH: the run is still frozen, only the index waits for the next sync.
+    const noNode = (_c: string, _a: string[], _o: any, cb: any) => cb(Object.assign(new Error("spawn node ENOENT"), { code: "ENOENT" }), "", "");
+    const res = await archiveRun("r", { cli, run: noNode, freeze });
+    expect(res.frozen.ok).toBe(true);
+    expect(res.index.ok).toBe(false);
+    expect((await archiveRun("r", { cli: path.join(tmp(), "none.ts"), freeze })).frozen.ok).toBe(true);
+    // The index process failed after printing a stale line: not a rebuilt index.
+    const failed = (_c: string, _a: string[], _o: any, cb: any) => cb(new Error("exit 1"), '{"path":"p","runs":4}\n', "ocupado");
+    expect((await archiveRun("r", { cli, run: failed, freeze })).index).toEqual({ ok: false, error: "ocupado" });
+    // A cancelled run does not start the index.
+    const ac = new AbortController();
+    ac.abort();
+    calls.length = 0;
+    expect((await archiveRun("r", { cli, run, freeze, signal: ac.signal })).index.ok).toBe(false);
+    expect(calls).toEqual([]);
+  });
+  test("the CLI is found from this module, through the install symlink", () => {
+    const link = path.join(tmp(), "factory");
+    fs.symlinkSync(path.join(import.meta.dir, "..", "workflows", "factory"), link);
+    const viaLink = outcomesCliPath(pathToFileURL(path.join(link, "shared", "archive.ts")).href);
+    expect(viaLink).toBe(path.join(fs.realpathSync(path.join(import.meta.dir, "..")), "scripts", "outcomes.ts"));
+    expect(fs.existsSync(viaLink!)).toBe(true);
   });
   test("outcomes sync freezes every run first (cancelled, crashed or held runs never froze themselves)", () => {
     const home = tmp();

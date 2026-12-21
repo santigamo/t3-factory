@@ -30,9 +30,6 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import server  # noqa: E402  (same folder; importing it starts nothing)
 
-# A failed read (busy database, changed schema) fails the freeze instead of being frozen as "no data".
-server.STRICT_QUERIES = True
-
 SCHEMA_VERSION = 1
 STRING_CAP = 16 * 1024  # longer strings keep their head and tail
 SAFE_ID = re.compile(r"^[A-Za-z0-9._-]{1,80}$")
@@ -53,10 +50,11 @@ def run_dir(root_run_id: str, runs_root: Path) -> Path:
 
 
 def private_dirs(path: Path, root: Path) -> None:
-    """Create path and every missing folder down from root as 0700 (mkdir's mode only applies to the leaf)."""
+    """Create root, path and every missing folder between them as 0700 (mkdir's mode only applies to the leaf)."""
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
     missing = []
     p = path
-    while p != root and not p.exists():
+    while p != root and p != p.parent and not p.exists():
         missing.append(p)
         p = p.parent
     for d in reversed(missing):
@@ -248,7 +246,8 @@ def freeze_run(conn: sqlite3.Connection, root_run_id: str, runs_root: Path) -> d
         os.chmod(lock.name, 0o600)
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
-            return _freeze_locked(conn, root_run_id, rdir / "artifacts", runs)
+            # Read again under the lock: a freeze that waited must not write an older picture.
+            return _freeze_locked(conn, root_run_id, rdir / "artifacts", factory_run_rows(conn, root_run_id))
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
 
@@ -264,7 +263,8 @@ def _freeze_locked(conn: sqlite3.Connection, root_run_id: str, art: Path, runs: 
         """,
         run_ids,
     ).fetchall()
-    metrics = server.turn_metrics_for_steps(conn, step_rows)
+    # strict: a failed read (busy database, changed schema) fails the freeze instead of freezing "no data".
+    metrics = server.turn_metrics_for_steps(conn, step_rows, strict=True)
 
     metrics_path = art / "metrics.json"
     previous: dict[str, Any] = {}

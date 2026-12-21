@@ -48,7 +48,13 @@ class Fixture:
         self.conn.row_factory = sqlite3.Row
         self.conn.executescript(SCHEMA)
         self.metrics = {}
-        archive.server.turn_metrics_for_steps = lambda conn, rows: self.metrics
+        self.strict_calls = []
+
+        def fake_metrics(conn, rows, strict=False):
+            self.strict_calls.append(strict)
+            return self.metrics
+
+        archive.server.turn_metrics_for_steps = fake_metrics
 
     def run(self, run_id, workflow="factory", parent=None, input_json=None):
         self.conn.execute("INSERT INTO workflow_runs VALUES (?,?,?,?,?,?,?)", (run_id, workflow, "completed", run_id, None, parent, input_json))
@@ -129,8 +135,18 @@ class FreezeTest(unittest.TestCase):
         self.assertEqual(sorted(r["runId"] for r in self.f.doc()["runs"]), ["pre", "root"])
 
     def test_a_failed_read_fails_the_freeze_instead_of_freezing_nothing(self):
+        self.f.freeze()
+        self.assertEqual(self.f.strict_calls, [True])
         with self.assertRaises(sqlite3.Error):
-            archive.server._rows(self.f.conn, "SELECT * FROM missing_table", [])
+            archive.server._rows(self.f.conn, "SELECT * FROM missing_table", [], strict=True)
+        # The UI stays tolerant: importing archive changes nothing for it.
+        self.assertEqual(archive.server._rows(self.f.conn, "SELECT * FROM missing_table", []), [])
+
+    def test_a_missing_runs_folder_is_created_private(self):
+        runs_root = self.f.runs_root / "not-yet"
+        archive.freeze_run(self.f.conn, "root", runs_root)
+        self.assertEqual(runs_root.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((runs_root / "root/artifacts/metrics.json").exists())
 
     def test_two_freezes_of_a_run_take_turns(self):
         self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1")]}}
@@ -143,10 +159,13 @@ class FreezeTest(unittest.TestCase):
         th.start()
         time.sleep(0.3)
         self.assertEqual(done, [])  # waiting for the other freeze
+        # Meanwhile the run ended: the waiting freeze must write what T3 says now.
+        self.f.conn.execute("UPDATE workflow_runs SET status = 'cancelled' WHERE run_id = 'root'")
         fcntl.flock(lock, fcntl.LOCK_UN)
         lock.close()
         th.join(5)
         self.assertEqual(len(done), 1)
+        self.assertEqual(next(r["status"] for r in self.f.doc()["runs"] if r["runId"] == "root"), "cancelled")
 
     def test_a_step_t3_no_longer_lists_is_kept(self):
         self.f.metrics = {("pre", "tech-lead"): {"turnsDetail": [turn("t1")]}}

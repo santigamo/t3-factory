@@ -389,16 +389,13 @@ def _int(v: Any) -> int | None:
     return None
 
 
-# archive.py sets this: a frozen copy must not record a failed read as "no data".
-STRICT_QUERIES = False
-
-
-def _rows(conn: sqlite3.Connection, sql: str, params: list[Any]) -> list[sqlite3.Row]:
-    """Enrichment queries degrade to nothing (older T3 schema, a malformed row) instead of failing the page."""
+def _rows(conn: sqlite3.Connection, sql: str, params: list[Any], strict: bool = False) -> list[sqlite3.Row]:
+    """Enrichment queries degrade to nothing (older T3 schema, a malformed row) instead of failing the page.
+    strict (archive.py): a frozen copy must not record a failed read as "no data"."""
     try:
         return conn.execute(sql, params).fetchall()
     except sqlite3.Error:
-        if STRICT_QUERIES:
+        if strict:
             raise
         return []
 
@@ -479,7 +476,7 @@ def step_metrics_from_turns(turns: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> dict[tuple[str, str], dict[str, Any]]:
+def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], strict: bool = False) -> dict[tuple[str, str], dict[str, Any]]:
     """Metrics per agent step (keyed by (run_id, name)), with the detail of each turn it owns."""
     agent_rows = [r for r in step_rows if r["thread_id"]]
     if not agent_rows:
@@ -498,6 +495,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
         ORDER BY ordinal ASC
         """,
         thread_ids,
+        strict=strict,
     ):
         runs_by_thread.setdefault(rr["thread_id"], []).append(rr)
 
@@ -524,6 +522,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
         ORDER BY ra.attempt_ordinal ASC, pt.ordinal ASC
         """,
         run_ids,
+        strict=strict,
     ):
         turns_by_run.setdefault(pt["run_id"], []).append(pt)
 
@@ -538,6 +537,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
         WHERE run_id IN ({r_ph})
         """,
         run_ids,
+        strict=strict,
     ):
         if it["provider_turn_id"]:
             items_by_turn.setdefault(it["provider_turn_id"], []).append(
@@ -578,6 +578,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
             ORDER BY sequence ASC
             """,
             sorted(ctx_threads),
+            strict=strict,
         ):
             last_ord, used, max_tokens = _int(ev["last_ord"]), _int(ev["used"]), _int(ev["max_tokens"])
             if last_ord is not None and used is not None and max_tokens:
@@ -599,6 +600,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any]) -> di
             ORDER BY sequence ASC
             """,
             sorted(claude_threads),
+            strict=strict,
         ):
             if not (ev["turn_id"] and str(ev["turn_id"]).startswith("provider-turn:provider:claudeAgent:")):
                 continue

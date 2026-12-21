@@ -5,6 +5,7 @@
 import { execFile } from "node:child_process";
 import { existsSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { resolveT3Home } from "./paths.ts";
 import { appendEvent, appendEventOnce, hasEvent } from "./telemetry.ts";
 
@@ -14,10 +15,11 @@ export function archiveScriptPath(t3Home = resolveT3Home()) {
   return join(t3Home, "apps", "factory-ui", "archive.py");
 }
 
-// scripts/outcomes.ts of the checkout the installed factory links to.
-export function outcomesCliPath(t3Home = resolveT3Home()) {
+// scripts/outcomes.ts of the checkout this module comes from (installed as a symlink to it).
+export function outcomesCliPath(moduleUrl = import.meta.url) {
   try {
-    return join(dirname(dirname(realpathSync(join(t3Home, "workflows", "factory")))), "scripts", "outcomes.ts");
+    const shared = dirname(realpathSync(fileURLToPath(moduleUrl))); // <repo>/workflows/factory/shared
+    return join(shared, "..", "..", "..", "scripts", "outcomes.ts");
   } catch {
     return null;
   }
@@ -57,18 +59,16 @@ export async function freezeRunData(rootRunId, { script = archiveScriptPath(), t
   return { ok: true, summary };
 }
 
-// At a run's close: freeze it and rebuild the global index, both in a separate process
-// (`outcomes freeze`), so reading every run's files never blocks the T3 server. Never rejects.
-export async function archiveRun(rootRunId, { cli = outcomesCliPath(), timeout = ARCHIVE_TIMEOUT_MS, run = execFile, signal = undefined } = {}) {
-  if (!cli || !existsSync(cli)) return { frozen: { ok: false, error: `no existe ${cli}` }, index: { ok: false, error: "sin CLI" } };
-  const { err, stdout, stderr } = await runChild(run, "node", ["--experimental-strip-types", cli, "freeze", String(rootRunId)], { timeout, signal });
-  const summary = lastJsonLine(stdout, (v) => "rootRunId" in v);
-  const index = lastJsonLine(stdout, (v) => "index" in v)?.index || null;
-  const failure = String(stderr || err?.message || "sin salida").slice(0, 500);
-  return {
-    frozen: summary && !summary.error ? { ok: true, summary } : { ok: false, error: summary?.error || failure },
-    index: index && !index.error ? { ok: true, ...index } : { ok: false, error: index?.error || failure },
-  };
+// At a run's close: freeze it (python3, like every other freeze, so it does not depend on node), then
+// rebuild the global index in a separate process (reading every run's files must not block the T3
+// server). A missing node or CLI only costs the index, which `outcomes sync` rebuilds. Never rejects.
+export async function archiveRun(rootRunId, { cli = outcomesCliPath(), timeout = ARCHIVE_TIMEOUT_MS, run = execFile, signal = undefined, freeze = freezeRunData } = {}) {
+  const frozen = await freeze(rootRunId, { timeout, run, signal });
+  if (signal?.aborted) return { frozen, index: { ok: false, error: "cancelado" } };
+  if (!cli || !existsSync(cli)) return { frozen, index: { ok: false, error: `no existe ${cli}` } };
+  const { err, stdout, stderr } = await runChild(run, "node", ["--experimental-strip-types", cli, "index"], { timeout, signal });
+  const index = lastJsonLine(stdout, (v) => "runs" in v);
+  return { frozen, index: !err && index ? { ok: true, ...index } : { ok: false, error: String(stderr || err?.message || "sin salida").slice(0, 500) } };
 }
 
 // A freeze as part of a workflow, once: the body re-runs on every replay (each resume after a wait),

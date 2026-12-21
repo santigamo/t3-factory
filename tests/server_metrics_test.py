@@ -256,6 +256,25 @@ class Robustness(unittest.TestCase):
         m = db.metrics([step("a", "th", 0, 10, turn_id="r1")])[("wf", "a")]
         self.assertEqual(m["inputTokens"], 12)
 
+    def test_strict_reads_fail_loudly_on_every_query(self):
+        # archive.py freezes with strict=True: a failed read must raise, never look like "no data".
+        cases = [
+            ("orchestration_v2_projection_runs", "claudeAgent", {}),
+            ("orchestration_v2_projection_run_attempts", "claudeAgent", {}),
+            ("orchestration_v2_projection_turn_items", "claudeAgent", {}),
+            ("orchestration_events", "antigravity", {}),  # only the context lookup (no context of its own)
+            ("orchestration_events", "claudeAgent", {"usedTokens": 10, "maxTokens": 100}),  # only Claude's snapshots
+        ]
+        for table, provider, tu in cases:
+            db = Db()
+            db.turn("th", "r1", 1, 1, provider=provider, ttu=USAGE, tu=tu, end=5)
+            db.conn.execute(f"DROP TABLE {table}")
+            steps = [step("tech-lead", "th", 0, 10, turn_id="r1")]
+            with self.subTest(table=table, provider=provider):
+                with self.assertRaises(sqlite3.Error):
+                    server.turn_metrics_for_steps(db.conn, steps, strict=True)
+                server.turn_metrics_for_steps(db.conn, steps)  # the UI stays tolerant
+
     def test_older_schema_without_events_table(self):
         db = Db(with_events=False)
         db.turn("th", "r1", 1, 1, ttu=USAGE)
