@@ -6,6 +6,7 @@
 import { makeSchemas } from "./factory/schemas.ts";
 import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
 import { writeFinalReport } from "./factory/shared/final.ts";
+import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
@@ -60,7 +61,8 @@ function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = 
       yield* Effect.sync(() =>
         appendEventOnce(rootRunId, `${runId}:stopped:${stage}`, "factory.stopped", { stage, reason }),
       );
-      return { ok: false, reason };
+      // A stage that completed but was not accepted (out of scope) still hands its result to the final report.
+      return { ok: false, reason, value: res.outcome === "completed" ? res.value : undefined };
     }
     return { ok: true, value: res.value };
   });
@@ -86,9 +88,11 @@ T3.workflow(
       label: "Encargo",
       accept: (v) => v.accionFinal === "implementar",
       formatStop: (res) =>
-        res.outcome === "completed"
-          ? `detenido en Encargo (${res.value.accionFinal})`
-          : `Encargo ${res.outcome}: ${res.reason}`,
+        res.outcome !== "completed"
+          ? `Encargo ${res.outcome}: ${res.reason}`
+          : res.value.accionFinal === "fuera_de_alcance"
+            ? formatFueraDeAlcance(res.value.fueraDeAlcance)
+            : `detenido en Encargo (${res.value.accionFinal})`,
     });
     const stopWith = (stopStage, reason, extra = {}) =>
       Effect.gen(function* () {

@@ -1,6 +1,16 @@
 // Effect schemas for Stage 01 · Encargo (`preflight` / `pre-check`).
+import { MOTIVO_IDS } from "../../shared/out-of-scope.ts";
+
 export function makePreflightSchemas(Schema, shared) {
-  const VeredictoSchema = Schema.Literals(["implementar", "revisar", "yaResuelto"]);
+  const VeredictoSchema = Schema.Literals(["implementar", "revisar", "yaResuelto", "fueraDeAlcance"]);
+  // Why the factory should not attempt the task as it is (closed list, see shared/out-of-scope.ts).
+  const FueraDeAlcanceSchema = Schema.Struct({
+    motivo: Schema.Literals(MOTIVO_IDS),
+    explicacion: Schema.String,
+    siguientePaso: Schema.String,
+    // Only for "epica": the tasks it splits into, each one a run of its own.
+    partes: Schema.optional(Schema.Array(Schema.String)),
+  });
   const AccionRevisionSchema = Schema.Literals(["implementar", "cerrar", "parar"]);
 
   const BloqueanteSchema = Schema.Struct({
@@ -47,6 +57,7 @@ export function makePreflightSchemas(Schema, shared) {
     ficha: Schema.optional(FichaSchema),
     // Title and summary of the PR the factory opens (published: the repo may be public).
     pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+    fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });
 
   const HandoffContextSchema = Schema.Struct({
@@ -56,6 +67,7 @@ export function makePreflightSchemas(Schema, shared) {
     notas: Schema.Array(Schema.String),
     fuentesConsultadas: Schema.Array(Schema.String),
     pr: Schema.optional(Schema.Struct({ titulo: Schema.String, resumen: Schema.String })),
+    fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });
 
   const VerifyResultSchema = Schema.Struct({
@@ -144,10 +156,13 @@ export function makePreflightSchemas(Schema, shared) {
     revision: Schema.NullOr(RevisionSchema),
     // The first plan failed the lint and the Tech Lead fixed it (absent in older runs).
     planCorregido: Schema.optional(Schema.Boolean),
+    // Set when the Tech Lead returned the task as out of scope (accionFinal "fuera_de_alcance").
+    fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });
 
   return {
     VeredictoSchema,
+    FueraDeAlcanceSchema,
     AccionRevisionSchema,
     BloqueanteSchema,
     ConfirmableSchema,

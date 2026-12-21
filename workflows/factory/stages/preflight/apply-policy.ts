@@ -24,8 +24,8 @@ function canHoldTest(p) {
 // Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.
 export function verifyFeasibility(politica, validacion = {}) {
   const errores = [];
-  // A plan the Tech Lead wants closed as already solved is not going to the Taller.
-  if (validacion?.veredicto === "yaResuelto") return { ok: true, errores };
+  // A plan the Tech Lead wants closed as already solved, or returned as out of scope, is not going to the Taller.
+  if (validacion?.veredicto === "yaResuelto" || validacion?.veredicto === "fueraDeAlcance") return { ok: true, errores };
   const allowed = Array.isArray(politica?.allowedPaths) ? politica.allowedPaths : [];
   if (politica?.requiresNegativeTest && !allowed.some(canHoldTest)) {
     const why = (politica.riskReasons || []).length ? ` (${politica.riskReasons.join(", ")})` : "";

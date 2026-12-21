@@ -7,15 +7,15 @@ export function prSection(policy = {}) {
     : " Si el repo tiene convención de títulos (mira `git log` reciente, `AGENTS.md` o el lint de títulos de su CI), síguela.";
   return (
     (policy?.forge === "none"
-      ? "5. COMMIT (`pr`, obligatorio salvo `yaResuelto`): la factory hará un commit local con estos textos TAL CUAL (título = asunto del commit).\n"
-      : "5. PR (`pr`, obligatorio salvo `yaResuelto`): la factory abrirá un PR en borrador con estos textos TAL CUAL. El repo puede ser público.\n") +
+      ? "5. COMMIT (`pr`, obligatorio salvo `yaResuelto` o `fueraDeAlcance`): la factory hará un commit local con estos textos TAL CUAL (título = asunto del commit).\n"
+      : "5. PR (`pr`, obligatorio salvo `yaResuelto` o `fueraDeAlcance`): la factory abrirá un PR en borrador con estos textos TAL CUAL. El repo puede ser público.\n") +
     `- \`titulo\`: una línea, ≤72 caracteres, en el idioma de los commits recientes del repo.${pattern}\n` +
     "- `resumen`: 2-4 frases (≤400 caracteres) en ese mismo idioma: qué cambia y por qué.\n" +
     "- Aptos para público: sin ids del tracker, nombres de clientes, datos personales (teléfonos, emails, cuentas), rutas locales, URLs internas ni secretos.\n\n"
   );
 }
 
-function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
+export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
   const extraHints = contextHints.length
     ? `\n\nPISTAS DEL PROYECTO:\n${contextHints.map((h) => `- ${h}`).join("\n")}`
     : "";
@@ -24,7 +24,12 @@ function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "REGLA: SOLO LECTURA. No edites, crees ni borres ningún archivo. Responde siempre en español y cita rutas relativas completas desde la raíz del repo.\n\n" +
     "1. CONTEXTO (progresivo y quirúrgico): parte siempre de la fuente más cruda (código, git y tests reales antes que docs o resúmenes). Empieza por el ticket, su contexto/hermanas en el tracker del repo si existe, `AGENTS.md` y los archivos/símbolos directamente tocados. Si la tarea elimina o cambia un símbolo, variable o flag, haz `grep` de sus referencias en `*.md` para no dejar ningún doc desfasado fuera de `allowedPaths`; si habilita una capacidad ya existente en un módulo/componente hermano, incluye también el doc de ese módulo. Si un archivo a ampliar ya es largo (cerca del límite de líneas del repo), incluye un helper hermano en `allowedPaths` si ayuda a mantenerlo modular. Usa `grep` y rangos de líneas en archivos grandes (>500 líneas). Lista en `fuentesConsultadas` solo lo que leíste de verdad.\n\n" +
     "2. VEREDICTO Y ALCANCE:\n" +
-    "- `veredicto`: `implementar` (lista, `bloqueantes: []`), `revisar` (requiere ≥1 bloqueante) o `yaResuelto` (ya existe en main; recomienda cerrar sin ampliar alcance).\n" +
+    "- `veredicto`: `implementar` (lista, `bloqueantes: []`), `revisar` (requiere ≥1 bloqueante), `yaResuelto` (ya existe en main; recomienda cerrar sin ampliar alcance) o `fueraDeAlcance` (la factory no debe intentarla tal como está; ver abajo).\n" +
+    "- `fueraDeAlcance` solo cuando ni con 1-3 decisiones cerradas de Santi sale un plan ejecutable en un run; si basta con decidir, usa `revisar`. Va con `bloqueantes: []`, sin `pr`, y con `fueraDeAlcance` = { `motivo`, `explicacion`, `siguientePaso`, `partes` }:\n" +
+    "  - `motivo` (uno): `ambigua` (no se sabe qué hay que cambiar o el resultado esperado admite lecturas muy distintas), `epica` (varias piezas que deberían ser runs separados), `consulta` (pide investigar, explicar, medir u opinar, no cambiar el repo) o `no_verificable` (ni los checks del repo ni una prueba acotada pueden comprobar que funciona).\n" +
+    "  - `explicacion`: 1-2 frases (≤300 caracteres) en lenguaje de producto: por qué no se puede hacer así.\n" +
+    "  - `siguientePaso`: 1 frase (≤240): qué haría falta para que sí se pueda (qué preguntar, cómo partirla, quién la responde).\n" +
+    "  - `partes`: solo con `epica`, 2-6 tareas (≤120 caracteres cada una) que serían runs separados, en orden; en otro caso omítelo.\n" +
     "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo. Con `2` y archivos de código en el plan se exige una prueba negativa: incluye en `allowedPaths` el archivo de test donde irá (`*.test.*`, `*.spec.*` o `test_*.py`), o el plan se parará por inviable.\n" +
     "- `allowedPaths`: rutas relativas exactas que el implementador SÍ puede crear o editar (vacío `[]` solo si `yaResuelto`).\n" +
     "- `stayClearPaths`: rutas/carpetas relativas (pueden acabar en `/` o `*`) que NO debe tocar.\n\n" +

@@ -1,4 +1,5 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
+import { MAX_PARTES, MOTIVO_IDS } from "../../shared/out-of-scope.ts";
 import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -172,13 +173,45 @@ export function verifyFicha(validacion) {
   return errores;
 }
 
+// "Fuera de alcance" goes to the supervisor as is: it must say why (closed reason), what would make it
+// doable, and for an epic, the runs it splits into. It never comes with blockers (that is `revisar`).
+export function verifyFueraDeAlcance(validacion) {
+  const f = validacion?.fueraDeAlcance;
+  const es = validacion?.veredicto === "fueraDeAlcance";
+  if (!es) return f ? ['`fueraDeAlcance` solo va con veredicto "fueraDeAlcance".'] : [];
+  if (!f) return ['veredicto "fueraDeAlcance" requiere `fueraDeAlcance` (motivo, explicacion, siguientePaso).'];
+  const errores = [];
+  if (!MOTIVO_IDS.includes(f.motivo)) errores.push(`fueraDeAlcance.motivo inválido: "${f.motivo}" (usa ${MOTIVO_IDS.join(", ")}).`);
+  for (const [k, max] of [["explicacion", 360], ["siguientePaso", 300]]) {
+    const v = typeof f[k] === "string" ? f[k].trim() : "";
+    if (!v) errores.push(`fueraDeAlcance.${k} vacío.`);
+    else if (v.length > max) errores.push(`fueraDeAlcance.${k} demasiado largo (${v.length} > ${max} caracteres).`);
+  }
+  const partes = Array.isArray(f.partes) ? f.partes : [];
+  if (f.motivo === "epica") {
+    if (partes.length < 2 || partes.length > MAX_PARTES) errores.push(`Una épica se parte en 2-${MAX_PARTES} tareas en fueraDeAlcance.partes (hay ${partes.length}).`);
+    partes.forEach((p, i) => {
+      const v = typeof p === "string" ? p.trim() : "";
+      if (!v) errores.push(`fueraDeAlcance.partes[${i}] vacía.`);
+      else if (v.length > 150) errores.push(`fueraDeAlcance.partes[${i}] demasiado larga (${v.length} > 150 caracteres).`);
+    });
+  } else if (partes.length) {
+    errores.push('fueraDeAlcance.partes solo va con motivo "epica".');
+  }
+  if ((validacion.bloqueantes || []).length > 0) {
+    errores.push(`Incoherencia: veredicto "fueraDeAlcance" no lleva bloqueantes (${validacion.bloqueantes.length}); si basta con decidir, usa "revisar".`);
+  }
+  return errores;
+}
+
 // The PR title and summary are published as written (the repo may be public). The title follows the
 // repo's pattern when its policy sets one; length over 72 is only a warning (CI lints decide).
 export function verifyPr(validacion, policy = {}) {
   const errores = [];
   const avisos = [];
   const pr = validacion?.pr;
-  if (!pr && validacion?.veredicto === "yaResuelto") return { errores, avisos };
+  // Nothing will be published for a task closed as solved or returned as out of scope.
+  if (!pr && (validacion?.veredicto === "yaResuelto" || validacion?.veredicto === "fueraDeAlcance")) return { errores, avisos };
   if (!pr) return { errores: ["Falta `pr` (titulo y resumen del PR que se abrirá)."], avisos };
   const titulo = typeof pr.titulo === "string" ? pr.titulo.trim() : "";
   const resumen = typeof pr.resumen === "string" ? pr.resumen.trim() : "";
@@ -243,7 +276,7 @@ export function verifyBloqueantes(validacion) {
 }
 
 export function verifyHandoff(projectDir, validacion, policy = {}) {
-  const errores = [...verifyFicha(validacion)];
+  const errores = [...verifyFicha(validacion), ...verifyFueraDeAlcance(validacion)];
   const avisos = [];
   const prCheck = verifyPr(validacion, policy);
   errores.push(...prCheck.errores);

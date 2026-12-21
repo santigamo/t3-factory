@@ -98,6 +98,16 @@ export const CI_VERDICT = {
   moved: () => "alguien empujó otro commit a la rama",
 };
 
+// Same closed list as workflows/factory/shared/out-of-scope.ts (a test keeps them equal).
+export const FUERA_DE_ALCANCE_MOTIVOS = {
+  ambigua: "petición ambigua",
+  epica: "épica sin partir",
+  consulta: "solo consulta",
+  no_verificable: "no verificable",
+};
+
+const VEREDICTOS = { implementar: "implementar", revisar: "revisar", yaResuelto: "ya resuelto", fueraDeAlcance: "fuera de alcance" };
+
 function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
 }
@@ -115,8 +125,12 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return r.source === "inferred" ? "auto-detectada" : "política del repo";
     case "tech-lead":
     case "tech-lead-fix": {
+      if (r.veredicto === "fueraDeAlcance") {
+        const m = FUERA_DE_ALCANCE_MOTIVOS[r.fueraDeAlcance?.motivo];
+        return `fuera de alcance${m ? `: ${m}` : ""}`;
+      }
       const n = Array.isArray(r.bloqueantes) ? r.bloqueantes.length : 0;
-      return `${r.veredicto || "sin veredicto"}${n ? `, ${plural(n, "bloqueante", "bloqueantes")}` : ""}`;
+      return `${VEREDICTOS[r.veredicto] || r.veredicto || "sin veredicto"}${n ? `, ${plural(n, "bloqueante", "bloqueantes")}` : ""}`;
     }
     case "verificar-handoff":
     case "verificar-handoff-2":

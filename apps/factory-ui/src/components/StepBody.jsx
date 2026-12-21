@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
 import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
-import { artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
+import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, checkLogPath } from "@/lib/runDetail.js";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
 
 function Label({ children }) {
@@ -88,8 +88,23 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "tech-lead":
     case "tech-lead-fix": {
       if (!r) return null;
+      const fuera = r.veredicto === "fueraDeAlcance" ? r.fueraDeAlcance : null;
       return (
         <div className="flex flex-col gap-3">
+          {fuera && (
+            <div>
+              <Label>Fuera de alcance{FUERA_DE_ALCANCE_MOTIVOS[fuera.motivo] ? ` · ${FUERA_DE_ALCANCE_MOTIVOS[fuera.motivo]}` : ""}</Label>
+              <p className="text-foreground">{fuera.explicacion}</p>
+              {fuera.siguientePaso && <p className="mt-1 text-muted-foreground">Para hacerla: {fuera.siguientePaso}</p>}
+              {fuera.partes?.length > 0 && (
+                <ol className="mt-2 flex list-decimal flex-col gap-1 pl-5">
+                  {fuera.partes.map((p, i) => (
+                    <li key={i}>{p}</li>
+                  ))}
+                </ol>
+              )}
+            </div>
+          )}
           {r.confirmables?.length > 0 && (
             <div>
               <Label>Decidió por su cuenta ({r.confirmables.length})</Label>

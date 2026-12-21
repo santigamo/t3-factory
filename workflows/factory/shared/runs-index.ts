@@ -46,6 +46,7 @@ export function indexRow(rootRunId, runsRoot = getRunsRoot()) {
     estado: final?.estado ?? null,
     stopStage: final?.stopStage ?? null,
     stopReason: final?.stopReason ?? null,
+    fueraDeAlcance: final?.fueraDeAlcance?.motivo ?? null,
     listoParaMerge: final ? final.listoParaMerge === true : null,
     bloqueosMerge: Array.isArray(final?.bloqueosMerge) ? final.bloqueosMerge.length : null,
     requiereAprobacionHumana: final?.requiereAprobacionHumana ?? null,

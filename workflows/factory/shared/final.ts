@@ -96,6 +96,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     motivosAprobacion: approvals,
     stopStage,
     stopReason,
+    // The Tech Lead returned the task (closed reason, what would make it doable, an epic's parts).
+    fueraDeAlcance: preflight?.fueraDeAlcance ?? null,
     riesgo: politica?.riskLevel ?? null,
     riesgoSugerido: politica?.riskSuggested ?? null,
     riesgoSuelo: politica?.riskFloor ?? null,

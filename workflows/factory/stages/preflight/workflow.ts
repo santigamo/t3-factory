@@ -210,6 +210,39 @@ export function definePreflightWorkflow(ctx) {
           branch: politicaInicial.branch,
         });
       });
+      // 1c'. Fuera de alcance: nobody is asked here. The run ends in Encargo and the reason goes to the
+      // supervisor (final.json), who decides whether to ask Santi, split it, answer it or drop it.
+      if (validacion.value.veredicto === "fueraDeAlcance" && validacion.value.fueraDeAlcance) {
+        const fuera = validacion.value.fueraDeAlcance;
+        yield* Effect.sync(() =>
+          appendEventOnce(rootRunId, `${run.id}:preflight.out-of-scope`, "preflight.out-of-scope", {
+            motivo: fuera.motivo,
+            partes: Array.isArray(fuera.partes) ? fuera.partes.length : 0,
+          }),
+        );
+        return {
+          model: tagModel,
+          veredicto: "fueraDeAlcance",
+          accionFinal: "fuera_de_alcance",
+          listaParaEjecutar: false,
+          verificacion,
+          politica: politicaInicial,
+          conflictosPr: { status: "unknown", error: "no comprobado: fuera de alcance", openPrCount: null, conflicts: [] },
+          asesorias: [],
+          validacion: {
+            veredicto: "fueraDeAlcance",
+            bloqueantes: [],
+            confirmables: validacion.value.confirmables,
+            notas: validacion.value.notas,
+            fuentesConsultadas: validacion.value.fuentesConsultadas,
+            fueraDeAlcance: fuera,
+          },
+          revision: null,
+          planCorregido,
+          fueraDeAlcance: fuera,
+        };
+      }
+
       // Runs recorded before this check replay without `viabilidad` and carry on as they did.
       if (politicaInicial.viabilidad && !politicaInicial.viabilidad.ok) {
         return yield* stop(`Plan inviable: ${politicaInicial.viabilidad.errores.join(" | ")}`);

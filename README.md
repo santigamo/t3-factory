@@ -47,6 +47,8 @@ Implemented (Stages 01–03):
 
 The run ends with `artifacts/final.json`, written by the factory on every way out (finished or stopped) and never rewritten: the PR and its commit, the CI verdict with failing checks, risk, decisions, warnings, the factory and policy versions, and deterministic signals for measuring runs later (plan fixed by the lint, human review, CI green on the first try). `listoParaMerge` is true only with green CI and no rule asking for a human approval on the files that really changed; `bloqueosMerge` says why not. It is the contract for whoever supervises runs (an agent outside the factory); merging, staging and production stay with that supervisor.
 
+When the Tech Lead finds that a task should not be attempted as it is, it returns it instead of planning it: `fueraDeAlcance` in `final.json` with a reason from a closed list (`ambigua`, `epica`, `consulta`, `no_verificable`), why, what would make it doable and, for an epic, the 2 to 6 runs it splits into. The run stops in Encargo without asking anyone; the supervisor decides what to do with it. If a few decisions would be enough, the verdict is `revisar` and the human review asks them.
+
 What happens to the PR afterwards goes to `outcomes.jsonl` in the run's folder, append-only:
 
 ```bash
