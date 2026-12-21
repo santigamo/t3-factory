@@ -176,6 +176,26 @@ export function extractBeadMeta(run) {
   return meta && typeof meta === "object" ? meta : null;
 }
 
+// What was asked, exactly as the launcher sent it. The preview is the first lines; the whole text
+// opens on demand. `launchedBy` is optional (UI launches set it; agents pass it in --input).
+export const ENCARGO_PREVIEW_LINES = 6;
+export const ENCARGO_PREVIEW_CHARS = 600;
+
+export function extractEncargo(run) {
+  const text = typeof run?.input?.task === "string" ? run.input.task.trim() : "";
+  if (!text) return null;
+  const raw = run.input.launchedBy;
+  const launchedBy = typeof raw === "string" && raw.trim() ? raw.trim().slice(0, 80) : null;
+  const lines = text
+    .split("\n")
+    .filter((l) => l.trim())
+    .map((l) => l.replace(/^#{1,6}\s+/, ""));
+  let preview = lines.slice(0, ENCARGO_PREVIEW_LINES).join("\n");
+  if (preview.length > ENCARGO_PREVIEW_CHARS) preview = `${preview.slice(0, ENCARGO_PREVIEW_CHARS).trimEnd()}…`;
+  const cut = lines.length > ENCARGO_PREVIEW_LINES || preview.endsWith("…");
+  return { text, launchedBy, preview, cut, lineCount: text.split("\n").length };
+}
+
 export function extractPolitica(run) {
   const s = findStep(run, "aplicar-politica");
   if (s?.result && typeof s.result === "object") return s.result;

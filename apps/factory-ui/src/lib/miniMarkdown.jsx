@@ -1,6 +1,9 @@
 import React from "react";
 
-// Just enough markdown for agent answers: bullets, **bold**, `code` and [label](target).
+const cn = (...c) => c.filter(Boolean).join(" ");
+
+// Just enough markdown for agent answers and task briefs: headings, bullets, numbered lists, **bold**,
+// `code`, fenced code and [label](target).
 // Built from React elements, never innerHTML. Local file links show the label, path on hover.
 const INLINE_RE = /(\*\*[^*]+\*\*|`[^`]+`|\[[^\]]+\]\([^)\s]+\))/g;
 
@@ -53,13 +56,20 @@ export function MiniMarkdown({ text }) {
         fence.lines.push(raw);
         return;
       }
-      const bullet = /^(\s*)[-*] (.*)$/.exec(raw);
+      const heading = /^#{1,6}\s+(.*)$/.exec(raw);
+      if (heading) {
+        blocks.push({ type: "h", text: heading[1], key: i });
+        list = null;
+        return;
+      }
+      const bullet = /^(\s*)(?:[-*]|(\d+)[.)]) (.*)$/.exec(raw);
       if (bullet) {
-        if (!list) {
-          list = [];
-          blocks.push({ type: "list", items: list });
+        const ordered = bullet[2] !== undefined;
+        if (!list || list.ordered !== ordered) {
+          list = { ordered, items: [] };
+          blocks.push({ type: "list", list });
         }
-        list.push({ depth: bullet[1].length >= 2 ? 1 : 0, text: bullet[2], key: i });
+        list.items.push({ depth: bullet[1].length >= 2 ? 1 : 0, text: bullet[3], key: i });
         return;
       }
       list = null;
@@ -73,13 +83,19 @@ export function MiniMarkdown({ text }) {
             {b.lines.join("\n")}
           </pre>
         ) : b.type === "list" ? (
-          <ul key={bi} className="flex list-disc flex-col gap-1 pl-4">
-            {b.items.map((it) => (
-              <li key={it.key} className={it.depth ? "ml-4 list-[circle]" : undefined}>
+          React.createElement(
+            b.list.ordered ? "ol" : "ul",
+            { key: bi, className: cn("flex flex-col gap-1 pl-4", b.list.ordered ? "list-decimal" : "list-disc") },
+            b.list.items.map((it) => (
+              <li key={it.key} className={it.depth ? cn("ml-4", !b.list.ordered && "list-[circle]") : undefined}>
                 {inline(it.text, it.key)}
               </li>
-            ))}
-          </ul>
+            )),
+          )
+        ) : b.type === "h" ? (
+          <p key={bi} className="pt-1 font-semibold text-foreground">
+            {inline(b.text, b.key)}
+          </p>
         ) : (
           <p key={bi}>{inline(b.text, b.key)}</p>
         ),

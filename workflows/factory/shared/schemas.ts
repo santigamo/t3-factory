@@ -41,6 +41,8 @@ export function makeSharedSchemas(Schema) {
     baseSha: Schema.optional(Schema.String),
     iteration: Schema.optional(Schema.Number),
     beadMeta: Schema.optional(BeadMetaSchema),
+    // Who launched the run (shown next to the brief in the UI): "UI de la factory", an agent's name…
+    launchedBy: Schema.optional(Schema.String),
   });
 
   const DecisionOptionSchema = Schema.Struct({

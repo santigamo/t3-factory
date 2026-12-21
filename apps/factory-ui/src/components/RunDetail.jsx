@@ -15,6 +15,8 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible";
+import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
+import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import {
   Trace,
@@ -33,6 +35,7 @@ import {
   TIPO_LABEL,
   cleanTitle,
   extractBeadMeta,
+  extractEncargo,
   extractFicha,
   extractPolitica,
   extractTaskId,
@@ -91,25 +94,77 @@ function summaryState(run) {
   return runState({ needsYou: Boolean(run.openWaits?.length), status: run.status, reason: run.detail });
 }
 
-// Objective first; why, origin and tracker facts only on demand.
+// What was asked, as sent, from second 0: the first lines in place, the whole brief in the side panel.
+function Encargo({ run }) {
+  const enc = extractEncargo(run);
+  const [open, setOpen] = useState(false);
+  const [raw, setRaw] = useState(false);
+  if (!enc) return null;
+  const meta = [enc.launchedBy ? `Lanzado por ${enc.launchedBy}` : null, run.startedAt ? timeOfDay(run.startedAt) : null]
+    .filter(Boolean)
+    .join(" · ");
+  return (
+    <section className="flex flex-col gap-1.5 border-l-2 pl-3" aria-label="Encargo">
+      <div className="flex flex-wrap items-center gap-x-2 text-xs text-muted-foreground">
+        <span className="font-medium text-foreground">Encargo</span>
+        {enc.launchedBy && (
+          <>
+            <span aria-hidden="true">·</span>
+            <span>Lanzado por {enc.launchedBy}</span>
+          </>
+        )}
+      </div>
+      <p className="line-clamp-6 text-[13px] leading-relaxed whitespace-pre-line text-foreground/90">{enc.preview}</p>
+      {enc.cut && (
+        <Button variant="ghost" size="xs" className="-ml-2 w-fit text-muted-foreground" onClick={() => setOpen(true)}>
+          Ver el encargo entero
+        </Button>
+      )}
+      <Sheet open={open} onOpenChange={setOpen}>
+        <SheetContent side="right" className="w-full gap-0 sm:max-w-3xl data-[side=right]:sm:max-w-3xl">
+          <SheetHeader className="border-b">
+            <SheetTitle>Encargo</SheetTitle>
+            <SheetDescription>
+              {meta ? `${meta} · ` : ""}
+              {fmtNum(enc.lineCount)} líneas ·{" "}
+              <button type="button" className="underline underline-offset-2 hover:text-foreground" onClick={() => setRaw((r) => !r)}>
+                {raw ? "ver con formato" : "ver el texto tal cual"}
+              </button>
+            </SheetDescription>
+          </SheetHeader>
+          <div className="min-h-0 flex-1 overflow-auto p-4 text-[13px] leading-relaxed">
+            {raw ? (
+              <pre className="font-mono text-[11px] leading-snug whitespace-pre-wrap">{enc.text}</pre>
+            ) : (
+              <MiniMarkdown text={enc.text} />
+            )}
+          </div>
+        </SheetContent>
+      </Sheet>
+    </section>
+  );
+}
+
+// The Tech Lead's reading of the task: objective first; why, origin and tracker facts on demand.
 function Ficha({ run }) {
   const ficha = extractFicha(run);
   const meta = extractBeadMeta(run);
   const [open, setOpen] = useState(false);
-  const task = typeof run.input?.task === "string" ? run.input.task.trim() : "";
-  const hasMore = Boolean(ficha?.porQue || ficha?.origen || meta || task);
+  const hasMore = Boolean(ficha?.porQue || ficha?.origen || meta);
   if (!ficha && !meta) return null;
   return (
     <Collapsible open={open} onOpenChange={setOpen} className="flex flex-col gap-1.5">
       {ficha ? (
-        <p className="text-[13px] leading-relaxed text-muted-foreground">{ficha.objetivo}</p>
+        <p className="text-[13px] leading-relaxed text-muted-foreground">
+          <span className="text-foreground">Según el Tech Lead:</span> {ficha.objetivo}
+        </p>
       ) : (
         <p className="text-sm text-muted-foreground">El Tech Lead escribe el objetivo al terminar su revisión.</p>
       )}
       {hasMore && (
         <CollapsibleTrigger className="flex w-fit items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
           <ChevronRight className={cn("size-3.5 transition-transform", open && "rotate-90")} aria-hidden="true" />
-          {open ? "Menos contexto" : "Por qué, de dónde viene y la tarea original"}
+          {open ? "Menos contexto" : "Por qué y de dónde viene"}
         </CollapsibleTrigger>
       )}
       <CollapsibleContent>
@@ -148,14 +203,6 @@ function Ficha({ run }) {
             </>
           )}
         </dl>
-        {task && (
-          <details className="mt-2 border-l pl-3 text-xs">
-            <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Tarea original</summary>
-            <pre className="mt-1 max-h-96 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug whitespace-pre-wrap text-foreground/90">
-              {task}
-            </pre>
-          </details>
-        )}
       </CollapsibleContent>
     </Collapsible>
   );
@@ -405,6 +452,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
           )}
         </div>
         <h1 className="text-[15px] leading-snug font-semibold text-balance">{run.displayTitle || cleanTitle(run)}</h1>
+        <Encargo run={run} />
         <Ficha run={run} />
         {reason && (
           <p

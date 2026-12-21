@@ -2024,7 +2024,7 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 return self.send_json(
                     HTTPStatus.BAD_REQUEST, {"error": f"Proyecto desconocido en T3 Code: {project}"}
                 )
-            start_input: dict[str, Any] = {"project": project, "task": task}
+            start_input: dict[str, Any] = {"project": project, "task": task, "launchedBy": "UI de la factory"}
             bead_id = str(body.get("beadId") or "").strip()
             if bead_id:
                 meta = bead_meta(project, bead_id)
