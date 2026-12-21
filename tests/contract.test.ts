@@ -420,6 +420,11 @@ describe("outcomes.jsonl: what happened to the PR", () => {
       estado: "stopped", prNumber: 12, finishedBy: "supervisor", forgeDisposition: "merged_finished_by_supervisor",
       prs: [{ number: 12, linked: true }], lastDecision: { decision: "approve" },
     });
+    // The search over all the runs happens under one lock, so two links cannot both find it free.
+    let held = false;
+    link("run-stop", 12);
+    linkPr({ rootRunId: "run-stop", pr: view(12), runIds: () => ((held = fs.existsSync(path.join(home, "factory-runs", "link.lock"))), []) });
+    expect(held).toBe(true);
     // Same PR, other casing: still taken.
     expect(() => linkPr({ rootRunId: "run-ok", pr: { ...view(12), url: "https://github.com/O/R/pull/12" }, runIds })).toThrow(/otro run/);
     // The run opened a PR and stopped (red CI); its work was finished in another one.

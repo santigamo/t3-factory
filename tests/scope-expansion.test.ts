@@ -502,6 +502,14 @@ describe("what was approved is what ends up in the worktree", () => {
     expect(items()[0].diff).toContain("-  expect(ids)");
     fs.rmSync(path.join(r.dir, LIST));
     expect(items()).toHaveLength(1);
+    // Code has no assertions to count: deleting it is caught as such.
+    const code = expandPolitica(r.dir, r.politica, [{ path: "src/other.ts", motivo: "m", via: "asesor", razon: "z", lineas: 2 }]);
+    fs.rmSync(path.join(r.dir, "src/other.ts"));
+    const measure = (p: string) => measurePath(r.dir, r.checkout.baseSha, p);
+    const [gone] = judgeRound({ politica: code, riskRules: RULES, measure }).items;
+    expect(gone).toMatchObject({ path: "src/other.ts", via: "asesor" });
+    // Once it said yes to that very diff, it is not asked again.
+    expect(judgeRound({ politica: expandPolitica(r.dir, code, [gone]), riskRules: RULES, measure }).items).toEqual([]);
     // A person approves the path, as if it had been in the plan.
     const human = expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: "humano", razon: "z" }]);
     expect(judgeRound({ politica: human, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) }).items).toEqual([]);

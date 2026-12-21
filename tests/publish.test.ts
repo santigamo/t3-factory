@@ -268,3 +268,19 @@ describe("prepare-worktree", () => {
     expect(() => prepareWorktree(repo, { branch: "feat/free", baseBranch: "main" }, "run-9", { worktreesRoot: wtRoot, skipInstall: true })).not.toThrow();
   });
 });
+
+test("gh reads the repo of the folder, whatever GH_REPO says", async () => {
+  const { ghRunner } = await import("../workflows/factory/stages/validation/publish.ts");
+  const bin = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-gh-"));
+  fs.writeFileSync(path.join(bin, "gh"), '#!/bin/sh\necho "repo=[$GH_REPO]"\n', { mode: 0o755 });
+  const old = { PATH: process.env.PATH, GH_REPO: process.env.GH_REPO };
+  process.env.PATH = `${bin}:${old.PATH}`;
+  process.env.GH_REPO = "other/repo";
+  try {
+    expect(ghRunner(bin)(["x"]).trim()).toBe("repo=[]");
+  } finally {
+    process.env.PATH = old.PATH;
+    if (old.GH_REPO === undefined) delete process.env.GH_REPO;
+    else process.env.GH_REPO = old.GH_REPO;
+  }
+});
