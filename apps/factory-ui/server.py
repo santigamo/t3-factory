@@ -806,7 +806,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
             submit_tails = load_submit_tails(conn, thread_ids)
             metrics_by_step: dict[tuple[str, str], dict[str, Any]] = {}
             if include_metrics:
-                # The list polls every 3 s and never shows metrics: only the run detail pays for them.
+                # Batched queries (~15 ms on a real db): the list shows each run's tokens too.
                 try:
                     metrics_by_step = turn_metrics_for_steps(conn, step_rows)
                 except Exception:  # metrics are an extra: never take the page down with them
@@ -1137,8 +1137,9 @@ def usage_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
                     b["cachedInputTokens"] += t.get("cachedInputTokens") or 0
                     b["outputTokens"] += t.get("outputTokens") or 0
                     b["reasoningTokens"] += t.get("reasoningTokens") or 0
+                # Only finished turns: a running Claude turn already has a speed over its partial stream.
                 speed, tok = t.get("speedTps"), t.get("outputTokens") or 0
-                if speed and speed > 0 and tok > 0:
+                if t.get("status") == "completed" and speed and speed > 0 and tok > 0:
                     b["_speedOut"] += tok
                     b["_speedSec"] += tok / speed
     if total["turns"] == 0:
@@ -1147,15 +1148,38 @@ def usage_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
             "byModel": {k: _usage_close(v) for k, v in by_model.items()}, "source": "live"}
 
 
+_FROZEN_USAGE_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
+
+
 def frozen_usage(root_run_id: str | None) -> dict[str, Any] | None:
-    """Fallback when T3 no longer has the turns (thread deleted): the totals frozen in metrics.json."""
-    if not root_run_id or not SAFE_ID_RE.match(root_run_id):
+    """Fallback when T3 no longer has the turns (thread deleted): the totals frozen in metrics.json.
+    Contained in the runs folder like any artifact read, and cached by the file's mtime (the list polls)."""
+    if not root_run_id or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
         return None
+    runs_root = FACTORY_RUNS_DIR.resolve()
+    base = (runs_root / root_run_id).resolve()
+    if base.parent != runs_root:
+        return None
+    path = base / "artifacts" / "metrics.json"
     try:
-        totals = json.loads((FACTORY_RUNS_DIR / root_run_id / "artifacts" / "metrics.json").read_text("utf-8")).get("totals") or {}
+        mtime = path.stat().st_mtime
+    except OSError:
+        return None
+    hit = _FROZEN_USAGE_CACHE.get(root_run_id)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    value = _frozen_usage_from(path)
+    _FROZEN_USAGE_CACHE[root_run_id] = (mtime, value)
+    return value
+
+
+def _frozen_usage_from(path: Path) -> dict[str, Any] | None:
+    try:
+        data = json.loads(path.read_text("utf-8"))
     except (OSError, ValueError):
         return None
-    if not totals.get("turnsWithUsage"):
+    totals = data.get("totals") if isinstance(data, dict) else None
+    if not isinstance(totals, dict) or not totals.get("turnsWithUsage"):
         return None
     inp, cached = totals.get("inputTokens") or 0, totals.get("cachedInputTokens") or 0
     return {

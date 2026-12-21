@@ -366,27 +366,40 @@ export function stageTrack(run) {
 }
 
 // A run's token use in one line for the task list, and the split by model for its tooltip.
-// Input is the total sent (cache included) so the cache share reads against it.
-function usageParts(u) {
+// Input is the total sent (cache included) so the cache share reads against it; the tooltip also
+// gives the new (uncached) input, which is what the run detail counts.
+const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+
+function usageParts(u, floor = false) {
+  const ge = floor ? "≥ " : "";
   const parts = [];
-  if (u.inputTokens != null) parts.push(`entrada ${fmtNum(u.inputTokens)}${u.cacheHitRatio != null ? ` (${fmtPct(u.cacheHitRatio)} caché)` : ""}`);
-  if (u.outputTokens != null) parts.push(`salida ${fmtNum(u.outputTokens)}`);
+  if (u.inputTokens != null) parts.push(`entrada ${ge}${fmtNum(u.inputTokens)}`);
+  if (u.cacheHitRatio != null) parts.push(`${fmtPct(u.cacheHitRatio)} caché`);
+  if (u.outputTokens != null) parts.push(`salida ${ge}${fmtNum(u.outputTokens)}`);
   if (u.speedTps != null) parts.push(`${Math.round(u.speedTps)} tok/s`);
   return parts;
 }
 
 export function usageLine(usage) {
-  if (!usage || usage.inputTokens == null) return null;
-  const parts = usageParts(usage);
-  const text = `${usage.usageIncomplete ? "≥ " : ""}${parts.join(" · ")}`;
+  if (!usage) return null;
+  if (usage.inputTokens == null) {
+    return usage.turns ? { text: "uso de tokens no registrado por el proveedor", title: "" } : null;
+  }
+  const text = usageParts(usage, usage.usageIncomplete).join(" · ");
   const models = Object.entries(usage.byModel || {})
-    .filter(([, m]) => m && m.inputTokens != null)
+    .filter(([, m]) => m)
     .sort(([, a], [, b]) => (b.inputTokens || 0) - (a.inputTokens || 0))
-    .map(([name, m]) => `${shortModelName(name)}: ${usageParts(m).join(" · ")} · ${m.turns} ${m.turns === 1 ? "turno" : "turnos"}`);
+    .map(([name, m]) => {
+      const parts = m.inputTokens != null ? usageParts(m) : ["sin uso registrado"];
+      return `${shortModelName(name)}: ${parts.join(" · ")} · ${plural(m.turns || 0, "turno", "turnos")}`;
+    });
+  const fresh = Math.max(0, (usage.inputTokens || 0) - (usage.cachedInputTokens || 0));
   const extra = [
+    `tokens nuevos de entrada (sin caché) ${fmtNum(fresh)}`,
     usage.reasoningTokens ? `razonamiento ${fmtNum(usage.reasoningTokens)}` : null,
-    usage.toolCalls ? `${usage.toolCalls} llamadas a herramientas` : null,
-    usage.usageIncomplete ? "algún turno no registró su uso: los totales son un mínimo" : null,
+    usage.toolCalls ? plural(usage.toolCalls, "llamada a herramientas", "llamadas a herramientas") : null,
+    usage.speedTps != null ? "velocidad: en Claude, de generación; en otros proveedores, de su última respuesta" : null,
+    usage.usageIncomplete ? "algún turno no registró su uso: los tokens son un mínimo" : null,
     usage.source === "frozen" ? "datos congelados del run (sin velocidad)" : null,
   ].filter(Boolean);
   return { text, title: [...models, ...extra].join("\n") };

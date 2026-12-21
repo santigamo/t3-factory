@@ -57,7 +57,8 @@ function UsageLine({ usage }) {
   const u = usageLine(usage);
   if (!u) return null;
   return (
-    <p className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums" title={u.title || undefined}>
+    // Above the row's full-size link overlay (like StageTrack), or the tooltip never shows.
+    <p className="relative z-10 mt-1 w-fit cursor-default font-mono text-[11px] text-muted-foreground tabular-nums" title={u.title || undefined}>
       {u.text}
     </p>
   );

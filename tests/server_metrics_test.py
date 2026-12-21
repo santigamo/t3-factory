@@ -282,9 +282,9 @@ class Robustness(unittest.TestCase):
         self.assertEqual(m[("wf", "a")]["usageStatus"], "complete")
 
 
-def turn_d(model, inp, cached, out, speed=None, tools=0):
+def turn_d(model, inp, cached, out, speed=None, tools=0, reasoning=0, status="completed"):
     return {"model": model, "inputTokens": inp, "cachedInputTokens": cached, "outputTokens": out,
-            "reasoningTokens": 0, "toolCalls": tools, "speedTps": speed}
+            "reasoningTokens": reasoning, "toolCalls": tools, "speedTps": speed, "status": status}
 
 
 class RunUsage(unittest.TestCase):
@@ -292,7 +292,7 @@ class RunUsage(unittest.TestCase):
 
     def test_totals_cache_and_by_model(self):
         steps = [
-            {"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("opus", 1000, 900, 100, tools=3)]}},
+            {"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("opus", 1000, 900, 100, tools=3, reasoning=7)]}},
             {"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("sonnet", 3000, 2100, 200, tools=1), turn_d("opus", 1000, 0, 50)]}},
             {"metrics": None},
         ]
@@ -303,6 +303,17 @@ class RunUsage(unittest.TestCase):
         self.assertAlmostEqual(u["byModel"]["opus"]["cacheHitRatio"], 0.45)
         self.assertEqual(u["byModel"]["sonnet"]["turns"], 1)
         self.assertFalse(u["usageIncomplete"])
+        self.assertEqual(u["reasoningTokens"], 7)
+
+    def test_partial_usage_marks_incomplete(self):
+        steps = [{"metrics": {"usageStatus": "complete", "turnsDetail": [turn_d("a", 10, 0, 1)]}},
+                 {"metrics": {"usageStatus": "partial", "turnsDetail": [turn_d("a", 10, 0, 1)]}}]
+        self.assertTrue(server.usage_from_steps(steps)["usageIncomplete"])
+
+    def test_running_turn_speed_is_left_out(self):
+        u = server.usage_from_steps([{"metrics": {"turnsDetail": [turn_d("a", 10, 0, 100, speed=100),
+                                                                  turn_d("a", 10, 0, 5, speed=500, status="running")]}}])
+        self.assertEqual(u["speedTps"], 100.0)
 
     def test_speed_is_total_output_over_total_time(self):
         # 100 tok at 100 tok/s (1 s) and 300 tok at 10 tok/s (30 s): 400 / 31 s, not the mean of 100 and 10.
@@ -332,6 +343,21 @@ class RunUsage(unittest.TestCase):
                 u = server._run_usage({"runId": "abc123"}, [{"metrics": None}])
                 self.assertEqual((u["source"], u["inputTokens"], u["cacheHitRatio"]), ("frozen", 1000, 0.25))
                 self.assertIsNone(u["speedTps"])
+                self.assertEqual(u["byModel"]["m"]["cacheHitRatio"], 0.25)
+                self.assertFalse(u["usageIncomplete"])
+                # No usage live nor frozen: the live (empty) usage still says how many turns there were.
+                none = server._run_usage({"runId": "nofile"}, [{"metrics": {"turnsDetail": [{"model": "g", "inputTokens": None}]}}])
+                self.assertEqual((none["source"], none["turns"], none["inputTokens"]), ("live", 1, None))
+                # A file that is valid JSON but not an object does not take the list down.
+                bad = pathlib.Path(tmp) / "badjson" / "artifacts"
+                bad.mkdir(parents=True)
+                (bad / "metrics.json").write_text("[]")
+                self.assertIsNone(server.frozen_usage("badjson"))
+                # "." and ".." pass the id pattern: they must still never leave the runs folder.
+                (pathlib.Path(tmp) / "artifacts").mkdir()
+                (pathlib.Path(tmp) / "artifacts" / "metrics.json").write_text((d / "metrics.json").read_text())
+                self.assertIsNone(server.frozen_usage("."))
+                self.assertIsNone(server.frozen_usage(".."))
                 live = server._run_usage({"runId": "abc123"}, [{"metrics": {"turnsDetail": [turn_d("x", 7, 0, 1)]}}])
                 self.assertEqual((live["source"], live["inputTokens"]), ("live", 7))
                 # A run id that climbs out of the runs folder never reads, even when the file exists there.
@@ -345,6 +371,34 @@ class RunUsage(unittest.TestCase):
                     shutil.rmtree(evil.parent)
             finally:
                 server.FACTORY_RUNS_DIR = old
+
+    def test_frozen_usage_is_cached_by_mtime(self):
+        import os, tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old = server.FACTORY_RUNS_DIR
+            server.FACTORY_RUNS_DIR = pathlib.Path(tmp)
+            server._FROZEN_USAGE_CACHE.clear()
+            try:
+                d = pathlib.Path(tmp) / "run1" / "artifacts"
+                d.mkdir(parents=True)
+                f = d / "metrics.json"
+                f.write_text(json.dumps({"totals": {"turnsWithUsage": 1, "inputTokens": 10, "cachedInputTokens": 0, "outputTokens": 1}}))
+                self.assertEqual(server.frozen_usage("run1")["inputTokens"], 10)
+                calls = []
+                orig = server._frozen_usage_from
+                server._frozen_usage_from = lambda p: calls.append(p) or orig(p)
+                try:
+                    server.frozen_usage("run1")
+                    self.assertEqual(calls, [])
+                    f.write_text(json.dumps({"totals": {"turnsWithUsage": 1, "inputTokens": 20, "cachedInputTokens": 0, "outputTokens": 1}}))
+                    os.utime(f, (1, 1))
+                    self.assertEqual(server.frozen_usage("run1")["inputTokens"], 20)
+                    self.assertEqual(len(calls), 1)
+                finally:
+                    server._frozen_usage_from = orig
+            finally:
+                server.FACTORY_RUNS_DIR = old
+                server._FROZEN_USAGE_CACHE.clear()
 
     def test_summaries_load_metrics(self):
         src = (ROOT / "apps/factory-ui/server.py").read_text()
