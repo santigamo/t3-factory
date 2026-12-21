@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { FUERA_DE_ALCANCE_MOTIVOS as UI_MOTIVOS, buildRunTrace, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
-import { runState, stageTrack, statusLine } from "../apps/factory-ui/src/lib/runList.js";
+import { runChips, runState, stageTrack, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 import { buildRunsIndex } from "../workflows/factory/shared/runs-index.ts";
 import { FUERA_DE_ALCANCE_MOTIVOS, MAX_PARTES, MOTIVO_IDS, formatFueraDeAlcance } from "../workflows/factory/shared/out-of-scope.ts";
@@ -164,6 +164,9 @@ describe("the reason reaches the supervisor", () => {
     // No branch or risk recorded for a task without plan; empty parts dropped; no fake PR question.
     expect(pre).toContain("branch: devuelta ? null : politicaInicial.branch");
     expect(pre).toContain("riskLevel: devuelta ? null : politicaInicial.riskLevel");
+    expect(pre).toContain('"policy.json", devuelta ? { ...politicaInicial, branch: null, riskLevel: null, worker: null } : politicaInicial');
+    // The verified event too (manifest and event: two occurrences).
+    expect(pre.split("riskLevel: devuelta ? null : politicaInicial.riskLevel").length - 1).toBe(2);
     expect(pre).toContain("partes.length ? { ...rest, partes } : rest");
     expect(pre).toContain('conflictosPr: { status: "clear", error: "no comprobado: fuera de alcance"');
   });
@@ -181,8 +184,17 @@ describe("the UI shows it in plain words", () => {
     expect(statusLine({ ...listed, reason: "fuera de alcance (solo consulta)" })).toBe("Devuelto · solo consulta");
     const track = stageTrack(listed)!;
     expect(track[0]).toMatchObject({ state: "returned", expanded: true });
-    // An ordinary stop is still a failure.
+    // An ordinary stop is still a failure, and a real queue is still a queue.
     expect(runState({ ...listed, reason: "verify-diff falló" })).toBe("failed");
+    expect(runState({ ...listed, reason: "encolado tras revisión de conflictos PR" })).toBe("queued");
+    // The Tech Lead's own words may say "encolado": still returned.
+    expect(runState({ ...listed, reason: "fuera de alcance (solo consulta): explicar los runs encolados" })).toBe("returned");
+    // No plan, no risk chip (the policy step computed one anyway); a real stop keeps it.
+    expect(runChips({ ...listed, riskLevel: 2 })).toEqual([]);
+    expect(runChips({ ...listed, reason: "verify-diff falló", riskLevel: 2 })).toEqual([{ label: "Riesgo 2", tone: "warn" }]);
+    // Only the Encargo can be "returned".
+    const two = { ...listed, stages: [...listed.stages, { id: "implementation", status: "completed", startedAt: "2026-12-20T10:00:00Z", durationMs: 1000 }] };
+    expect(stageTrack(two)!.map((x: any) => x.state).slice(0, 2)).toEqual(["returned", "done"]);
     const topology = JSON.parse(fs.readFileSync(path.join(ROOT, "workflows/factory/topology.json"), "utf8"));
     const st = (name: string, result: any) => ({ name, kind: "step", status: "completed", attempts: 1, startedAt: "2026-12-20T10:00:00Z", endedAt: "2026-12-20T10:00:01Z", durationMs: 1000, result });
     const trace = buildRunTrace(
@@ -199,6 +211,19 @@ describe("the UI shows it in plain words", () => {
     expect(trace.focusStepId).toBe("tech-lead");
     // Only what ran: no pending PR-conflicts step in a returned Encargo.
     expect(trace.stages[0].steps.every((s: any) => s.live)).toBe(true);
+    // If a later stage ran, the Encargo did not return the task: it is done.
+    const later = buildRunTrace(
+      {
+        status: "stopped",
+        detail: reason,
+        openWaits: [],
+        childSteps: [st("cargar-politica", { ok: true }), st("tech-lead", { veredicto: "implementar", bloqueantes: [] }), st("prepare-worktree", { branch: "b" })],
+        children: [{ workflow: "pre-check", parentWait: "preflight", status: "completed" }],
+      },
+      topology,
+    );
+    expect(later.stages[0].status).toBe("done");
+    expect(fs.readFileSync(path.join(ROOT, "apps/factory-ui/src/components/RunDetail.jsx"), "utf8")).toContain('pol?.riskLevel >= 2 && state !== "returned"');
   });
 
   test("the Tech Lead step says which reason", () => {

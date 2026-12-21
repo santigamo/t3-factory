@@ -56,8 +56,9 @@ export function runState(run) {
   if (run.status === "paused") return "paused";
   if (run.status === "completed") return "done";
   if (run.status === "cancelled") return "cancelled";
-  if (isQueued(run)) return "queued";
+  // Returned first: its reason is the Tech Lead's free text, which may well say "encolado".
   if (isReturned(run)) return "returned";
+  if (isQueued(run)) return "queued";
   if (run.status === "stopped" || run.status === "failed") return "failed";
   return "done";
 }
@@ -69,7 +70,8 @@ export function runChips(run) {
   const beadType = run.bead?.issueType ? BEAD_TYPE_LABEL[run.bead.issueType] || run.bead.issueType : null;
   if (tipo || beadType) chips.push({ label: tipo || beadType, tone: "neutral" });
   if (run.ficha?.impacto === "cliente") chips.push({ label: "Cliente", tone: "warn" });
-  else if (run.riskLevel === 2) chips.push({ label: "Riesgo 2", tone: "warn" });
+  // A returned task has no plan, so no risk (the policy step still computed one).
+  else if (run.riskLevel === 2 && !isReturned(run)) chips.push({ label: "Riesgo 2", tone: "warn" });
   return chips;
 }
 
@@ -315,7 +317,7 @@ function runIsActive(run) {
 function trackState(stage, run) {
   const cs = stage.status;
   // The Encargo finished its job, which was to return the task: not a green "done".
-  if (cs === "completed" && isReturned(run)) return "returned";
+  if (cs === "completed" && stage.id === "preflight" && isReturned(run)) return "returned";
   if (cs === "completed") return "done";
   if (cs === "cancelled") return "cancelled";
   if (cs === "stopped" && isQueued(run)) return "queued";

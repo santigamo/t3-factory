@@ -195,12 +195,12 @@ export function definePreflightWorkflow(ctx) {
       const devuelta = validacion.value.veredicto === "fueraDeAlcance";
       yield* Effect.sync(() => {
         writeArtifact(rootRunId, "handoff.json", validacion.value);
-        writeArtifact(rootRunId, "policy.json", politicaInicial);
+        // A returned task has no plan: no branch, risk or worker to record anywhere.
+        writeArtifact(rootRunId, "policy.json", devuelta ? { ...politicaInicial, branch: null, riskLevel: null, worker: null } : politicaInicial);
         updateManifest(rootRunId, {
           policySource: politicaInicial.policySource,
           policyHash: policyHashOf(politicaInicial.policySource),
           taskId: politicaInicial.taskId || null,
-          // A returned task has no plan: no branch and no risk to record.
           branch: devuelta ? null : politicaInicial.branch,
           riskLevel: devuelta ? null : politicaInicial.riskLevel,
         });
@@ -208,8 +208,8 @@ export function definePreflightWorkflow(ctx) {
           veredicto: validacion.value.veredicto,
           ok: verificacion.ok,
           stats: verificacion.stats,
-          riskLevel: politicaInicial.riskLevel,
-          branch: politicaInicial.branch,
+          riskLevel: devuelta ? null : politicaInicial.riskLevel,
+          branch: devuelta ? null : politicaInicial.branch,
         });
       });
       // 1c'. Fuera de alcance: nobody is asked here. The run ends in Encargo and the reason goes to the

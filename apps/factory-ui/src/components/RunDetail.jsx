@@ -353,7 +353,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
 
   const chips = [];
   if (ficha?.tipo) chips.push(TIPO_LABEL[ficha.tipo] || ficha.tipo);
-  const warnChip = ficha?.impacto === "cliente" ? "Cliente" : pol?.riskLevel >= 2 ? `Riesgo ${pol.riskLevel}` : null;
+  const warnChip = ficha?.impacto === "cliente" ? "Cliente" : pol?.riskLevel >= 2 && state !== "returned" ? `Riesgo ${pol.riskLevel}` : null;
 
   return (
     <div className="flex flex-col gap-4">

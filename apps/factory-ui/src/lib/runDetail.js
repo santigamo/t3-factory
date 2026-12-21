@@ -190,7 +190,7 @@ function stageStatusOf(steps, child, run, laterStarted) {
   const started = steps.some((s) => s.live);
   const cs = child?.status;
   // The Encargo completed by returning the task as out of scope: the run stopped there on purpose.
-  if (cs === "completed") return run.status === "stopped" && RETURNED_RE.test(String(run.detail || "")) ? "returned" : "done";
+  if (cs === "completed") return !laterStarted && run.status === "stopped" && RETURNED_RE.test(String(run.detail || "")) ? "returned" : "done";
   if (cs === "cancelled") return "cancelled";
   // Queued behind an open PR: the stage stopped on purpose, it did not fail.
   if (cs === "stopped" && QUEUED_RE.test(String(child?.detail || run.detail || ""))) return "queued";
