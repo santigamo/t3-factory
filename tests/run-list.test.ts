@@ -63,7 +63,7 @@ describe("run list model", () => {
 describe("row text", () => {
   test("reason drops the engine prefix; status line per state", () => {
     expect(shortReason("Pruebas stopped: verify-diff falló: x")).toBe("verify-diff falló: x");
-    expect(statusLine(run({ status: "running", current: { stage: "implementation", step: "implement" } }))).toBe("02 Taller › Implementar");
+    expect(statusLine(run({ status: "running", current: { stage: "implementation", step: "implement" } }))).toBe("02 Taller › Escribir el código");
     expect(statusLine(run({ outcome: { estado: "local_validation_passed", changedFiles: 1 } }))).toBe("Validado en local · 1 archivo");
   });
 

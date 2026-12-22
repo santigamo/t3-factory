@@ -642,6 +642,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
             wait: "revision-humana",
             value: {
               accion,
+              enviadaPor: "una persona, desde esta interfaz",
               decisiones: bloqueantes.map((b) => {
                 const dec = decisions[b.id] || {};
                 const matchedOpt = Array.isArray(b.optionIds)

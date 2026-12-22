@@ -299,7 +299,7 @@ describe("policy, prompts and the launcher's closed paths", () => {
     const steps = buildRunTrace(run, topology).stages.find((s: any) => s.id === "implementation").steps;
     expect(steps.find((s: any) => s.id === "implement")).toMatchObject({ status: "completed", summary: "pide 1 archivo más" });
     expect(steps.find((s: any) => s.id === "ampliar-alcance-2").status).toBe("waiting");
-    expect(stepLabel("ampliar-alcance-2")).toBe("Ampliar alcance");
+    expect(stepLabel("ampliar-alcance-2")).toBe("Decidir si se amplía");
   });
 });
 

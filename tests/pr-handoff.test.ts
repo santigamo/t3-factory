@@ -58,8 +58,8 @@ describe("UI: draft PR and CI", () => {
     expect(s.status).toBe("failed");
     expect(s.attempts).toBe(1);
     expect(s.durationMs).toBe(9 * 60 * 1000 + 1000);
-    expect(stepSummary("wait-ci", s.result, "failed")).toBe("CI en rojo: tests");
-    expect(stepSummary("wait-ci", null, "running")).toBe("esperando a la CI");
+    expect(stepSummary("wait-ci", s.result, "failed")).toBe("en rojo: tests");
+    expect(stepSummary("wait-ci", null, "running")).toBe("");
     expect(findStep({ steps: [] }, "wait-ci")).toBeNull();
   });
   test("a CI wait that ended without a good reading is never shown green", () => {
@@ -75,12 +75,12 @@ describe("UI: draft PR and CI", () => {
     expect(runLevelArtifacts(arts)).toEqual(["artifacts/iter-2/final.json", "manifest.json"]);
   });
   test("draft-pr says which PR, or why nothing was published", () => {
-    expect(stepSummary("draft-pr", { ok: true, publish: { prNumber: 12 } }, "completed")).toBe("PR #12 en borrador");
+    expect(stepSummary("draft-pr", { ok: true, publish: { prNumber: 12 } }, "completed")).toBe("#12, en borrador");
     expect(stepSummary("draft-pr", { ok: false, error: "fichero .env en .env" }, "failed")).toBe("fichero .env en .env");
   });
   test("the list names the CI rounds and the new end states", () => {
-    expect(stepLabel("ci-pausa-3")).toBe("CI");
-    expect(stepLabel("draft-pr")).toBe("PR en borrador");
+    expect(stepLabel("ci-pausa-3")).toBe("Esperar a la CI");
+    expect(stepLabel("draft-pr")).toBe("Abrir el PR");
     const done = (estado: string) => statusLine({ status: "completed", outcome: { estado, changedFiles: 2, prNumber: 9 } } as any);
     expect(done("ci_passed")).toBe("PR #9 en borrador · CI en verde · 2 archivos");
     expect(done("pr_ready")).toBe("PR #9 en borrador · sin CI · 2 archivos");

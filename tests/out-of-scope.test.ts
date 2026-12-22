@@ -241,7 +241,7 @@ describe("the UI shows it in plain words", () => {
 
   test("the Tech Lead step says which reason", () => {
     expect(stepSummary("tech-lead", { veredicto: "fueraDeAlcance", fueraDeAlcance: { motivo: "no_verificable" } }, "completed")).toBe("fuera de alcance: no verificable");
-    expect(stepSummary("tech-lead", { veredicto: "yaResuelto", bloqueantes: [] }, "completed")).toBe("ya resuelto");
-    expect(stepSummary("tech-lead", { veredicto: "revisar", bloqueantes: [{}, {}] }, "completed")).toBe("revisar, 2 bloqueantes");
+    expect(stepSummary("tech-lead", { veredicto: "yaResuelto", bloqueantes: [] }, "completed")).toBe("ya estaba resuelto");
+    expect(stepSummary("tech-lead", { veredicto: "revisar", bloqueantes: [{}, {}] }, "completed")).toBe("2 dudas por decidir");
   });
 });

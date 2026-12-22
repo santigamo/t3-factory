@@ -531,6 +531,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
         conn,
         f"""
         SELECT provider_turn_id, type, status,
+               CASE WHEN type = 'file_change' AND json_valid(payload_json) THEN json_extract(payload_json, '$.fileName') END AS file,
                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.startedAt') END AS started_at,
                CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.completedAt') END AS completed_at
         FROM orchestration_v2_projection_turn_items
@@ -541,7 +542,7 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
     ):
         if it["provider_turn_id"]:
             items_by_turn.setdefault(it["provider_turn_id"], []).append(
-                {"type": it["type"], "status": it["status"], "start": _ts(it["started_at"]), "end": _ts(it["completed_at"])}
+                {"type": it["type"], "status": it["status"], "start": _ts(it["started_at"]), "end": _ts(it["completed_at"]), "file": it["file"] if isinstance(it["file"], str) else None}
             )
 
     # Parse each turn once; it also tells which threads need the (large) events table at all.
@@ -689,6 +690,10 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
                         "errors": sum(1 for i in items if i["type"] == "error" or i["status"] == "failed"),
                         "speedTps": round(speed, 1) if speed else None,
                         "speedMethod": method,
+                        # Their tokens are not in the turn's.
+                        "hasSubagents": ttu.get("hasSubagents") is True,
+                        # What it is editing, while it works: once done, the real diff tells.
+                        "filesChanged": sorted({i["file"] for i in items if i["file"] and i["status"] == "completed"}) if running else [],
                     }
                 )
         if not turns:

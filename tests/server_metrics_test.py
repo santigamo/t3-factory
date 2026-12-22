@@ -166,6 +166,18 @@ class Usage(unittest.TestCase):
 
 
 class Context(unittest.TestCase):
+    def test_files_being_edited_only_while_the_turn_runs(self):
+        for status, want in (("running", ["/w/a.ts", "/w/b.ts"]), ("completed", [])):
+            db = Db()
+            db.turn("th", "r1", 1, 1, status=status, ttu={**USAGE, "hasSubagents": True})
+            for name in ("/w/b.ts", "/w/a.ts", "/w/a.ts"):
+                db.item("r1", "file_change", 2, 3, raw=json.dumps({"fileName": name}))
+            db.item("r1", "file_change", 2, 3, status="failed", raw=json.dumps({"fileName": "/w/no.ts"}))
+            db.item("r1", "command_execution", 2, 3, raw=json.dumps({"fileName": "/w/no.ts"}))
+            db.item("r1", "file_change", 2, 3, raw="{not json")
+            t = db.metrics([step("implement", "th", 0, None, turn_id="r1")])[("wf", "implement")]["turnsDetail"][0]
+            self.assertEqual((t["filesChanged"], t["hasSubagents"]), (want, True))
+
     def test_context_from_thread_events(self):
         db = Db()
         db.turn("th", "r1", 1, 1, ttu=USAGE)

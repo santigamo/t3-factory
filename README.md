@@ -29,7 +29,7 @@ flowchart TD
 
 ## Screenshots
 
-**A run from start to finish.** Every stage and step with its status, timing and tokens; check logs and diffs open on demand.
+**A run from start to finish.** Every stage and step with its status, time, model and what it would cost at API prices; check logs and diffs open on demand.
 
 ![A completed run: three stages, 3/3 checks, 1m 54s](docs/images/run-completed.png)
 
@@ -181,7 +181,9 @@ bun install && bun run build
 python3 server.py                 # listens on http://127.0.0.1:4319
 ```
 
-Three levels: the task list (what waits for you, what runs, what finished; each run with its tokens in, the cache share, tokens out and output speed, split by model on hover), one run as stages and steps that open on demand (diffs and check logs in a side panel), and the human review inside its step. A run opens with its brief exactly as it was sent, from second 0 and with who launched it (`launchedBy`): the first lines in place and the whole text in the side panel, with formatting or as plain text. The Tech Lead's reading of it (the ficha) sits below. The workflow graph is a secondary tab.
+Three levels: the task list (what waits for you, what runs, what finished; each run with its tokens in, the cache share, tokens out and output speed, split by model on hover), one run as stages and steps that open on demand (each step says what it does and what came out; its numbers, diffs, check logs and raw data one click further; a *Estadísticas* tab adds up time, tokens, speed and cost per step), and the human review inside its step. A run opens with its brief exactly as it was sent, from second 0 and with who launched it (`launchedBy`): the first lines in place and the whole text in the side panel, with formatting or as plain text. The Tech Lead's reading of it (the ficha) sits below. The workflow graph is a secondary tab.
+
+**Cost.** What each agent step would cost at API prices (`apps/factory-ui/src/lib/cost.js`: a dated table read from each provider's page). With a subscription nobody pays it; it is for comparing. A model without a price, or a turn whose tokens were not recorded, says «sin dato»; a sum with something missing says «≥».
 
 **Decisions.** The Tech Lead writes each blocker for the person deciding, not the implementer: a one-line product question, how things are today (`hoy`), and what each option changes for the customer or operator (`efectos`), with the technical detail folded away. The handoff lint rejects blockers without them and warns when code names leak into the plain part. Icons mark what the Tech Lead and the advisor pick (the advisor never sees the Tech Lead's pick). Besides the options you can write your own answer (not for PR-conflict blockers, whose options drive the flow); the worker treats it as binding, within the plan's paths.
 

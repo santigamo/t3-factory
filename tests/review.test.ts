@@ -739,7 +739,7 @@ describe("what it means for the merge", () => {
     const run = (childSteps: any[]) => ({ runId: "r", status: "completed", children: [{ runId: "c", workflow: "review", status: "completed" }], childSteps });
     const stage = (r: any) => buildRunTrace(r, topology).stages.find((s: any) => s.id === "review");
     const s = stage(run([{ name: "filter-findings", status: "completed", result: { ...ok, veredicto: "con_hallazgos", confirmados: [finding()] } }]));
-    expect(s.steps.map((x: any) => x.summary)).toEqual(["1 hallazgo grave abierto"]);
+    expect(s.steps.map((x: any) => x.summary)).toEqual(["1 grave sin resolver"]);
     expect(stage(run([]))).toBeUndefined();
   });
   test("while the agents work the UI shows the step they belong to, with their turns", () => {

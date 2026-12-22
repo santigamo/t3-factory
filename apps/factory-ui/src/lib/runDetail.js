@@ -1,7 +1,8 @@
 // Pure helpers for the run view (level 2): stages -> steps, each with a status in words
 // and a one-line summary, so the collapsed view already says what happened.
-import { findStep, liveElapsedMs, shortModelName, uncachedIn } from "./format.js";
-import { STAGE_LABEL, stepLabel } from "./runList.js";
+import { allStepsOf, findStep, liveElapsedMs, modelName, shortModelName } from "./format.js";
+import { STAGE_LABEL, STEP_GROUPS, stepGroup, stepLabel } from "./runList.js";
+import { costOf, statsOf } from "./cost.js";
 
 // Paused runs retry on their own: still alive (polled, can be stopped), never shown as failed.
 const ACTIVE_RUN = new Set(["running", "waiting", "paused"]);
@@ -95,9 +96,9 @@ function stepStatus(def, live, result, run, ctx) {
 }
 
 export const CI_VERDICT = {
-  passing: () => "CI en verde",
-  failing: (r) => `CI en rojo: ${(r.failing || []).map((c) => c.name).join(", ")}`,
-  pending: () => "esperando a la CI",
+  passing: () => "en verde",
+  failing: (r) => `en rojo: ${(r.failing || []).map((c) => c.name).join(", ")}`,
+  pending: () => "aún sin terminar",
   none: () => "el repo no corre CI en este PR",
   timeout: (r) => (r.missing?.length ? `no terminó a tiempo; sin aparecer: ${r.missing.join(", ")}` : "no terminó a tiempo"),
   closed: () => "el PR se cerró mientras esperaba",
@@ -113,7 +114,10 @@ export const FUERA_DE_ALCANCE_MOTIVOS = {
   fuera_del_repo: "fuera del repo",
 };
 
-const VEREDICTOS = { implementar: "implementar", revisar: "revisar", yaResuelto: "ya resuelto", fueraDeAlcance: "fuera de alcance" };
+const VEREDICTOS = { revisar: "necesita una decisión", yaResuelto: "ya estaba resuelto", fueraDeAlcance: "fuera de alcance" };
+
+// An option's text inside a sentence, but never an acronym's ("CI en verde").
+const inSentence = (t) => String(t || "").replace(/^\p{Lu}(?=\p{Ll})/u, (c) => c.toLowerCase());
 
 function plural(n, one, many) {
   return `${n} ${n === 1 ? one : many}`;
@@ -122,19 +126,19 @@ function plural(n, one, many) {
 // One line that says what the step concluded, shown next to its title.
 export function stepSummary(id, result, status, fixedLater = false) {
   const r = result && typeof result === "object" ? result : null;
-  if (status === "waiting" && id === "revision-humana") return "decide cómo seguir";
-  if (status === "waiting" && id === "decidir-hallazgos") return "decide qué hacer con estos hallazgos";
-  if (status === "waiting" && id.startsWith("ampliar-alcance")) return "decide si puede tocar más archivos";
-  if (id === "wait-ci" && status === "running") return "esperando a la CI";
   if (id === "leer-plantilla-pr" && status === "completed") {
     return r?.path ? `${r.path} · ${plural(r.headings?.length || 0, "sección", "secciones")}` : "el repo no tiene plantilla con secciones ##: formato propio";
   }
   if (!r) return "";
-  if (id === "advise-blockers") return Array.isArray(r) ? plural(r.length, "consejo", "consejos") : "";
+  if (id === "advise-blockers") {
+    if (!Array.isArray(r) || !r.length) return "";
+    if (r.length > 1) return `${r.length} dudas`;
+    return r[0].ok === false || r[0].sustituida ? "sin segunda opinión" : `recomienda ${inSentence(r[0].opcionRecomendada)}`;
+  }
   switch (id) {
     case "cargar-politica":
       if (r.error) return r.error;
-      return r.source === "inferred" ? "auto-detectada" : "política del repo";
+      return r.source === "inferred" ? "deducida del repo" : "la del repo";
     case "tech-lead":
     case "tech-lead-fix": {
       if (r.veredicto === "fueraDeAlcance") {
@@ -142,13 +146,15 @@ export function stepSummary(id, result, status, fixedLater = false) {
         return `fuera de alcance${m ? `: ${m}` : ""}`;
       }
       const n = Array.isArray(r.bloqueantes) ? r.bloqueantes.length : 0;
-      return `${VEREDICTOS[r.veredicto] || r.veredicto || "sin veredicto"}${n ? `, ${plural(n, "bloqueante", "bloqueantes")}` : ""}`;
+      if (r.veredicto === "revisar" && n) return `${plural(n, "duda", "dudas")} por decidir`;
+      const what = r.veredicto === "implementar" ? plural(r.allowedPaths?.length || 0, "archivo", "archivos") : VEREDICTOS[r.veredicto] || r.veredicto || "sin veredicto";
+      return `${what}${n ? `, ${plural(n, "duda", "dudas")}` : ""}`;
     }
     case "verificar-handoff":
     case "verificar-handoff-2":
       if (r.ok) return "plan coherente";
       if (status !== "completed") return plural(r.errores?.length || 0, "error", "errores");
-      return `${plural(r.errores?.length || 0, "error", "errores")}, ${fixedLater ? "corregidos después" : "enviados a corregir"}`;
+      return `${plural(r.errores?.length || 0, "error", "errores")}, ${fixedLater ? (r.errores?.length === 1 ? "corregido después" : "corregidos después") : "en corrección"}`;
     case "aplicar-politica": {
       if (r.viabilidad?.ok === false) return "el plan no puede pasar Pruebas";
       const parts = [];
@@ -157,14 +163,26 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return parts.join(", ");
     }
     case "detectar-conflictos":
-      if (r.status === "clear") return `sin choques (${plural(r.openPrCount ?? 0, "PR abierto", "PRs abiertos")})`;
+      if (r.status === "clear") return `ninguno (${plural(r.openPrCount ?? 0, "PR abierto", "PR abiertos")})`;
       if (r.status === "conflict") {
-        const parked = (r.conflicts || []).length > 0 && r.conflicts.every((c) => c.parked);
-        return `choca con ${plural(r.conflicts?.length || 0, "PR", "PRs")}${parked ? (r.conflicts.length === 1 ? " aparcado" : " aparcados") : ""}`;
+        const prs = r.conflicts || [];
+        const parked = prs.length > 0 && prs.every((c) => c.parked);
+        return `coincide con ${prs.map((c) => `el #${c.number}`).join(", ")}${parked ? (prs.length === 1 ? ", aparcado" : ", aparcados") : ""}`;
       }
       return "sin comprobar";
+    case "revision-humana": {
+      const v = r.value && typeof r.value === "object" ? r.value : r;
+      if (v.accion === "parar") return "parar";
+      if (v.accion === "cerrar") return "cerrar la tarea";
+      const d = v.decisiones || [];
+      return d.length > 1 ? `${d.length} respuestas` : d.length ? inSentence(d[0].respuesta) : v.accion ? "adelante" : "";
+    }
+    case "ampliar-alcance":
+    case "ampliar-alcance-2":
+    case "ampliar-alcance-3":
+      return { ampliar: "sí", parar: "no" }[(r.value || r).accion] || "";
     case "preparar-limpieza":
-      return r.hacer ? `${plural(r.archivos?.length || 0, "archivo", "archivos")}, ${plural(r.lineas || 0, "línea nueva", "líneas nuevas")}` : `no hace falta: ${r.motivo}`;
+      return r.hacer ? `${plural(r.archivos?.length || 0, "archivo", "archivos")}, ${plural(r.lineas || 0, "línea nueva", "líneas nuevas")}` : `no hacía falta: ${r.motivo}`;
     case "cleanup":
       return r.cambios?.length ? `${plural(r.cambios.length, "archivo retocado", "archivos retocados")}` : "nada que quitar";
     case "aplicar-limpieza":
@@ -174,7 +192,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "implement":
     case "implement-ampliado":
     case "implement-ampliado-2":
-      return r.estado === "ampliar" ? `pide ${plural(r.ampliaciones?.length || 0, "archivo más", "archivos más")}` : r.estado || "";
+      return r.estado === "ampliar" ? `pide ${plural(r.ampliaciones?.length || 0, "archivo más", "archivos más")}` : r.estado === "implementado" ? "terminado" : r.estado || "";
     case "juzgar-ampliacion":
     case "juzgar-ampliacion-2":
     case "juzgar-ampliacion-3": {
@@ -192,32 +210,32 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "aplicar-ampliacion-3":
       return plural(r.scopeExpansions?.length || 0, "archivo ampliado", "archivos ampliados");
     case "verify-diff":
-      if (r.ok) return `${plural(r.changedPaths?.length || 0, "archivo", "archivos")}, dentro del alcance`;
+      if (r.ok) return `${plural(r.changedPaths?.length || 0, "archivo", "archivos")}, ${r.changedPaths?.length === 1 ? "previsto" : "todos previstos"}`;
       return r.violations?.length ? plural(r.violations.length, "problema", "problemas") : "fuera del alcance";
     case "checks": {
       if (!Array.isArray(r.results)) return "";
       const bad = r.results.find((c) => !c.ok);
       if (bad) return `falló ${bad.command}`;
-      return `${r.results.length}/${r.results.length} OK`;
+      return `${r.results.length} de ${r.results.length} bien`;
     }
     case "fingerprint-after":
       return r.ok ? "árbol intacto" : "el árbol cambió tras los checks";
     case "draft-pr":
       if (r.ok === false) return r.error || "no se publicó";
       if (!r.publish) return "";
-      return r.publish.prNumber ? `PR #${r.publish.prNumber} en borrador` : "commit local, sin PR";
+      return r.publish.prNumber ? `#${r.publish.prNumber}, en borrador` : "commit local, sin PR";
     case "preparar-inspeccion":
       return `nivel ${r.nivel}, ${plural(r.seats?.length || 0, "revisor", "revisores")}`;
     case "review-panel":
-      return `${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
+      return `${r.asientos?.length ? `${plural(r.asientos.length, "revisor", "revisores")}, ` : ""}${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
     case "aplicar-decisiones": {
       const parts = [r.arreglar?.length && `${plural(r.arreglar.length, "vuelve", "vuelven")} al Taller`, r.aceptados?.length && plural(r.aceptados.length, "aceptado", "aceptados")];
       return parts.filter(Boolean).join(", ") || "nada que arreglar";
     }
     case "filter-findings": {
       const open = (r.confirmados?.length || 0) + (r.sinComprobar?.length || 0);
-      if (r.veredicto === "limpia") return "nada grave abierto";
-      return `${r.veredicto === "incompleta" ? "inspección incompleta, " : ""}${plural(open, "hallazgo grave abierto", "hallazgos graves abiertos")}`;
+      if (r.veredicto === "limpia") return "ninguno grave";
+      return `${r.veredicto === "incompleta" ? "inspección incompleta, " : ""}${plural(open, "grave sin resolver", "graves sin resolver")}`;
     }
     case "wait-ci":
       return CI_VERDICT[r.verdict] ? CI_VERDICT[r.verdict](r) : "";
@@ -373,10 +391,11 @@ export function buildRunTrace(run, topology) {
         endedAt: live?.endedAt || null,
         durationMs: live?.durationMs ?? null,
         model: shortModelName(live?.metrics?.models?.[0]),
-        tokensIn: live?.metrics ? uncachedIn(live.metrics) : 0,
-        tokensOut: live?.metrics?.outputTokens || 0,
         threadId: live?.threadId || null,
         attempts: live?.attempts || 1,
+        turns: live?.metrics?.turnsDetail || [],
+        // The Taller again: on a failed check, or on what the review found.
+        again: isRework(childByStage[stage.id]) ? "rework" : isCheckFix(childByStage[stage.id]) ? "check" : null,
         pass: childByStage.__pass?.[stage.id] || 1,
         // Which round its files are from, in a run that went back to the Taller.
         round: reworkOf(run) && childByStage[stage.id] && stage.id !== "preflight" ? (run.input?.iteration || 1) + (isRework(childByStage[stage.id]) ? 1 : 0) : null,
@@ -397,6 +416,8 @@ export function buildRunTrace(run, topology) {
     visible = visible.filter((s, i) => s.live || s.status === "waiting" || i > lastRan);
     return {
       id: stage.id,
+      // Every pass, not only the one shown.
+      cost: costOf(rowsOfStage(run, stage.id).flatMap((r) => r.turns)),
       label: STAGE_LABEL[stage.id] || stage.label,
       status,
       steps: visible,
@@ -423,6 +444,133 @@ export function buildRunTrace(run, topology) {
     (failedStage ? failedStage.steps.findLast((s) => s.live) : null) ||
     null;
   return { stages, focusStepId: focus?.id || null };
+}
+
+const AGAIN_LABEL = { rework: "Arreglar lo encontrado", check: "Arreglar los checks" };
+// What is going on wins over what is done; a check still to come keeps the group open.
+const GROUP_STATUS = ["failed", "waiting", "paused", "running", "cancelled", "skipped", "pending"];
+
+// The files the agent has edited so far, as T3 records them, inside its worktree.
+export function filesInProgress(step, worktree) {
+  if (!worktree || step.status !== "running") return [];
+  const root = `${worktree.replace(/\/+$/, "")}/`;
+  return [...new Set(step.turns.flatMap((t) => t.filesChanged || []))].filter((f) => f.startsWith(root)).map((f) => f.slice(root.length));
+}
+
+// A stage's steps as a person reads them (STEP_GROUPS), in the order they happen.
+export function displaySteps(stage, trace) {
+  const all = trace.stages.flatMap((s) => s.steps);
+  const resultOf = (id) => asObject(all.find((s) => s.id === id)?.result);
+  const byGroup = new Map();
+  for (const step of stage.steps) {
+    const group = stepGroup(step.id) || { id: step.id, label: step.label };
+    if (!byGroup.has(group.id)) byGroup.set(group.id, { group, members: [] });
+    byGroup.get(group.id).members.push(step);
+  }
+  const order = (id) => STEP_GROUPS.findIndex((g) => g.id === id);
+  return [...byGroup.values()]
+    .sort((a, b) => order(a.group.id) - order(b.group.id))
+    .map(({ group, members }) => {
+      const status = GROUP_STATUS.find((st) => members.some((m) => m.status === st)) || "completed";
+      const ran = members.filter((m) => m.live);
+      const lead =
+        (status !== "completed" && members.find((m) => m.status === status)) ||
+        (group.lead || []).map((id) => ran.find((m) => m.id === id)).find(Boolean) ||
+        ran[0] ||
+        members[0];
+      let summary = status === "waiting" || status === "pending" ? "" : lead.summary;
+      if (status === "completed" && group.id === "validar-plan") {
+        // The first check of a plan that was corrected gave way to the second.
+        const n = ran.filter((m) => !(m.id === "verificar-handoff" && ran.some((x) => x.id === "verificar-handoff-2"))).length;
+        summary = plural(n, "comprobación bien", "comprobaciones bien");
+      }
+      if (status === "completed" && ["tech-lead", "tech-lead-fix"].includes(group.id) && lead.result?.veredicto === "implementar") {
+        const risk = resultOf("aplicar-politica")?.riskLevel;
+        if (risk != null) summary += `, riesgo ${risk}`;
+      }
+      const files = group.id.startsWith("implement") ? filesInProgress(lead, resultOf("prepare-worktree")?.path) : [];
+      if (files.length) summary = plural(files.length, "archivo tocado", "archivos tocados");
+      if (status === "completed" && group.id === "implement" && lead.result?.estado === "implementado") {
+        const n = resultOf("verify-diff")?.changedPaths?.length;
+        if (n) summary = plural(n, "archivo cambiado", "archivos cambiados");
+      }
+      const starts = ran.map((m) => m.startedAt).filter(Boolean).sort();
+      const ends = ran.map((m) => m.endedAt);
+      const endedAt = ends.length && ends.every(Boolean) ? [...ends].sort().at(-1) : null;
+      const turns = members.flatMap((m) => m.turns);
+      return {
+        id: group.id,
+        label: (group.id === "implement" && AGAIN_LABEL[lead.again]) || group.label,
+        status,
+        summary,
+        members,
+        lead,
+        files,
+        startedAt: starts[0] || null,
+        endedAt,
+        // Small checks run at different moments: the time between the first and the last says nothing.
+        durationMs: ran.length > 1 ? ran.reduce((a, m) => a + (m.durationMs || 0), 0) : (lead.durationMs ?? null),
+        turns,
+        stats: statsOf(turns),
+      };
+    });
+}
+
+// What to say after a step's name: its result, or the state its icon already shows when there is none.
+export function stepOutcome(step) {
+  if (step.status === "completed") return step.summary;
+  if (step.status === "pending") return "";
+  if (step.status === "failed") return step.summary || STEP_STATUS_WORD.failed;
+  return [STEP_STATUS_WORD[step.status], step.status === "running" ? step.summary : ""].filter(Boolean).join(", ");
+}
+
+// "2 min": under a second there is nothing to say.
+export function stepElapsedMs(step, nowMs) {
+  if (["pending", "skipped"].includes(step.status)) return null;
+  const running = !step.endedAt;
+  const ms = running && step.lead ? liveElapsedMs(step.lead.startedAt, step.lead.endedAt, step.lead.durationMs, nowMs) : step.durationMs;
+  return ms != null && ms >= 1000 ? ms : null;
+}
+
+export function modelLabel(models) {
+  const names = [...new Set((models || []).map(modelName).filter(Boolean))];
+  return names.length > 1 ? `${names.length} modelos` : names[0] || "";
+}
+
+function rowName(name) {
+  const label = stepLabel(name);
+  const advisor = /^advise-blocker-(\d+)/.exec(name);
+  if (advisor) return `${label}, duda ${advisor[1]}`;
+  const seat = /^(revisor|reintento)-(.+)$/.exec(name);
+  if (seat) return `${label}, ${seat[2]}${seat[1] === "reintento" ? " (reintento)" : ""}`;
+  const verifier = /^(re)?verificar-(hallazgos|arreglos)-(\d+)/.exec(name);
+  if (verifier) return `${label}${verifier[2] === "arreglos" ? ", arreglos" : ""} ${verifier[3]}${verifier[1] ? " (reintento)" : ""}`;
+  return label;
+}
+
+// Every step with an agent, one by one and in every pass: a round back and a retry cost too.
+function rowsOfStage(run, stageId) {
+  const childOf = new Map((run?.children || []).map((c) => [c.runId, c]));
+  return allStepsOf(run)
+    .filter((s) => s.metrics?.turnsDetail?.length && (STAGE_OF_CHILD[childOf.get(s.childRunId)?.workflow] || STAGE_OF_CHILD[s.group] || STAGE_OF_CHILD[run.workflow]) === stageId)
+    .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0))
+    .map((s) => {
+      const child = childOf.get(s.childRunId);
+      const again = isRework(child) ? "rework" : isCheckFix(child) ? "check" : null;
+      const label = (s.name === "implement" && AGAIN_LABEL[again]) || rowName(s.name);
+      return { key: `${s.childRunId || ""}/${s.name}`, label: again === "rework" && s.name !== "implement" ? `${label}, otra vez` : label, turns: s.metrics.turnsDetail };
+    });
+}
+
+// The run's numbers: a row per step with an agent, a subtotal per stage, and the total.
+export function runStats(run, trace) {
+  // Every stage that worked, even one the round back left out of the page until it runs again.
+  const stages = Object.keys(STAGE_LABEL)
+    .map((id) => ({ id, label: STAGE_LABEL[id], stage: trace.stages.find((s) => s.id === id) || null, rows: rowsOfStage(run, id).map((r) => ({ ...r, stats: statsOf(r.turns) })) }))
+    .filter((s) => s.rows.length)
+    .map((s) => ({ ...s, cost: costOf(s.rows.flatMap((r) => r.turns)) }));
+  const turns = stages.flatMap((s) => s.rows.flatMap((r) => r.turns));
+  return { stages, total: statsOf(turns) };
 }
 
 export function stageElapsedMs(stage, nowMs) {
@@ -462,7 +610,7 @@ const ARTIFACT_LABEL = {
   "changes.patch": "Ver diff",
   "diff.json": "Revisión del diff (JSON)",
   "limpieza.json": "Limpieza (JSON)",
-  "revision.json": "Tu revisión (JSON)",
+  "revision.json": "Decisión (JSON)",
   "pr.json": "PR publicado (JSON)",
   "ci.json": "Lectura de la CI (JSON)",
   "review/hechos.md": "Lo que reciben los revisores",

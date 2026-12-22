@@ -1,9 +1,11 @@
+import { costOf, fmtCost } from "./cost.js";
+
 export function fmtMs(ms) {
   if (ms == null || Number.isNaN(ms)) return "—";
   const safe = Math.max(0, ms);
   if (safe < 1000) return `${Math.round(safe)} ms`;
   const s = safe / 1000;
-  if (s < 60) return `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
+  if (s < 60) return `${s < 10 ? s.toFixed(1).replace(".", ",") : Math.round(s)} s`;
   const m = Math.floor(s / 60);
   const remS = Math.round(s % 60);
   if (m < 60) return `${m}m ${String(remS).padStart(2, "0")}s`;
@@ -13,8 +15,8 @@ export function fmtMs(ms) {
 
 export function fmtNum(n) {
   if (!n) return "0";
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2)}M`;
-  if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(2).replace(".", ",")}M`;
+  if (n >= 1_000) return `${(n / 1_000).toFixed(1).replace(".", ",")}k`;
   return String(n);
 }
 
@@ -435,6 +437,19 @@ export function shortModelName(model) {
     .trim();
 }
 
+// The name people use: "Opus 5.5", "Neon", "GPT-6.3 Astra". Any other stays as it is.
+export function modelName(model) {
+  const id = shortModelName(model);
+  if (!id) return null;
+  const word = (w) => w[0].toUpperCase() + w.slice(1);
+  const claude = /^claude-([a-z]+)-(\d+)(?:-(\d{1,2}))?(?!\d)/.exec(id);
+  if (claude) return `${word(claude[1])} ${claude[2]}${claude[3] ? `.${claude[3]}` : ""}`;
+  const gemini = /^gemini-(?:4-)?(carbon|neon|helium|hydrogen)\b/.exec(id);
+  if (gemini) return word(gemini[1]);
+  const gpt = /^gpt-([\d.]+)-([a-z]+)/.exec(id);
+  return gpt ? `GPT-${gpt[1]} ${word(gpt[2])}` : id;
+}
+
 export function liveElapsedMs(isoStart, endedAt, fallbackMs, nowMs) {
   if (fallbackMs != null && endedAt) return fallbackMs;
   if (!isoStart) return fallbackMs ?? null;
@@ -722,26 +737,9 @@ export function fmtContext(used, max) {
   return `${fmtNum(used)} de ${fmtNum(max)}`;
 }
 
-// The facts of an agent step, short enough for one line. `m` is step.live.metrics.
-export function stepMetricFacts(m) {
-  if (!m) return [];
-  const facts = [];
-  const who = [m.providers?.map(providerLabel).join(" + "), m.models?.map(shortModelName).join(", ")].filter(Boolean).join(" · ");
-  if (who) facts.push(who);
-  if (m.usageStatus === "unavailable") facts.push("uso de tokens no registrado por el proveedor");
-  else {
-    if (m.inputTokens != null) facts.push(`${fmtNum(uncachedIn(m))} tokens nuevos de entrada, ${fmtNum(m.outputTokens)} de salida`);
-    if (m.cacheHitRatio != null) facts.push(`caché ${fmtPct(m.cacheHitRatio)}`);
-    if (m.usageStatus === "partial") facts.push("algún turno sin uso registrado");
-  }
-  const ctx = fmtContext(m.usedTokens, m.maxTokens);
-  if (ctx) facts.push(`contexto ${ctx}`);
-  return facts;
-}
-
 function advisorLabel(name) {
   const n = /^advise-blocker-(\d+)/.exec(name || "")?.[1];
-  return n ? `bloqueante ${n}` : null;
+  return n ? `duda ${n}` : null;
 }
 
 // Same rule as server.py step_usage_status: a running turn is pending, not "unregistered".
@@ -799,7 +797,7 @@ export function turnRows(m) {
     cache: fmtPct(t.cacheHitRatio) || "—",
     context: fmtContext(t.contextUsed, t.contextMax) || "—",
     tools: t.toolCalls ? `${t.toolCalls}${t.toolMs ? ` · ${fmtMs(t.toolMs)}` : ""}` : "0",
-    speed: t.speedTps != null ? `${Math.round(t.speedTps)} tok/s${t.speedMethod === "final" ? " (última respuesta)" : ""}` : "—",
+    cost: fmtCost(costOf([t])) || "—",
     noUsage: t.usageStatus === "unavailable",
     status: t.status,
   }));

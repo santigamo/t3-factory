@@ -22,7 +22,6 @@ import {
   Trace,
   TraceCollapsible,
   TraceCollapsibleContent,
-  TraceCollapsibleTrigger,
   TraceDescription,
   TraceIcon,
   TraceLine,
@@ -40,24 +39,28 @@ import {
   extractFicha,
   extractPolitica,
   extractTaskId,
-  fmtNum,
   liveElapsedMs,
   stopReason,
-  uncachedIn,
 } from "@/lib/format.js";
-import { fmtDuration, runState, shortReason, stepLabel, timeOfDay } from "@/lib/runList.js";
+import { fmtCost } from "@/lib/cost.js";
+import { fmtDuration, runState, shortReason, stepGroup, stepLabel, timeOfDay } from "@/lib/runList.js";
 import {
   STAGE_STATUS_WORD,
-  STEP_STATUS_WORD,
   artifactLabel,
   buildRunTrace,
+  displaySteps,
   isRunActive,
+  modelLabel,
   runLevelArtifacts,
+  runStats,
   stageElapsedMs,
+  stepElapsedMs,
+  stepOutcome,
   reworkOf,
   reworkReason,
 } from "@/lib/runDetail.js";
 import { StateIcon } from "./RunList.jsx";
+import { COST_NOTE, RunStats } from "./Stats.jsx";
 import StepBody, { ArtifactSheet } from "./StepBody.jsx";
 
 // The graph (and React Flow) only loads when its tab is opened.
@@ -212,61 +215,67 @@ function Ficha({ run }) {
   );
 }
 
-function StepLine({ step, nowMs }) {
-  const word = STEP_STATUS_WORD[step.status];
-  const elapsed = liveElapsedMs(step.startedAt, step.endedAt, step.durationMs, nowMs);
+const OUTCOME_TONE = { failed: "text-destructive", waiting: "text-amber-700 dark:text-amber-400" };
+
+// A name, what came out, and what it took. `right`: facts, the empty ones left out.
+function Line({ status, name, outcome, right, open, className }) {
+  const facts = right.filter(Boolean).join(" · ");
   return (
-    <TraceLine
-      status={traceStatus(step.status)}
-      className={cn("text-[13px]", step.status === "waiting" && "text-amber-700 dark:text-amber-400")}
-    >
-      <TraceIcon>
-        <StatusGlyph status={step.status} />
+    <TraceLine status={traceStatus(status)} className={cn("w-full items-baseline max-sm:flex-wrap", className)}>
+      <TraceIcon className="self-center max-sm:mt-1 max-sm:self-start">
+        <StatusGlyph status={status} />
       </TraceIcon>
-      <TraceTitle className="max-sm:whitespace-normal">
-        <span className="text-foreground">{step.label}</span>
-        {step.status === "completed" ? (
-          <>
-            <span className="sr-only"> hecho</span>
-            {step.summary ? ` · ${step.summary}` : ""}
-          </>
-        ) : (
-          ` · ${word}${step.summary ? `: ${step.summary}` : ""}`
-        )}
+      <TraceTitle className="max-sm:min-w-0 max-sm:flex-1 max-sm:whitespace-normal">
+        {name}
+        <span className="sr-only"> {STAGE_STATUS_WORD[status === "completed" ? "done" : status]}</span>
+        {outcome && <span className={OUTCOME_TONE[status]}> · {outcome}</span>}
       </TraceTitle>
-      {elapsed != null && step.status !== "pending" && <TraceDescription>{fmtDuration(elapsed)}</TraceDescription>}
+      {open !== undefined && <ChevronRight className={cn("size-3.5 shrink-0 self-center transition-transform", open && "rotate-90")} aria-hidden="true" />}
+      {facts && <TraceDescription className="ml-auto pl-3 max-sm:w-full max-sm:pl-5.5">{facts}</TraceDescription>}
     </TraceLine>
   );
 }
 
+function StepLine({ step, nowMs, open }) {
+  const elapsed = stepElapsedMs(step, nowMs);
+  return (
+    <Line
+      status={step.status}
+      open={open}
+      className="text-[13px]"
+      name={<span className={step.status === "pending" ? undefined : "text-foreground"}>{step.label}</span>}
+      outcome={stepOutcome(step)}
+      right={[modelLabel(step.turns.map((t) => t.model)), elapsed != null && fmtDuration(elapsed), fmtCost(step.stats?.cost)]}
+    />
+  );
+}
+
+const TRIGGER = "flex w-full min-w-0 cursor-pointer text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50";
+
 function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, onSubmitted }) {
   const stageOf = (stepId) => trace.stages.find((s) => s.steps.some((x) => x.id === stepId))?.id;
-  const [openSteps, setOpenSteps] = useState(() => new Set([initialStep || trace.focusStepId].filter(Boolean)));
-  const [openStages, setOpenStages] = useState(
-    () =>
-      new Set(
-        trace.stages
-          .filter((s) => ["running", "paused", "waiting", "failed", "returned"].includes(s.status) || s.id === stageOf(initialStep))
-          .map((s) => s.id),
-      ),
-  );
+  // The list, the graph and the focus name the workflow's steps; here some of them share a line.
+  const shown = (stepId) => stepGroup(stepId)?.id || stepId;
+  const branch = trace.stages.flatMap((s) => s.steps).find((s) => s.id === "prepare-worktree")?.result?.branch;
+  const [openSteps, setOpenSteps] = useState(() => new Set([shown(initialStep || trace.focusStepId)].filter(Boolean)));
+  // All open unless closed by hand: a stage that starts later opens too.
+  const [closedStages, setClosedStages] = useState(() => new Set());
+  const reopen = (sid) => sid && setClosedStages((prev) => (prev.has(sid) ? new Set([...prev].filter((x) => x !== sid)) : prev));
 
   // A live run moves on: open where it is now, without closing what the reader opened.
   useEffect(() => {
     const focus = trace.focusStepId;
     if (!focus) return;
-    setOpenSteps((prev) => (prev.has(focus) ? prev : new Set([...prev, focus])));
-    const sid = stageOf(focus);
-    if (sid) setOpenStages((prev) => (prev.has(sid) ? prev : new Set([...prev, sid])));
+    setOpenSteps((prev) => (prev.has(shown(focus)) ? prev : new Set([...prev, shown(focus)])));
+    reopen(stageOf(focus));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [trace.focusStepId]);
 
   useEffect(() => {
     if (!initialStep) return;
-    setOpenSteps((prev) => (prev.has(initialStep) ? prev : new Set([...prev, initialStep])));
-    const sid = stageOf(initialStep);
-    if (sid) setOpenStages((prev) => (prev.has(sid) ? prev : new Set([...prev, sid])));
-    const t = setTimeout(() => document.getElementById(`step-${initialStep}`)?.scrollIntoView({ block: "center" }), 60);
+    setOpenSteps((prev) => (prev.has(shown(initialStep)) ? prev : new Set([...prev, shown(initialStep)])));
+    reopen(stageOf(initialStep));
+    const t = setTimeout(() => document.getElementById(`step-${shown(initialStep)}`)?.scrollIntoView({ block: "center" }), 60);
     return () => clearTimeout(t);
     // Re-run once the stages exist (the run can arrive before the topology).
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -281,7 +290,7 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
     });
 
   const renderStep = (step) => {
-    const expandable = Boolean(step.live) || step.status === "waiting";
+    const expandable = step.members.some((m) => m.live) || step.status === "waiting";
     if (!expandable) {
       return (
         <div key={step.id} id={`step-${step.id}`} className="scroll-mt-20">
@@ -297,12 +306,12 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
         open={openSteps.has(step.id)}
         onOpenChange={(o) => toggle(setOpenSteps, step.id, o)}
       >
-        <TraceCollapsibleTrigger>
-          <StepLine step={step} nowMs={nowMs} />
-        </TraceCollapsibleTrigger>
+        <CollapsibleTrigger className={TRIGGER}>
+          <StepLine step={step} nowMs={nowMs} open={openSteps.has(step.id)} />
+        </CollapsibleTrigger>
         {/* The review keeps its draft (choices, notes, questions) while folded. */}
-        <TraceCollapsibleContent keepMounted={step.kind === "human" && step.status === "waiting"}>
-          <StepBody step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
+        <TraceCollapsibleContent keepMounted={step.status === "waiting"}>
+          <StepBody step={step} run={run} artifacts={artifacts} worktreeBranch={branch} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
         </TraceCollapsibleContent>
       </TraceCollapsible>
     );
@@ -314,52 +323,24 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
     <Trace className="gap-3">
       {trace.stages.map((stage) => {
         const elapsed = stageElapsedMs(stage, nowMs);
-        const done = stage.steps.filter((s) => s.status === "completed").length;
-        const line = (
-          <TraceLine status={traceStatus(stage.status === "done" ? "completed" : stage.status)} className="text-sm">
-            <TraceIcon>
-              <StatusGlyph status={stage.status} />
-            </TraceIcon>
-            <TraceTitle className="max-sm:whitespace-normal">
-              <span className="font-medium text-foreground">{stage.label}</span> · {STAGE_STATUS_WORD[stage.status]}
-              {stage.steps.length > 0 && !["done", "pending"].includes(stage.status) ? ` (${done} de ${stage.steps.length} pasos)` : ""}
-            </TraceTitle>
-            {elapsed != null && <TraceDescription>{fmtDuration(elapsed)}</TraceDescription>}
-          </TraceLine>
+        const line = (open) => (
+          <Line
+            status={stage.status}
+            open={open}
+            className="text-sm"
+            name={<span className={stage.status === "pending" ? undefined : "font-medium text-foreground"}>{stage.label}</span>}
+            outcome={["done", "pending"].includes(stage.status) ? "" : STAGE_STATUS_WORD[stage.status]}
+            right={[elapsed >= 1000 && fmtDuration(elapsed), fmtCost(stage.cost)]}
+          />
         );
         // A stage that never started has nothing to open.
-        if (stage.steps.length === 0) return <div key={stage.id}>{line}</div>;
+        if (stage.steps.length === 0) return <div key={stage.id}>{line()}</div>;
         return (
-          <TraceCollapsible key={stage.id} open={openStages.has(stage.id)} onOpenChange={(o) => toggle(setOpenStages, stage.id, o)}>
-            <TraceCollapsibleTrigger>{line}</TraceCollapsibleTrigger>
+          <TraceCollapsible key={stage.id} open={!closedStages.has(stage.id)} onOpenChange={(o) => toggle(setClosedStages, stage.id, !o)}>
+            <CollapsibleTrigger className={TRIGGER}>{line(!closedStages.has(stage.id))}</CollapsibleTrigger>
             <TraceCollapsibleContent keepMounted={stage.status === "waiting"}>
               <Trace className="gap-2.5">
-                {(() => {
-                  // In a stage that is still going (or stopped), the finished steps fold into one line.
-                  const busy = stage.steps.some((x) => ["waiting", "failed", "running", "paused"].includes(x.status));
-                  const folded = busy ? stage.steps.filter((x) => x.status === "completed" && x.id !== initialStep) : [];
-                  if (folded.length < 2) return stage.steps.map(renderStep);
-                  const groupId = `done-${stage.id}`;
-                  return [
-                    <TraceCollapsible key={groupId} open={openSteps.has(groupId)} onOpenChange={(o) => toggle(setOpenSteps, groupId, o)}>
-                      <TraceCollapsibleTrigger>
-                        <TraceLine className="text-[13px]">
-                          <TraceIcon>
-                            <StatusGlyph status="completed" />
-                          </TraceIcon>
-                          <TraceTitle>
-                            {folded.length} pasos terminados
-                            <span className="sr-only">: {folded.map((x) => x.label).join(", ")}</span>
-                          </TraceTitle>
-                        </TraceLine>
-                      </TraceCollapsibleTrigger>
-                      <TraceCollapsibleContent>
-                        <Trace className="gap-2.5">{folded.map(renderStep)}</Trace>
-                      </TraceCollapsibleContent>
-                    </TraceCollapsible>,
-                    ...stage.steps.filter((x) => !folded.includes(x)).map(renderStep),
-                  ];
-                })()}
+                {displaySteps(stage, trace).map(renderStep)}
               </Trace>
             </TraceCollapsibleContent>
           </TraceCollapsible>
@@ -374,6 +355,8 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   const [artifacts, setArtifacts] = useState([]);
   const [artifactPath, setArtifactPath] = useState(null);
   const trace = useMemo(() => buildRunTrace(run, topology), [run, topology]);
+  const numbers = useMemo(() => runStats(run, trace), [run, trace]);
+  const total = fmtCost(numbers.total?.cost);
   const state = summaryState(run);
   const active = isRunActive(run);
   const taskId = extractTaskId(run);
@@ -449,6 +432,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
             <span>
               {timeOfDay(run.startedAt)}
               {elapsed != null ? ` · ${active ? "lleva" : "duró"} ${fmtDuration(elapsed)}` : ""}
+              {total ? ` · ${total}${active ? " hasta ahora" : ""}` : ""}
             </span>
           </div>
           {active && (
@@ -479,6 +463,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList variant="line">
           <TabsTrigger value="pasos">Pasos</TabsTrigger>
+          <TabsTrigger value="estadisticas">Estadísticas</TabsTrigger>
           <TabsTrigger value="grafo">Grafo</TabsTrigger>
         </TabsList>
         <TabsContent value="pasos" className="pt-4" keepMounted>
@@ -495,26 +480,21 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
               onRefresh();
             }}
           />
-          {(runLevelArtifacts(artifacts).length > 0 || run.totals?.inputTokens > 0 || run.totals?.usageIncomplete) && (
-            <div className="mt-6 flex flex-wrap items-center gap-2 border-t pt-3 text-xs text-muted-foreground">
-              {run.totals?.inputTokens > 0 ? (
-                <span className="mr-2">
-                  {fmtNum(uncachedIn(run.totals))} tokens nuevos de entrada · {fmtNum(run.totals.outputTokens)} de salida
-                  {` · caché ${Math.round(((run.totals.cachedInputTokens || 0) / run.totals.inputTokens) * 100)} %`}
-                  {run.totals.usageIncomplete && (
-                    <span title="Algún turno no tiene el uso de tokens registrado por su proveedor"> · incompleto</span>
-                  )}
-                </span>
-              ) : (
-                run.totals?.usageIncomplete && <span className="mr-2">Uso de tokens no registrado por el proveedor</span>
-              )}
-              {runLevelArtifacts(artifacts).map((p) => (
-                <Button key={p} size="xs" variant="ghost" onClick={() => setArtifactPath(p)}>
-                  {artifactLabel(p)}
-                </Button>
-              ))}
+          {(runLevelArtifacts(artifacts).length > 0 || total) && (
+            <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
+              {total && <span>{COST_NOTE}</span>}
+              <span className="flex flex-wrap gap-2">
+                {runLevelArtifacts(artifacts).map((p) => (
+                  <Button key={p} size="xs" variant="ghost" onClick={() => setArtifactPath(p)}>
+                    {artifactLabel(p)}
+                  </Button>
+                ))}
+              </span>
             </div>
           )}
+        </TabsContent>
+        <TabsContent value="estadisticas" className="pt-4">
+          <RunStats stats={numbers} stageMs={(stage) => (stage?.startedAt ? stageElapsedMs(stage, nowMs) : null)} />
         </TabsContent>
         <TabsContent value="grafo" className="pt-4">
           <div className="graph-legacy">

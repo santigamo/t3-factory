@@ -112,8 +112,8 @@ describe("buildRunTrace", () => {
     expect(t.focusStepId).toBe("revision-humana");
     const pre = t.stages[0];
     expect(pre.status).toBe("waiting");
-    expect(pre.steps.at(-1)).toMatchObject({ id: "revision-humana", status: "waiting", summary: "decide cómo seguir" });
-    expect(pre.steps.find((s) => s.id === "advise-blockers").summary).toBe("2 consejos");
+    expect(pre.steps.at(-1)).toMatchObject({ id: "revision-humana", status: "waiting", summary: "" });
+    expect(pre.steps.find((s) => s.id === "advise-blockers").summary).toBe("2 dudas");
     expect(t.stages.slice(1).map((s) => s.status)).toEqual(["pending", "pending"]);
   });
 
@@ -192,7 +192,7 @@ describe("buildRunTrace", () => {
     const t = buildRunTrace(run, topo2);
     expect(t.stages[0].status).toBe("done");
     const first = t.stages[0].steps.find((s) => s.id === "verificar-handoff");
-    expect(first).toMatchObject({ status: "completed", summary: "1 error, corregidos después" });
+    expect(first).toMatchObject({ status: "completed", summary: "1 error, corregido después" });
     expect(t.focusStepId).toBeNull();
   });
 
@@ -336,7 +336,7 @@ describe("buildRunTrace", () => {
     };
     const t = buildRunTrace(run, withFix());
     expect(t.stages[0].status).toBe("running");
-    expect(t.stages[0].steps.find((s) => s.id === "verificar-handoff")).toMatchObject({ status: "completed", summary: "1 error, enviados a corregir" });
+    expect(t.stages[0].steps.find((s) => s.id === "verificar-handoff")).toMatchObject({ status: "completed", summary: "1 error, en corrección" });
     expect(t.focusStepId).toBe("tech-lead-fix");
   });
 
@@ -425,9 +425,9 @@ describe("step summaries and artifacts", () => {
   });
 
   test("summaries say the outcome in words", () => {
-    expect(stepSummary("tech-lead", { veredicto: "revisar", bloqueantes: [{}] }, "completed")).toBe("revisar, 1 bloqueante");
-    expect(stepSummary("detectar-conflictos", { status: "clear", openPrCount: 3 }, "completed")).toBe("sin choques (3 PRs abiertos)");
-    expect(stepSummary("verify-diff", { ok: true, changedPaths: ["a", "b"] }, "completed")).toBe("2 archivos, dentro del alcance");
+    expect(stepSummary("tech-lead", { veredicto: "revisar", bloqueantes: [{}] }, "completed")).toBe("1 duda por decidir");
+    expect(stepSummary("detectar-conflictos", { status: "clear", openPrCount: 3 }, "completed")).toBe("ninguno (3 PR abiertos)");
+    expect(stepSummary("verify-diff", { ok: true, changedPaths: ["a", "b"] }, "completed")).toBe("2 archivos, todos previstos");
     expect(stepSummary("fingerprint-after", { ok: false }, "failed")).toBe("el árbol cambió tras los checks");
   });
 

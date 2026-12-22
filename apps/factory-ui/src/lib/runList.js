@@ -8,55 +8,45 @@ export const STAGE_LABEL = {
   review: "04 Inspección",
 };
 
-const STEP_LABEL = {
-  "cargar-politica": "Cargar política",
-  "leer-plantilla-pr": "Plantilla del PR",
-  "tech-lead": "Tech Lead",
-  "verificar-handoff": "Verificar plan",
-  "verificar-handoff-2": "Verificar plan",
-  "tech-lead-fix": "Corregir plan",
-  "aplicar-politica": "Aplicar política",
-  "detectar-conflictos": "Conflictos con PRs",
-  "advise-blockers": "Asesor de bloqueantes",
-  "revision-humana": "Revisión humana",
-  "prepare-worktree": "Preparar worktree",
-  implement: "Implementar",
-  "verify-diff": "Revisar el diff",
-  "preparar-limpieza": "Preparar limpieza",
-  cleanup: "Limpieza",
-  "aplicar-limpieza": "Medir limpieza",
-  checks: "Checks",
-  "fingerprint-after": "Comprobar árbol",
-  "draft-pr": "PR en borrador",
-  "wait-ci": "CI",
-  "preparar-inspeccion": "Preparar inspección",
-  "review-panel": "Panel ciego",
-  "filter-findings": "Comprobar y filtrar",
-  "preguntar-hallazgos": "Preparar pregunta",
-  "decidir-hallazgos": "Decidir hallazgos",
-  "aplicar-decisiones": "Aplicar decisiones",
-};
+// The steps a person sees: each says what it does, the same in every run, and what came out of it goes next
+// to it. One can stand for several of the workflow's (`members`): the small checks nobody follows one by one.
+// `lead`: whose result tells how it went, the first that ran.
+export const STEP_GROUPS = [
+  { id: "tech-lead", label: "Planificar" },
+  { id: "tech-lead-fix", label: "Corregir el plan" },
+  { id: "validar-plan", label: "Validar el plan", members: ["cargar-politica", "leer-plantilla-pr", "verificar-handoff", "verificar-handoff-2", "aplicar-politica"] },
+  { id: "detectar-conflictos", label: "Buscar choques con otros PR" },
+  { id: "advise-blockers", label: "Consultar al asesor" },
+  { id: "revision-humana", label: "Decidir cómo seguir" },
+  { id: "prepare-worktree", label: "Preparar la rama" },
+  { id: "implement", label: "Escribir el código" },
+  ...["", "-2", "-3"].flatMap((n) => [
+    { id: `ampliacion${n}`, label: "Ampliar el alcance", members: ["juzgar", "asesorar", "preguntar", "aplicar"].map((x) => `${x}-ampliacion${n}`), lead: [`aplicar-ampliacion${n}`, `asesorar-ampliacion${n}`] },
+    { id: `ampliar-alcance${n}`, label: "Decidir si se amplía" },
+    { id: `implement-ampliado${n}`, label: "Seguir con el código" },
+  ]),
+  { id: "verify-diff", label: "Revisar qué archivos cambió" },
+  { id: "cleanup", label: "Limpiar el código", members: ["preparar-limpieza", "cleanup", "aplicar-limpieza"], lead: ["aplicar-limpieza", "cleanup"] },
+  { id: "checks", label: "Pasar los checks", members: ["checks", "fingerprint-after"] },
+  { id: "draft-pr", label: "Abrir el PR" },
+  { id: "wait-ci", label: "Esperar a la CI" },
+  { id: "review-panel", label: "Revisar el código", members: ["preparar-inspeccion", "review-panel"], lead: ["review-panel"] },
+  { id: "filter-findings", label: "Comprobar los hallazgos" },
+  { id: "decidir-hallazgos", label: "Decidir qué se arregla", members: ["preguntar-hallazgos", "decidir-hallazgos", "aplicar-decisiones"], lead: ["aplicar-decisiones"] },
+];
+const GROUP_OF = new Map(STEP_GROUPS.flatMap((g) => (g.members || [g.id]).map((m) => [m, g])));
 
-
-// Widening the scope during the run can take more than one round (`-2`, `-3`).
-const EXPANSION_LABEL = {
-  "juzgar-ampliacion": "Juzgar ampliación",
-  "asesorar-ampliacion": "Asesor de alcance",
-  "preguntar-ampliacion": "Preparar pregunta",
-  "ampliar-alcance": "Ampliar alcance",
-  "aplicar-ampliacion": "Aplicar ampliación",
-  "implement-ampliado": "Implementar ampliado",
-};
+export function stepGroup(name) {
+  if (!name) return null;
+  if (name.startsWith("advise-blocker")) return GROUP_OF.get("advise-blockers");
+  if (CI_STEP_RE.test(name)) return GROUP_OF.get("wait-ci");
+  if (/^(?:revisor|reintento)-/.test(name)) return GROUP_OF.get("review-panel");
+  if (/^(?:re)?verificar-(?:hallazgos|arreglos)-/.test(name)) return GROUP_OF.get("filter-findings");
+  return GROUP_OF.get(name) || null;
+}
 
 export function stepLabel(name) {
-  if (!name) return "";
-  if (name.startsWith("advise-blocker")) return "Asesor de bloqueantes";
-  if (CI_STEP_RE.test(name)) return "CI";
-  if (/^(?:revisor|reintento)-/.test(name)) return "Panel ciego";
-  if (/^(?:re)?verificar-(?:hallazgos|arreglos)-/.test(name)) return "Comprobar y filtrar";
-  const expansion = EXPANSION_LABEL[name.replace(/-\d$/, "")];
-  if (expansion) return expansion;
-  return STEP_LABEL[name] || name;
+  return stepGroup(name)?.label || name || "";
 }
 
 export const TIPO_LABEL = { fix: "Fix", feature: "Feature", ui: "UI", ops: "Ops", docs: "Docs", refactor: "Refactor" };

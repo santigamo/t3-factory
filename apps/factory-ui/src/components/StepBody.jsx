@@ -3,11 +3,12 @@ import { ExternalLink, FileText } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetDescription, SheetHeader, SheetTitle } from "@/components/ui/sheet";
 import { cn } from "@/lib/utils";
-import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs, fmtNum, stepMetricFacts, turnRows } from "@/lib/format.js";
+import { extractAsesorias, extractConflictos, extractPolitica, extractValidacion, fmtMs } from "@/lib/format.js";
 import { FUERA_DE_ALCANCE_MOTIVOS, artifactLabel, artifactsForStep, artifactsOfRound, checkLogPath } from "@/lib/runDetail.js";
 import FindingsForm from "./FindingsForm.jsx";
 import ScopeForm, { ScopeItems } from "./ScopeForm.jsx";
 import ReviewForm, { Answer, useQuestions } from "./ReviewForm.jsx";
+import { StepStats } from "./Stats.jsx";
 
 function Label({ children }) {
   return <div className="mb-1 text-[11px] font-medium tracking-wide text-muted-foreground uppercase">{children}</div>;
@@ -80,21 +81,20 @@ function ReviewOutcome({ run, result }) {
   if (!value?.accion && !decisiones.length && !questions.length) return null;
   return (
     <div className="flex flex-col gap-3">
-      {value?.accion && (
-        <p>
-          Decisión: <span className="text-foreground">{value.accion}</span>
-        </p>
-      )}
+      {value?.accion === "parar" && <p>Se paró el run.</p>}
+      {value?.accion === "cerrar" && <p>Se cerró la tarea: ya estaba resuelta.</p>}
       {decisiones.length > 0 && (
         <ul className="flex flex-col gap-1.5">
           {decisiones.map((d) => (
             <li key={d.id}>
-              <span className="font-mono text-foreground">{d.id}</span> {d.respuesta}
+              {d.pregunta && <div>{d.pregunta}</div>}
+              <div className="text-foreground">{d.respuesta}</div>
               {d.nota && <div>Nota: {d.nota}</div>}
             </li>
           ))}
         </ul>
       )}
+      {value?.enviadaPor && <p>La envió {value.enviadaPor}.</p>}
       {questions.length > 0 && (
         <div className="flex flex-col gap-2">
           <Label>Preguntas que hiciste</Label>
@@ -258,14 +258,14 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       const settled = ((run.children || []).find((c) => c.workflow === "pre-check") || run).result?.decisionesAsesor || [];
       return (
         <ul className="flex flex-col gap-2">
-          {list.map((a) => (
+          {list.map((a, i) => (
             <li key={a.blockerId}>
-              <span className="font-mono text-foreground">{a.blockerId}</span>{" "}
+              {list.length > 1 && <span className="text-foreground">Duda {i + 1}: </span>}
               {a.ok === false
                 ? "sin segunda opinión: el asesor no pudo revisarlo"
                 : a.sustituida
                   ? "sin segunda opinión: propuso algo que no es ninguna de las opciones"
-                  : `${a.veredicto === "sobrebloqueo" ? "posible sobrebloqueo" : "bloqueante real"} · confianza ${a.confianza}`}
+                  : `${a.veredicto === "sobrebloqueo" ? "no hacía falta preguntar" : "hacía falta preguntar"} · confianza ${a.confianza}`}
               {a.ok !== false && !a.sustituida && <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>}
               {a.sustituida && a.opcionPropuesta && <div>Propuso: «{a.opcionPropuesta}»</div>}
               {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
@@ -489,89 +489,111 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
   }
 }
 
-export default function StepBody({ step, run, artifacts: all, onOpenArtifact, onSubmitted }) {
-  const artifacts = artifactsOfRound(all, step.round);
-  // Check logs get their own buttons next to each command; without a readable result, list them here.
-  const checksListed = step.id === "checks" && Array.isArray(step.result?.results) && step.result.results.length > 0;
-  // While the review waits, its JSON is not yours yet: no artifact chips under the form.
-  const files = checksListed || step.status === "waiting" ? [] : artifactsForStep(step.id, artifacts);
-  const showRaw = step.live && step.status !== "waiting";
-  const metrics = step.live?.metrics || null;
-  const facts = [];
-  if (step.durationMs != null) facts.push(fmtMs(step.durationMs));
-  if (metrics) facts.push(...stepMetricFacts(metrics));
-  else {
-    if (step.model) facts.push(step.model);
-    if (step.tokensIn || step.tokensOut) facts.push(`${fmtNum(step.tokensIn)} tokens nuevos de entrada, ${fmtNum(step.tokensOut)} de salida`);
-  }
-  if (step.attempts > 1) facts.push(`intento ${step.attempts}`);
-  const rows = turnRows(metrics);
+function Fold({ label, children }) {
   return (
-    <div className="flex flex-col gap-3 text-xs text-muted-foreground">
-      <StepContent step={step} run={run} artifacts={artifacts} onOpenArtifact={onOpenArtifact} onSubmitted={onSubmitted} />
-      {(files.length > 0 || showRaw) && (
-        <div className="flex flex-wrap items-center gap-2">
-          {files.map((p) => (
-            <ArtifactButton key={p} path={p} onOpen={onOpenArtifact} />
-          ))}
-          {showRaw && (
-            <details className="w-full">
-              <summary className="cursor-pointer text-muted-foreground hover:text-foreground">Datos en bruto del paso</summary>
-              <pre className="mt-1 max-h-72 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug">{JSON.stringify(step.live, null, 2)}</pre>
-            </details>
-          )}
-        </div>
-      )}
-      {facts.length > 0 && <p className="text-[11px] text-muted-foreground/80">{facts.join(" · ")}</p>}
-      {rows.length > 0 && <TurnTable rows={rows} />}
-    </div>
+    <details>
+      <summary className="w-fit cursor-pointer text-muted-foreground hover:text-foreground">{label}</summary>
+      <div className="mt-2">{children}</div>
+    </details>
   );
 }
 
-// Every agent turn of the step: who ran it, how long, tokens, cache, context, tools and speed.
-// "—" means the provider did not record it (e.g. Antigravity has no honest speed).
-function TurnTable({ rows }) {
+// The small checks behind "Validar el plan": one line each, what it looked at on demand.
+const CHECK_LABEL = {
+  "cargar-politica": "Política",
+  "leer-plantilla-pr": "Plantilla del PR",
+  "verificar-handoff": "Plan frente al repo",
+  "verificar-handoff-2": "Plan corregido frente al repo",
+  "aplicar-politica": "Riesgo y checks",
+};
+
+function CheckList({ members, ...rest }) {
   return (
-    <details className="text-[11px]">
-      <summary className="w-fit cursor-pointer text-muted-foreground/80 hover:text-foreground">
-        Detalle por turno ({rows.length})
-      </summary>
-      <div className="mt-1.5 overflow-x-auto">
-        <table className="w-full min-w-[640px] border-collapse text-left tabular-nums">
-          <thead className="text-muted-foreground">
-            <tr className="border-b">
-              {["#", "Proveedor · modelo", "Duración", "Entrada nueva", "Salida", "Caché", "Contexto", "Herramientas", "Velocidad"].map((h) => (
-                <th key={h} scope="col" className="py-1 pr-3 font-normal whitespace-nowrap">
-                  {h}
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((r) => (
-              <tr key={r.key} className="border-b border-border/50 align-top">
-                <td className="py-1 pr-3">{r.n}</td>
-                <td className="py-1 pr-3 text-foreground/80">
-                  {r.who}
-                  {r.part && <span className="block text-muted-foreground">{r.part}</span>}
-                  {r.options && <span className="block text-muted-foreground">{r.options}</span>}
-                  {r.status && r.status !== "completed" && <span className="block text-amber-700 dark:text-amber-400">{r.status}</span>}
-                </td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.duration}</td>
-                <td className="py-1 pr-3 whitespace-nowrap" title={r.noUsage ? "El proveedor no registró el uso de este turno" : undefined}>
-                  {r.input}
-                </td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.output}</td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.cache}</td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.context}</td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.tools}</td>
-                <td className="py-1 pr-3 whitespace-nowrap">{r.speed}</td>
-              </tr>
+    <ul className="flex flex-col gap-1.5">
+      {members
+        .filter((m) => m.live)
+        .map((m) => {
+          const bad = m.status === "failed";
+          return (
+            <li key={m.id}>
+              <details open={bad}>
+                <summary className={cn("w-fit cursor-pointer hover:text-foreground", bad && "text-destructive")}>
+                  <span className={bad ? undefined : "text-foreground"}>{CHECK_LABEL[m.id] || m.label}</span>
+                  {m.summary ? ` · ${m.summary}` : ""}
+                </summary>
+                <div className="mt-1.5 border-l pl-3">
+                  <StepContent step={m} {...rest} />
+                </div>
+              </details>
+            </li>
+          );
+        })}
+    </ul>
+  );
+}
+
+// `step` is one of displaySteps: what it found, then its numbers, then the raw data, each a click further.
+export default function StepBody({ step, run, artifacts: all, worktreeBranch, onOpenArtifact, onSubmitted }) {
+  const { members, stats } = step;
+  const waiting = step.status === "waiting";
+  const files = members.flatMap((m) => {
+    // Check logs get their own buttons next to each command; without a readable result, list them here.
+    const listed = m.id === "checks" && Array.isArray(m.result?.results) && m.result.results.length > 0;
+    return listed || m.status === "waiting" ? [] : artifactsForStep(m.id, artifactsOfRound(all, m.round));
+  });
+  const readable = files.filter((p) => !p.endsWith(".json"));
+  const json = files.filter((p) => p.endsWith(".json"));
+  const raw = members.filter((m) => m.live && m.status !== "waiting");
+  const rest = { run, onOpenArtifact, onSubmitted };
+  return (
+    <div className="flex flex-col gap-3 text-xs text-muted-foreground">
+      {step.id === "validar-plan" ? (
+        <CheckList members={members} artifacts={all} {...rest} />
+      ) : (
+        members
+          .filter((m) => m.live || m.status === "waiting")
+          .map((m) => <StepContent key={m.id} step={m} artifacts={artifactsOfRound(all, m.round)} {...rest} />)
+      )}
+      {step.files.length > 0 && <Paths paths={step.files} />}
+      {step.id === "implement" && step.status === "running" && worktreeBranch && (
+        <p>
+          Rama <span className="font-mono text-[11px]">{worktreeBranch}</span>
+        </p>
+      )}
+      {readable.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          {readable.map((p) => (
+            <ArtifactButton key={p} path={p} onOpen={onOpenArtifact} />
+          ))}
+        </div>
+      )}
+      {stats && !waiting && (
+        <Fold label="Estadísticas">
+          <StepStats stats={stats} turns={step.turns} attempts={Math.max(...members.map((m) => m.attempts))} />
+        </Fold>
+      )}
+      {raw.length > 0 && !waiting && (
+        <Fold label="Detalles técnicos">
+          <div className="flex flex-col gap-2">
+            {json.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2">
+                {json.map((p) => (
+                  <ArtifactButton key={p} path={p} onOpen={onOpenArtifact} />
+                ))}
+              </div>
+            )}
+            {raw.map((m) => (
+              <details key={m.id}>
+                <summary className="w-fit cursor-pointer hover:text-foreground">
+                  Datos en bruto de <span className="font-mono">{m.id}</span>
+                </summary>
+                <pre className="mt-1 max-h-72 overflow-auto bg-muted p-2 font-mono text-[11px] leading-snug">{JSON.stringify(m.live, null, 2)}</pre>
+              </details>
             ))}
-          </tbody>
-        </table>
-      </div>
-    </details>
+          </div>
+        </Fold>
+      )}
+    </div>
   );
 }
 

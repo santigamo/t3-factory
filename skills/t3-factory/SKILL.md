@@ -124,9 +124,10 @@ t3 workflow signal \
   --run <preCheckChildRunId> \
   --wait revision-humana \
   --id "<rootRunId>:revision" \
-  '{"accion":"implementar","decisiones":[{"id":"b1","pregunta":"<the blocker pregunta>","respuesta":"<exact label from opciones>","nota":""}]}'
+  '{"accion":"implementar","enviadaPor":"el supervisor, con la respuesta de la persona","decisiones":[{"id":"b1","pregunta":"<the blocker pregunta>","respuesta":"<exact label from opciones>","nota":""}]}'
 ```
 
+- `enviadaPor` (optional) says who sent it; the run page shows it next to the decision.
 - Every decision needs `id`, `pregunta` (copy the blocker's) and `respuesta`, and `nota` (`""` when there is none): without them the signal does not decode.
 - Valid `accion`: `"implementar"`, `"parar"`, or `"cerrar"` (only when `veredicto === "yaResuelto"`). `parar` and `cerrar` still send `"decisiones": []`.
 - Own answer: `{"id":"b1","pregunta":"…","respuesta":"<the human's words>","personalizada":true,"nota":""}`. With `implementar`, every blocker needs a valid decision, or the run stops as an invalid review.

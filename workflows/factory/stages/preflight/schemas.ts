@@ -135,6 +135,8 @@ export function makePreflightSchemas(Schema, shared) {
 
   const RevisionSchema = Schema.Struct({
     accion: AccionRevisionSchema,
+    // Who sent it, for the record: the person themselves or whoever relays their answer.
+    enviadaPor: Schema.optional(Schema.String),
     decisiones: Schema.Array(
       Schema.Struct({
         id: Schema.String,
