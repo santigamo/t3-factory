@@ -58,6 +58,7 @@ import {
   stepElapsedMs,
   stepOutcome,
   reworkOf,
+  leftBehind,
   reworkReason,
 } from "@/lib/runDetail.js";
 import { StateIcon } from "./RunList.jsx";
@@ -452,7 +453,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
         <Encargo key={run.runId} run={run} />
         <Ficha run={run} />
         {!reason && reworkReason(run) && (
-          <p className="mt-1 border-l-2 border-amber-500/50 pl-3 text-[13px] text-muted-foreground">El arreglo de la inspección no llegó al PR: {shortReason(reworkReason(run))}</p>
+          <p className="mt-1 border-l-2 border-amber-500/50 pl-3 text-[13px] text-muted-foreground">El arreglo de la inspección no llegó al PR: {shortReason(reworkReason(run))}{leftBehind(run)}</p>
         )}
         {reason && (
           <p

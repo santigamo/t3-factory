@@ -699,6 +699,71 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(eventsOf(home)).toContain("factory.rework_failed");
     expect(eventsOf(home)).not.toContain("factory.stopped");
   });
+  test("what a person opened reaches the Taller of the round, and only that one", async () => {
+    const arreglar = [{ id: "H1", nota: "", abre: ["packages/db/"], noAbre: ["**"] }, { id: "H3", nota: "NOTA" }];
+    const { home, out } = await go({ ...upTo04, review: rev({ arreglar }), "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
+    await out;
+    const i2 = payloadOf("implementation-r2");
+    expect(i2.politica.zonasAbiertas).toEqual([{ patron: "packages/db/", por: "H1" }]);
+    expect(i2.findings[0]).toContain("Rutas que abre para arreglarlo: packages/db/");
+    expect(payloadOf("implementation").politica).not.toHaveProperty("zonasAbiertas");
+    const s = makeSchemas(StrictSchema) as any;
+    expect(undeclared(s.ImplementationPayloadSchema, i2)).toEqual([]);
+    expect(undeclared(s.ReviewResultSchema, rev({ arreglar }).value)).toEqual([]);
+    const f = finalOf(home);
+    expect(f.vuelta.abre).toEqual([{ patron: "packages/db/", por: "H1" }]);
+    expect(f.avisos.join()).toContain("No se abrieron estas rutas de la respuesta");
+    expect(f.sinSubir).toBeNull();
+  });
+  describe("work that stays in the worktree", () => {
+    // A real worktree on the commit of the PR, with two edits of the round on top.
+    const left = () => {
+      const r = project();
+      r.write("src/done.ts", "on the PR already\n");
+      r.g("add", "-A");
+      r.g("commit", "-q", "-m", "delivered");
+      const sha = r.g("rev-parse", "HEAD");
+      const at = { ...checkout, path: r.dir, baseSha: r.baseSha };
+      const first = { ...upTo04, implementation: { ...impl(), value: { ...impl().value, checkout: at } }, validation: { ...green1, value: { ...green1.value, publish: { ...green1.value.publish, commitSha: sha } } } };
+      return { r, first, dirty: () => (r.write("src/a.ts", "export const a = 9;\n"), r.write("packages/db/x.ts", "1\n")) };
+    };
+    const files = ["packages/db/x.ts", "src/a.ts"];
+    test("is told by a run that ends well with a round that never got to the PR", async () => {
+      const { r, first, dirty } = left();
+      const { home, out } = await go({ ...first, "implementation-r2": impl(), "validation-r2": () => (dirty(), { outcome: "stopped", reason: "verify-diff" }) });
+      const result = await out;
+      expect(Object.keys(result)[0]).toBe("aviso");
+      expect(result.aviso).toMatch(/no llegó al PR \(validation: .*verify-diff\); quedan 2 archivos sin subir al PR en /);
+      const f = finalOf(home);
+      expect(f).toMatchObject({ estado: "ci_passed", listoParaMerge: false, sinSubir: { worktree: r.dir, archivos: files, total: 2 } });
+      expect(f.bloqueosMerge.join()).toContain("quedan 2 archivos sin subir");
+      // Committed there but never pushed is the same.
+      const b = left();
+      const c = await go({ ...b.first, "implementation-r2": impl(), "validation-r2": () => (b.dirty(), b.r.g("add", "-A"), b.r.g("commit", "-q", "-m", "x"), { outcome: "stopped", reason: "push" }) });
+      await c.out;
+      expect(finalOf(c.home).sinSubir.archivos).toEqual(files);
+    });
+    test("is told by a run that stops, and there is nothing to tell when all of it is there", async () => {
+      const { r, first, dirty } = left();
+      const a = await go({ ...first, validation: () => (dirty(), { outcome: "stopped", reason: "verify-diff" }) });
+      await expect(a.out).rejects.toThrow(/STOP .*verify-diff.*quedan 3 archivos sin subir al PR en/);
+      expect(finalOf(a.home)).toMatchObject({ estado: "stopped", sinSubir: { worktree: r.dir, archivos: [files[0], files[1], "src/done.ts"] } });
+      // Nothing had been published: all of it is only there.
+      expect(finalOf(a.home).stopReason).not.toContain("sin subir");
+      const b = left();
+      const clean = await go({ ...b.first, "implementation-r2": { outcome: "stopped", reason: "BLOCKED" } });
+      expect((await clean.out).aviso).toMatch(/BLOCKED\)$/);
+      expect(finalOf(clean.home).sinSubir).toBeNull();
+      const none = await go({ "pre-check": { outcome: "stopped", reason: "x" } });
+      await expect(none.out).rejects.toThrow(/STOP/);
+      expect(finalOf(none.home).sinSubir).toBeNull();
+    });
+    test("not being able to look is said, not taken for nothing left", async () => {
+      const { home, out } = await go({ ...upTo04, "implementation-r2": { outcome: "stopped", reason: "BLOCKED" } });
+      expect((await out).aviso).toContain("no se pudo mirar si queda trabajo sin subir en /wt");
+      expect(finalOf(home).sinSubir).toEqual({ worktree: "/wt", archivos: [], total: null });
+    });
+  });
   test("a round that fails after publishing stops the run on the new commit", async () => {
     const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": (p: any) => (pushed(p), { outcome: "stopped", reason: "CI en rojo" }) });
     await expect(out).rejects.toThrow(/STOP .*CI en rojo/);

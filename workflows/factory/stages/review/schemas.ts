@@ -103,7 +103,12 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     aceptados: Schema.optional(Schema.Array(FindingSchema)),
     resueltos: Schema.optional(Schema.Array(FindingSchema)),
     // What goes back to the Taller now.
-    arreglar: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, nota: Schema.String }))),
+    arreglar: Schema.optional(
+      Schema.Array(
+        // `abre`: what the person opened for this fix. `noAbre`: what they wrote that opens nothing.
+        Schema.Struct({ id: Schema.String, nota: Schema.String, abre: Schema.optional(Schema.Array(Schema.String)), noAbre: Schema.optional(Schema.Array(Schema.String)) }),
+      ),
+    ),
     // And the minors that go with it, whole: the rest of them is only counted here.
     menoresArreglar: Schema.optional(Schema.Array(FindingSchema)),
   });
@@ -114,7 +119,7 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     arreglos: Schema.Array(Schema.Struct({ id: Schema.String, estado: Schema.Literals(["resuelto", "no_resuelto", "no_comprobable"]), motivo: Schema.String })),
   });
   const FindingDecisionsSchema = Schema.Struct({
-    decisiones: Schema.Array(Schema.Struct({ id: Schema.String, accion: Schema.Literals(["arreglar", "aceptar", "dejar"]), nota: Schema.optional(Schema.String) })),
+    decisiones: Schema.Array(Schema.Struct({ id: Schema.String, accion: Schema.Literals(["arreglar", "aceptar", "dejar"]), nota: Schema.optional(Schema.String), abre: Schema.optional(Schema.Array(Schema.String)) })),
   });
   const ReviewPayloadSchema = Schema.Struct({
     project: Schema.String,

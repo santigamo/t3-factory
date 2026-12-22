@@ -57,6 +57,7 @@ export function buildWorkerPrompt(payload, checkout) {
     "1. `allowedPaths` es una lista CERRADA para editar/crear/borrar. `stayClearPaths` tiene prioridad absoluta" +
     (politica.scopeExpansions?.length ? `, salvo en las rutas que ya se te ampliaron: ${JSON.stringify(politica.scopeExpansions.map((e) => e.path))}` : "") +
     ".\n" +
+    (politica.zonasAbiertas?.length ? `   - La persona responsable abrió para este arreglo ${JSON.stringify(politica.zonasAbiertas.map((z) => z.patron))}: ahí puedes editar, crear o borrar lo que el arreglo necesite, aunque esté en stayClearPaths. No vale para dependencias, CI, configuración de herramientas ni instrucciones de agentes.\n` : "") +
     "   - allowedPaths: " + JSON.stringify(politica.allowedPaths) + "\n" +
     "   - stayClearPaths: " + JSON.stringify(politica.stayClearPaths) + "\n" +
     "2. Las decisiones humanas prevalecen sobre defaults y notas. No inventes decisiones de producto ni nombres/IDs/cifras de clientes en el repo: si falta algo, devuelve `estado: \"bloqueado\"`. Toda afirmación de comportamiento u operativa en docs o `resumen` debe estar verificada en código real; si no pudiste comprobarla, márcala explícitamente como `sin comprobar`.\n" +

@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { decode, StrictSchema } from "./schema-double.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
+import { readOpened } from "../workflows/factory/shared/glob.ts";
 import { applyPolicy, hardStayClearOf, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { applyConflictDecisions } from "../workflows/factory/stages/preflight/workflow.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
@@ -185,6 +186,7 @@ describe("the widened plan", () => {
 // Drives the real node with fakes: agents and waits answer from a script, steps run for real.
 function drive(r: any, { first, turns = [], advice = null, answer = null, extra = {}, saved = new Map() }: any) {
   const log: string[] = [];
+  const measured: string[] = [];
   const op = (v: any) => ({ *[Symbol.iterator]() { return v; } }) as any;
   const Effect = {
     fn: (g: any) => (...a: any[]) => g(...a),
@@ -204,7 +206,8 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
     agent,
     // Kept and read back through its schema, as T3 does; one already in `saved` is not run again.
     step: (name: string, o: any, eff: any) => {
-      if (!saved.has(name)) log.push(name), saved.set(name, JSON.parse(JSON.stringify(eff.run())));
+      // Taken after every turn: kept apart, or every list of steps would have it.
+      if (!saved.has(name)) (/^fuera-del-plan/.test(name) ? measured : log).push(name), saved.set(name, JSON.parse(JSON.stringify(eff.run())));
       return op(decode(o.returns, saved.get(name), name));
     },
     stop: (why: string) => ({ *[Symbol.iterator]() { throw new Error(`STOP ${why}`); } }),
@@ -213,7 +216,7 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
   const Option = { isNone: (x: any) => x === null };
   const node = makeScopeExpansionNode({ T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: {} });
   const it = node({ project: r.dir, task: "t", politica: r.politica, ...extra }, { id: "run1" }, r.checkout, { outcome: "done", thread: { threadId: "th" }, value: first }, { rootRunId: "root1", iteration: 1, timeout: "25 minutes" });
-  return { log, calls, out: () => it.next().value };
+  return { log, measured, calls, out: () => it.next().value };
 }
 const ask = (...paths: string[]) => ({ estado: "ampliar", resumen: "", bloqueos: [], ampliaciones: paths.map((p) => ({ path: p, motivo: "m", diff: LIST_DIFF })) });
 const DONE = { estado: "implementado", resumen: "ok", bloqueos: [] };
@@ -242,6 +245,8 @@ describe("the round trip", () => {
     const model = (m: string) => ({ instanceId: "p", model: m });
     const policy = JSON.parse(fs.readFileSync(path.join(r.dir, ".t3/factory.policy.json"), "utf8"));
     r.write(".t3/factory.policy.json", JSON.stringify({ ...policy, models: { advisor: model("neon"), advisorFallbacks: [model("astra")] } }));
+    // The repo is its own worktree here: its policy is not part of the change.
+    execFileSync("git", ["update-index", "--assume-unchanged", ".t3/factory.policy.json"], { cwd: r.dir });
     const run = (alive: string, saved = new Map()) => {
       const d = drive(r, { saved, first: ask("src/other.ts"), turns: [() => DONE], advice: (spec: any) => (spec.model.model === alive ? { outcome: "done", value: { decisiones: [{ path: "src/other.ts", veredicto: "consecuencia_directa", explicacion: "e" }] } } : { outcome: "failed", reason: "quota" }) });
       return { d, out: () => d.out(), names: () => d.calls.filter((c) => c.name.includes("asesorar")).map((c) => [c.name, c.spec.model.model]) };
@@ -526,6 +531,108 @@ describe("limits, reports and closed paths, rule by rule", () => {
     const body = buildPrBody({ ...base, ampliaciones: [{ path: LIST, motivo: "m".repeat(400), por: "asesor" }], secciones: [{ titulo: "Why", texto: "x" }] });
     expect(body).toContain(`(approved by advisor): ${"m".repeat(300)}\n`);
     expect(body).not.toContain("m".repeat(301));
+  });
+});
+
+describe("what the worker edits outside the plan without asking", () => {
+  const pending = (r: any) => JSON.parse(fs.readFileSync(path.join(r.home, "factory-runs/root1/artifacts/ampliacion-pendiente.json"), "utf8"));
+  const says = (veredicto: string) => (spec: any) => ({ outcome: "done", value: { decisiones: [...spec.brief.matchAll(/^- `([^`]+)`$/gm)].map(([, p]) => ({ path: p, veredicto, explicacion: "e" })) } });
+  const yes = { value: { accion: "ampliar" } };
+  test("is judged as if it had asked, instead of stopping the run later", () => {
+    const r = repo();
+    editList(r);
+    r.write("src/new.ts", "export const n = 1;\n");
+    const d = drive(r, { first: DONE, advice: says("consecuencia_directa") });
+    const out = d.out();
+    expect(d.log).toEqual(["juzgar-ampliacion", "asesorar-ampliacion", "aplicar-ampliacion"]);
+    expect(out.politica.scopeExpansions.map((e: any) => [e.path, e.por])).toEqual([[LIST, "juez"], ["src/new.ts", "asesor"]]);
+    expect(verifyDiff(r.checkout, out.politica).violations.filter((v: string) => /fuera|prohibido/.test(v))).toEqual([]);
+    // The advisor looks at the real edit, not at what somebody says of it.
+    expect(d.calls[0].spec.brief).toContain("El archivo ya está editado");
+    expect(d.calls[0].spec.brief).toContain("(no lo pidió: lo editó directamente)");
+    // That stays inside: the PR only says who approved it.
+    const body = buildPrBody({ summary: "s", changedPaths: [LIST], checks: null, negativeTestStatus: "", riskLevel: 1, rootRunId: "r", iteration: 1, ampliaciones: out.politica.scopeExpansions, secciones: [{ titulo: "Why", texto: "x" }] });
+    expect(body).toMatch(/- `src\/new\.ts` \(approved by [^)]*\)$/m);
+    expect(body).not.toContain("pedirlo");
+  });
+  test("asked for some and edited others too: the person sees them all, and only once", () => {
+    const r = repo();
+    r.politica.hardStayClearPaths = ["packages/"];
+    r.politica.stayClearPaths = ["packages/"];
+    r.write("packages/db/one.ts", "1\n");
+    r.write("packages/db/two.ts", "2\n");
+    r.write("docs/x.md", "x\n");
+    const d = drive(r, { first: ask("docs/x.md"), turns: [() => DONE], advice: says("dudoso"), answer: yes });
+    const out = d.out();
+    expect(pending(r).archivos.map((a: any) => [a.path, a.razon.startsWith("ya editado sin pedirlo")])).toEqual([["docs/x.md", false], ["packages/db/one.ts", true], ["packages/db/two.ts", true]]);
+    expect(pending(r).archivos[1].diff).toContain("1");
+    expect(d.calls.at(-1)!.spec.brief).toContain("También queda aprobado lo que ya editaste en `packages/db/one.ts`, `packages/db/two.ts`");
+    expect(d.log.filter((n) => n.startsWith("ampliar-alcance"))).toEqual(["ampliar-alcance"]);
+    expect(verifyDiff(r.checkout, out.politica).violations.filter((v: string) => /fuera|prohibido/.test(v))).toEqual([]);
+    expect(drive(r, { first: DONE, advice: says("dudoso"), answer: { value: { accion: "parar", nota: "no" } } }).out).toThrow(/packages\/db\/one\.ts.* no se aprobó: no/);
+  });
+  test("an edit made in the turn it was given is looked at too, and too many are not a question", () => {
+    const r = repo();
+    const d = drive(r, { first: ask(LIST), turns: [() => (r.write("src/late.ts", "x\n"), DONE)], advice: says("consecuencia_directa") });
+    expect(d.out().politica.scopeExpansions.map((e: any) => e.path)).toEqual([LIST, "src/late.ts"]);
+    expect(d.measured).toEqual(["fuera-del-plan", "fuera-del-plan-2"]);
+    const many = repo();
+    for (let i = 0; i < 31; i++) many.write(`src/gen/${i}.ts`, "x\n");
+    expect(drive(many, { first: DONE }).out).toThrow(/cambió 31 archivos fuera del plan sin pedirlos/);
+  });
+  test("nothing outside asks nothing, and a restart does not measure again", () => {
+    const r = repo();
+    r.write("src/a.ts", "export const a = 2;\n");
+    const clean = drive(r, { first: DONE });
+    expect(clean.out().politica).toBe(r.politica);
+    expect(clean.log).toEqual([]);
+    const saved = new Map([["fuera-del-plan", []]]);
+    r.write("src/new.ts", "x\n");
+    const again = drive(r, { first: DONE, saved });
+    expect(again.out().politica).toBe(r.politica);
+    expect(again.measured).toEqual([]);
+  });
+});
+
+describe("what a person opened when answering", () => {
+  const open = (r: any, ...patrones: string[]) => ({ ...r, politica: { ...r.politica, stayClearPaths: ["packages/"], hardStayClearPaths: ["packages/"], zonasAbiertas: patrones.map((patron) => ({ patron, por: "H2" })) } });
+  const db = (r: any) => (r.write("packages/db/one.ts", "1\n"), r.write("packages/db/two.sql", "2\n"));
+  test("comes in without asking again, also where it was closed, and the diff check takes it", () => {
+    const r = repo();
+    db(r);
+    const d = drive(open(r, "packages/db"), { first: DONE });
+    const out = d.out();
+    expect(d.log).toEqual(["juzgar-ampliacion", "aplicar-ampliacion"]);
+    expect(out.politica.scopeExpansions).toMatchObject([{ path: "packages/db/one.ts", por: "humano", razon: "la persona abrió packages/db al responder a H2" }, { path: "packages/db/two.sql" }]);
+    expect(verifyDiff(r.checkout, out.politica).violations.filter((v: string) => /fuera|prohibido/.test(v))).toEqual([]);
+    // Many files of an opened folder are what was asked for.
+    for (let i = 0; i < 40; i++) r.write(`packages/db/gen/${i}.ts`, "x\n");
+    expect(drive(open(r, "packages/db/"), { first: DONE }).out().politica.scopeExpansions).toHaveLength(42);
+  });
+  test("is only that: next to it, and what decides dependencies or agents, is still asked", () => {
+    const r = repo();
+    db(r);
+    r.write("packages/db/package.json", "{}\n");
+    r.write("packages/dbx/one.ts", "1\n");
+    const d = drive(open(r, "packages/db/"), { first: DONE, answer: null });
+    expect(d.out).toThrow(/ampliar el alcance a packages\/db\/package\.json, packages\/dbx\/one\.ts nadie respondió/);
+  });
+  test("works in a repo that does not let the worker ask, and lets in nothing else", () => {
+    const r = repo();
+    db(r);
+    r.write("src/new.ts", "x\n");
+    const { scopeExpansion, ...closed } = open(r, "packages/db/").politica;
+    const out = drive({ ...r, politica: closed }, { first: DONE }).out();
+    expect(out.politica.scopeExpansions.map((e: any) => e.path)).toEqual(["packages/db/one.ts", "packages/db/two.sql"]);
+    expect(verifyDiff(r.checkout, out.politica).violations.join()).toContain("src/new.ts");
+  });
+  test("is told to the worker, and has to name something", () => {
+    const r = repo();
+    expect(buildWorkerPrompt({ task: "x", politica: open(r, "packages/db/").politica, validacion: {}, revision: null }, r.checkout)).toContain('abrió para este arreglo ["packages/db/"]');
+    expect(buildWorkerPrompt({ task: "x", politica: r.politica, validacion: {}, revision: null }, r.checkout)).not.toContain("abrió para este arreglo");
+    expect(readOpened(["packages/db/", " src/a.ts ", "docs/*.md", "src/a.ts"])).toEqual({ abre: ["packages/db/", "src/a.ts", "docs/*.md"], noAbre: [] });
+    expect(readOpened(["**", "*", "/etc", "../x", ".git/hooks", "**/x.ts", ""])).toEqual({ abre: [], noAbre: ["**", "*", "/etc", "../x", ".git/hooks", "**/x.ts"] });
+    expect(readOpened(undefined)).toEqual({ abre: [], noAbre: [] });
   });
 });
 

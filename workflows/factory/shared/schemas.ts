@@ -96,6 +96,8 @@ export function makeSharedSchemas(Schema) {
     scopeExpansion: Schema.optional(
       Schema.Struct({ autoMatch: Schema.Array(Schema.String), maxLinesPerFile: Schema.Number, maxFiles: Schema.Number, advisor: Schema.Boolean }),
     ),
+    // What a person opened when answering about a finding: whatever the fix edits there is approved.
+    zonasAbiertas: Schema.optional(Schema.Array(Schema.Struct({ patron: Schema.String, por: Schema.String }))),
     scopeExpansions: Schema.optional(
       Schema.Array(
         Schema.Struct({

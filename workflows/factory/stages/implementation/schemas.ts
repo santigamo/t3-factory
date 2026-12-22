@@ -35,11 +35,13 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
         diff: Schema.String,
         via: ViaSchema,
         razon: Schema.String,
-        // An earlier approval that no longer fits what was edited (not a new request).
+        // Already in the worktree and not asked for now: an earlier approval that no longer fits, or an edit nobody asked for.
         medida: Schema.Boolean,
         // Size of the edit being decided and, when it is already in the worktree, its hash.
         lineas: Schema.Number,
         huella: Schema.optional(Schema.String),
+        // A person had opened it: nobody is asked.
+        abierta: Schema.optional(Schema.Boolean),
       }),
     ),
     invalidas: Schema.Array(Schema.String),

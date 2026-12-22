@@ -4,6 +4,7 @@
 // the PR later goes to outcomes.jsonl (shared/outcomes.ts).
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
+import { changedSince } from "./git.ts";
 import { matchGuard, normalizeRelPath } from "./glob.ts";
 import { getRunDir, scopedArtifactPath, writeArtifact } from "./telemetry.ts";
 
@@ -82,7 +83,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null, entrega = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null, entrega = null, sinSubir = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -108,6 +109,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     diffOk: typeof diffResult?.ok === "boolean" ? diffResult.ok : null,
     inspeccion,
   });
+  if (sinSubir) blockers.push(sinSubirTexto(sinSubir));
+  const noAbiertas = vuelta?.noAbre || [];
   const checksOk = (validation?.checks || checks)?.ok ?? null;
   const startedAt = manifest?.startedAt || null;
   const durationMs = startedAt && completedAt ? Date.parse(completedAt) - Date.parse(startedAt) : null;
@@ -190,7 +193,9 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       : null,
     // The round back to the Taller after 04: "hecha" (this report is about the fixed commit) or "fallida"
     // (it never reached the PR: this report is about the commit that was reviewed). null: there was none.
-    vuelta: vuelta ? { estado: vuelta.estado, hallazgos: vuelta.hallazgos, ...(vuelta.opcionales ? { opcionales: vuelta.opcionales } : {}), commitAnterior: vuelta.commitAnterior, motivo: vuelta.motivo || null } : null,
+    vuelta: vuelta ? { estado: vuelta.estado, hallazgos: vuelta.hallazgos, ...(vuelta.opcionales ? { opcionales: vuelta.opcionales } : {}), commitAnterior: vuelta.commitAnterior, motivo: vuelta.motivo || null, ...(vuelta.abre?.length ? { abre: vuelta.abre } : {}) } : null,
+    // Work that is only in the worktree: { worktree, archivos, total }. null: everything is on the PR, or there is none.
+    sinSubir,
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,
@@ -202,8 +207,25 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     decisionesAsesor: preflight?.decisionesAsesor || [],
     // The cleanup before the checks (null: the policy has none or the run stopped before it).
     limpieza: limpieza ? { estado: limpieza.estado, motivo: limpieza.motivo ?? null, archivos: limpieza.archivos || [], resumen: limpieza.resumen ?? null } : null,
-    avisos: [...(validation?.avisos || []), ...(entrega?.avisos || []), ...(publish?.aviso ? [publish.aviso] : [])],
+    avisos: [...(validation?.avisos || []), ...(entrega?.avisos || []), ...(publish?.aviso ? [publish.aviso] : []), ...(noAbiertas.length ? [`No se abrieron estas rutas de la respuesta, porque no nombran nada del repo: ${noAbiertas.join(", ")}`] : [])],
   };
+}
+
+// What is in the worktree and not in `ref` (the commit on the PR, or where the branch started). Not being able to
+// look is said, never taken for nothing left.
+const LISTED = 30;
+export function unpublishedWork(worktree, ref) {
+  if (!worktree || !ref) return null;
+  try {
+    const todos = changedSince(worktree, ref);
+    return todos.length ? { worktree, archivos: todos.slice(0, LISTED), total: todos.length } : null;
+  } catch {
+    return { worktree, archivos: [], total: null };
+  }
+}
+export function sinSubirTexto({ worktree, archivos, total }) {
+  if (total === null) return `no se pudo mirar si queda trabajo sin subir en ${worktree}`;
+  return `${total === 1 ? "queda 1 archivo" : `quedan ${total} archivos`} sin subir al PR en ${worktree}: ${archivos.slice(0, 5).join(", ")}${total > 5 ? "…" : ""}`;
 }
 
 // Did this round get as far as a commit on the PR?

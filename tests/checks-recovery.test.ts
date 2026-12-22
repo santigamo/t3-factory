@@ -6,7 +6,7 @@ import { applyPolicy, validateCheckWrapper } from "../workflows/factory/stages/p
 import { checksFixFinding, classifyFailure, failureOf, keepNegativeTest, runChecks, wrapperFor } from "../workflows/factory/stages/validation/checks.ts";
 import { pauseReason, writeChecksSummary } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
-import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, artifactsForStep, artifactsOfRound, reworkOf, reworkReason } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, buildRunTrace, checkLogPath, latestChildByStage, leftBehind, artifactsForStep, artifactsOfRound, reworkOf, reworkReason } from "../apps/factory-ui/src/lib/runDetail.js";
 import { effectiveStatus } from "../apps/factory-ui/src/lib/format.js";
 import { buildListModel, statusLine } from "../apps/factory-ui/src/lib/runList.js";
 
@@ -264,6 +264,8 @@ describe("the UI with two passes and a paused check", () => {
     const ended = { status: "completed", children: [...first, { ...back[0] }, { ...back[1], detail: "WHY" }] };
     expect(checkLogPath(0, artifactsOfRound(arts, roundOf(ended, "checks")))).toBe("artifacts/checks/1-t.log");
     expect(reworkReason(ended)).toBe("WHY");
+    const left = (total: number | null) => leftBehind({ ...ended, result: { final: { sinSubir: { worktree: "/wt", archivos: [], total } } } });
+    expect([left(1), left(6), left(null), leftBehind(ended)]).toEqual([". Queda 1 archivo sin subir en /wt", ". Quedan 6 archivos sin subir en /wt", ". No se pudo mirar si queda trabajo sin subir en /wt", ""]);
     expect(reworkReason({ ...ended, status: "stopped" })).toBe("");
     expect(reworkOf({ status: "cancelled", children: [...first, back[0]] })).toBe("cancelada");
     expect(reworkOf({ status: "cancelled", children: [...first, { ...back[0], status: "cancelled" }] })).toBe("cancelada");

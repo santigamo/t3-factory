@@ -7,6 +7,9 @@ const ACTIONS = [
   { key: "dejar", label: "Dejar abierto", hint: "Sigue bloqueando el merge." },
 ];
 
+// One path per line. The note never opens anything: this does.
+const lines = (text) => String(text || "").split("\n").map((l) => l.trim()).filter(Boolean);
+
 // Findings a review could not settle alone: they touch the design, or nobody could check them.
 export default function FindingsForm({ run, wait, onSubmitted }) {
   const [pending, setPending] = useState(null);
@@ -41,7 +44,7 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
     setSubmitting(true);
     setError("");
     try {
-      const decisiones = items.map((h) => ({ id: h.id, accion: choice[h.id].accion, nota: choice[h.id].accion === "dejar" ? "" : (choice[h.id].nota || "").trim() }));
+      const decisiones = items.map((h) => ({ id: h.id, accion: choice[h.id].accion, nota: choice[h.id].accion === "dejar" ? "" : (choice[h.id].nota || "").trim(), ...(choice[h.id].accion === "arreglar" && lines(choice[h.id].abre).length ? { abre: lines(choice[h.id].abre) } : {}) }));
       const res = await fetch("/api/signal-raw", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -85,6 +88,12 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
               <label className="flex flex-col gap-1 text-muted-foreground">
                 {cur.accion === "aceptar" ? "Por qué se acepta (obligatorio)" : "Cómo arreglarlo (opcional)"}
                 <textarea className="min-h-14 rounded-md border bg-background p-2 text-foreground" value={cur.nota || ""} onChange={(e) => set(h.id, { nota: e.target.value })} />
+              </label>
+            )}
+            {cur.accion === "arreglar" && (
+              <label className="flex flex-col gap-1 text-muted-foreground">
+                Archivos o carpetas fuera del plan que puede tocar (opcional, uno por línea)
+                <textarea className="min-h-9 rounded-md border bg-background p-2 font-mono text-[11px] text-foreground" placeholder="packages/db/" value={cur.abre || ""} onChange={(e) => set(h.id, { abre: e.target.value })} />
               </label>
             )}
           </div>

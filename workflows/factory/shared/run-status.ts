@@ -21,7 +21,7 @@ const QUESTIONS = [
   {
     re: /^ampliar-alcance(?:-\d)?$/,
     files: ["ampliacion-pendiente.json"],
-    items: (root) => (readRunJson(root, "artifacts/ampliacion-pendiente.json")?.archivos || []).map((a) => ({ id: a.path, pregunta: a.motivo })),
+    items: (root) => (readRunJson(root, "artifacts/ampliacion-pendiente.json")?.archivos || []).map((a) => ({ id: a.path, pregunta: a.motivo || a.razon })),
     id: (root, wait, run) => `${root}:${wait}:${run}`,
     skill: "4b",
   },
@@ -49,6 +49,8 @@ function finalSummary(rootRunId) {
     ...(f.fueraDeAlcance ? { fueraDeAlcance: f.fueraDeAlcance } : {}),
     pr: f.pr ? { number: f.pr.number, url: f.pr.url, commitSha: f.pr.commitSha } : null,
     ...(f.inspeccion ? { inspeccion: { veredicto: f.inspeccion.veredicto, confirmados: f.inspeccion.confirmados.length, sinComprobar: f.inspeccion.sinComprobar.length } } : {}),
+    ...(f.vuelta ? { vuelta: { estado: f.vuelta.estado, motivo: f.vuelta.motivo } } : {}),
+    ...(f.sinSubir ? { sinSubir: f.sinSubir } : {}),
     ...(f.avisos?.length ? { avisos: f.avisos } : {}),
     archivo: join(getRunDir(rootRunId), "artifacts", "final.json"),
   };

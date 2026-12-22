@@ -437,6 +437,15 @@ describe("what goes back to the Taller", () => {
       expect([r.veredicto, r.aceptados, r.arreglar]).toEqual(["con_hallazgos", [], []]);
     }
   });
+  test("what the person opens goes with its fix, never out of the note", () => {
+    const d = (id: string, accion: string, more = {}) => ({ id, accion, nota: "you may touch packages/db/", ...more });
+    const out = (...list: any[]) => applyDecisions(base, list).arreglar;
+    expect(out(d("H2", "arreglar", { abre: ["packages/db/", "**"] }))).toEqual([{ id: "H1", nota: "" }, { id: "H2", nota: "you may touch packages/db/", abre: ["packages/db/"], noAbre: ["**"] }]);
+    expect(out(d("H2", "arreglar"))[1]).toEqual({ id: "H2", nota: "you may touch packages/db/" });
+    expect(out(d("H3", "aceptar", { abre: ["packages/db/"] }))).toEqual([{ id: "H1", nota: "" }]);
+    // One that was going by itself can open something too, if they say to fix it.
+    expect(out(d("H1", "arreglar", { abre: ["docs/"] }))[0]).toMatchObject({ id: "H1", abre: ["docs/"] });
+  });
   test("local fixes go alone; the rest only with a person's word, and silence closes nothing", () => {
     const ids = (r: any) => ({ arreglar: r.arreglar.map((a: any) => a.id), aceptados: r.aceptados.map((a: any) => a.id), abiertos: [...r.confirmados, ...r.sinComprobar].map((a: any) => a.id) });
     expect(ids(applyDecisions(base, []))).toEqual({ arreglar: ["H1"], aceptados: [], abiertos: ["H1", "H2", "H3"] });
@@ -613,6 +622,10 @@ describe("what is kept to compare reviewers", () => {
     const read = (f: string) => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts", f), "utf8"));
     return { log, limits, out, steps, names: log.map((l) => l.name), brief: (n: string) => log.find((l) => l.name === n)!.spec.brief, record: read("revisores.json"), art: read("review.json"), s };
   }
+  test("what a person opens in the answer comes out of the review", () => {
+    const { out } = go({ fixRounds: 1, uno: [finding()], verdicts: [verdict("H1", { tocaDiseno: true })], answer: { decisiones: [{ id: "H1", accion: "arreglar", nota: "n", abre: ["packages/db/"] }] } });
+    expect(out.arreglar).toEqual([{ id: "H1", nota: "n", abre: ["packages/db/"] }]);
+  });
   test("minors are only checked when the policy says so, and then with no hint of how serious each one said it was", () => {
     const off = go({ uno: [minor("ONE")] });
     expect(off.names).toEqual(["revisor-uno", "revisor-dos"]);
@@ -1304,8 +1317,8 @@ describe("what it means for the merge", () => {
     expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "segunda"].sort());
     expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "rebajados", "sinComprobar"]);
     expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");
-    expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["id", "nota"]);
+    expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["abre", "id", "noAbre", "nota"]);
     expect(Object.keys(m.FixCheckSchema.f.arreglos.f).sort()).toEqual(["estado", "id", "motivo"]);
-    expect(Object.keys(m.FindingDecisionsSchema.f.decisiones.f).sort()).toEqual(["accion", "id", "nota"]);
+    expect(Object.keys(m.FindingDecisionsSchema.f.decisiones.f).sort()).toEqual(["abre", "accion", "id", "nota"]);
   });
 });

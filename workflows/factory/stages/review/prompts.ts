@@ -60,7 +60,8 @@ export function reviewFixFinding(hallazgos, commitSha, aceptados = []) {
   const one = (h) =>
     `[${h.id}] ${h.severidad} · ${h.titulo} (${h.archivo}:${h.linea})\n  Fallo: ${h.escenario}\n  Comprobación: ${h.comprobacion || "ninguna"}\n  Dirección del arreglo: ${h.arreglo}` +
     (h.opcional ? "\n  Es menor y opcional, y varios revisores lo vieron: arréglalo solo si basta un cambio local. Si no, déjalo y dilo en `resumen`." : "") +
-    (h.nota ? `\n  Decisión de la persona responsable (vinculante): ${h.nota}` : "");
+    (h.nota ? `\n  Decisión de la persona responsable (vinculante): ${h.nota}` : "") +
+    (h.abre?.length ? `\n  Rutas que abre para arreglarlo: ${h.abre.join(", ")}` : "");
   return (
     `La revisión del PR encontró estos fallos en tu cambio, que ya está en el commit \`${commitSha}\` (el HEAD de este worktree). La tarea de abajo ya está hecha: arregla solo esto, en la causa y no en el síntoma, sin commits, sin rehacer lo demás y sin quitar ni relajar tests. ` +
     "Añade o ajusta un test que falle si el fallo vuelve, cuando se pueda probar. Si ya habías declarado `pruebaNegativa`, mantenla. Si al mirar el código ves que un fallo no es cierto, no cambies nada por él y explica por qué en `resumen`. " +

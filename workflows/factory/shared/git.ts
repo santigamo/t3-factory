@@ -45,6 +45,12 @@ export function listUntrackedPaths(cwd, timeout = 15000) {
   return splitNullPaths(gitBuf(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], timeout));
 }
 
+// Everything the worktree changes over `ref`, committed or not.
+export function changedSince(cwd, ref) {
+  const names = (...args) => splitNullPaths(gitBuf(cwd, ["diff", ...args, "--name-only", "-z", "--no-renames", ref, "--"]));
+  return [...new Set([...names(), ...names("--cached"), ...listUntrackedPaths(cwd)])].sort();
+}
+
 const OPERATION = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer"];
 
 // Forgets a merge, rebase or cherry-pick somebody left half way. Files, index and branch stay as they are:

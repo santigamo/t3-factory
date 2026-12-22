@@ -7,10 +7,10 @@
 
 import { makeSchemas } from "./factory/schemas.ts";
 import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
-import { wasPublished, writeFinalReport } from "./factory/shared/final.ts";
+import { readRunJson, sinSubirTexto, unpublishedWork, wasPublished, writeFinalReport } from "./factory/shared/final.ts";
 import { foldDelivery, initialDelivery } from "./factory/shared/delivery.ts";
 import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
-import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
+import { appendEventOnce, initRunTelemetry, scopedArtifactPath } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
 import { checksFixFinding, keepNegativeTest } from "./factory/stages/validation/checks.ts";
@@ -101,15 +101,27 @@ T3.workflow(
             ? formatFueraDeAlcance(res.value.fueraDeAlcance)
             : `detenido en Encargo (${res.value.accionFinal})`,
     });
+    // What stays only in the worktree when a round does not reach the PR. Asked once per run, kept in its step.
+    const loQueQueda = (checkout, it, ref = null) =>
+      T3.step(
+        "trabajo-sin-subir",
+        { returns: Schema.NullOr(Schema.Struct({ worktree: Schema.String, archivos: Schema.Array(Schema.String), total: Schema.NullOr(Schema.Number) })) },
+        Effect.sync(() => {
+          const donde = checkout || readRunJson(rootRunId, `artifacts/${scopedArtifactPath("checkout.json", { iteration: it })}`);
+          const subido = readRunJson(rootRunId, `artifacts/${scopedArtifactPath("pr.json", { iteration: it })}`)?.commitSha;
+          return donde ? unpublishedWork(donde.path, subido || ref || donde.baseSha) : null;
+        }),
+      );
     const stopWith = (stopStage, reason, extra = {}) =>
       Effect.gen(function* () {
+        const sinSubir = stopStage === "preflight" ? null : yield* loQueQueda(extra.checkout, extra.iteration ?? iteration);
         const report = yield* Effect.sync(() =>
-          writeFinalReport({ rootRunId, iteration, estado: "stopped", stopStage, stopReason: reason, preflight: pre.value || null, ...extra }),
+          writeFinalReport({ rootRunId, iteration, estado: "stopped", stopStage, stopReason: reason, preflight: pre.value || null, sinSubir, ...extra }),
         );
         // A PR opened before the stop (red CI, timeout) is what the run is about: link it here too.
         if (report.pr?.url && typeof T3.subject === "function") yield* T3.subject(report.pr.url);
         yield* archiveAtClose(rootRunId, run.id, `stopped:${stopStage}`);
-        return yield* T3.stop(reason);
+        return yield* T3.stop(sinSubir ? `${reason} (${sinSubirTexto(sinSubir)})` : reason);
       });
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
 
@@ -231,6 +243,7 @@ T3.workflow(
     let it = iteration;
     let inspeccion = null;
     let vuelta = null;
+    let sinSubir = null;
     if (ronda.politica.inspeccion && ronda.val.publish) {
       const rev = yield* inspeccionar(ronda, iteration);
       if (!rev.ok) return yield* stopWith("review", rev.reason, partes(ronda, iteration));
@@ -238,18 +251,20 @@ T3.workflow(
 
       // 04 -> 02, once: what the review confirmed goes back to the Taller, on the same branch and PR, and
       // a second pass looks at the fix only.
-      const ids = new Map((inspeccion.arreglar || []).map((a) => [a.id, a.nota || ""]));
+      const ids = new Map((inspeccion.arreglar || []).map((a) => [a.id, a]));
       if (ids.size) {
         const abiertos = [...inspeccion.confirmados, ...inspeccion.sinComprobar];
-        const enviados = abiertos.filter((h) => ids.has(h.id)).map((h) => (ids.get(h.id) ? { ...h, nota: ids.get(h.id) } : h)).concat(inspeccion.menoresArreglar || []);
+        const enviados = abiertos.filter((h) => ids.has(h.id)).map((h) => ({ ...h, ...(ids.get(h.id).nota ? { nota: ids.get(h.id).nota } : {}), ...(ids.get(h.id).abre ? { abre: ids.get(h.id).abre } : {}) })).concat(inspeccion.menoresArreglar || []);
         const anterior = ronda.val.publish;
+        const zonasAbiertas = [...ids.values()].flatMap((a) => (a.abre || []).map((patron) => ({ patron, por: a.id })));
+        const noAbre = [...ids.values()].flatMap((a) => a.noAbre || []);
         const opcionales = enviados.filter((h) => h.opcional).map((h) => h.id);
-        vuelta = { hallazgos: enviados.map((h) => h.id), ...(opcionales.length ? { opcionales } : {}), commitAnterior: anterior.commitSha };
+        vuelta = { hallazgos: enviados.map((h) => h.id), ...(opcionales.length ? { opcionales } : {}), ...(zonasAbiertas.length ? { abre: zonasAbiertas } : {}), ...(noAbre.length ? { noAbre } : {}), commitAnterior: anterior.commitSha };
         yield* Effect.sync(() => appendEventOnce(rootRunId, `${run.id}:rework`, "factory.rework", { iteration: it + 1, hallazgos: vuelta.hallazgos }));
         const nueva = yield* tallerYPruebas({
           it: iteration + 1,
           sfx: "-r2",
-          politica: ronda.politica,
+          politica: zonasAbiertas.length ? { ...ronda.politica, zonasAbiertas } : ronda.politica,
           previa: ronda.impl,
           entrega: ronda.entrega,
           implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha, inspeccion.aceptados || [])] },
@@ -262,6 +277,7 @@ T3.workflow(
           // still there with its findings open, or a new commit that did not pass.
           const publicado = yield* T3.step("vuelta-publicada", { returns: Schema.Boolean }, Effect.sync(() => wasPublished(rootRunId, iteration + 1)));
           vuelta = { ...vuelta, estado: "fallida", motivo: `${nueva.stage}: ${nueva.reason}` };
+          if (!publicado) sinSubir = yield* loQueQueda(ronda.impl.checkout, iteration, anterior.commitSha);
           if (publicado) return yield* stopWith(nueva.stage, nueva.reason, { ...partes({ ...nueva, arregloChecks }, iteration + 1), vuelta });
         } else {
           it = iteration + 1;
@@ -297,11 +313,14 @@ T3.workflow(
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta, entrega }),
+      writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta, entrega, sinSubir }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 
+    // First, because T3's list shows the first thing a result says: the run ends well, but its fix did not get there.
+    const aviso = vuelta?.estado === "fallida" ? `la vuelta al Taller no llegó al PR (${vuelta.motivo})${sinSubir ? `; ${sinSubirTexto(sinSubir)}` : ""}` : null;
     return {
+      ...(aviso ? { aviso } : {}),
       estado: val.status,
       final,
       checkout: impl.checkout,

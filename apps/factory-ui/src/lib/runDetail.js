@@ -313,6 +313,14 @@ export function reworkReason(run) {
   return run?.status === "completed" && reworkOf(run) === "fallida" ? (run.children || []).filter(isRework).findLast((c) => c.status !== "completed")?.detail || "" : "";
 }
 
+// The work of that round that is only in the worktree, and where.
+export function leftBehind(run) {
+  const left = run?.result?.final?.sinSubir;
+  if (!left) return "";
+  const what = left.total === null ? "No se pudo mirar si queda trabajo sin subir" : left.total === 1 ? "Queda 1 archivo sin subir" : `Quedan ${left.total} archivos sin subir`;
+  return `. ${what} en ${left.worktree}`;
+}
+
 // Written at the root whatever the round: the open question, always the latest.
 const ANY_ROUND = new Set(["ampliacion-pendiente.json", "hallazgos-pendientes.json"]);
 

@@ -5,6 +5,8 @@
 //   asesor  (one read-only agent) anything else that raises no risk and sits outside protected files;
 //   humano  (a wait) new risk or approval rule, a protected file, a path the supervisor closed, or an
 //           advisor that calls it a design change, doubts or fails.
+// What it edited outside the plan without asking goes the same way, and a zone a person opened when answering about
+// a finding (`zonasAbiertas`) comes in without asking again.
 // What the worker says it will do only routes the request. After every turn the real diff is measured: an
 // approval of the judge or the advisor that no longer fits what was approved is decided again on what is
 // really there. A person approves the path, as if it had been in the plan.
@@ -12,9 +14,9 @@ import { cutSafely, mergeReports } from "../../shared/delivery.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { gitBuf, listUntrackedPaths } from "../../shared/git.ts";
+import { changedSince, gitBuf, listUntrackedPaths } from "../../shared/git.ts";
 import { freezeOnce } from "../../shared/archive.ts";
-import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
+import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath, opens } from "../../shared/glob.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
@@ -22,6 +24,8 @@ import { advisorModels, applyPolicy, loadRepoPolicy, scriptsCoveredBy } from "..
 
 // Turns the worker gets to use a widened scope, per pass of the Taller.
 export const MAX_EXPANSION_TURNS = 2;
+// More files than this outside the plan, unasked and not opened, is not something to approve one by one.
+export const MAX_UNASKED = 30;
 
 // Files that decide what the checks, CI, dependencies, deploys or agents do: never widened without a person.
 const PROTECTED = [
@@ -81,7 +85,10 @@ export function newStrictRules(riskRules, allowedPaths, path) {
 
 // Who decides on one path. `medida` is the real diff when the file was already edited.
 export function judgePath({ path, diff = "", medida = null }, { politica, riskRules, autoUsed = 0 }) {
-  const cfg = politica.scopeExpansion;
+  const cfg = politica.scopeExpansion || { autoMatch: [], maxLinesPerFile: 0, maxFiles: 0, advisor: false };
+  // What decides checks, dependencies or agents is asked for by its name, whatever zone it is in.
+  const abierta = isProtectedPath(path) ? null : (politica.zonasAbiertas || []).find((z) => opens(z.patron, path));
+  if (abierta) return { via: "humano", abierta: true, razon: `la persona abrió ${abierta.patron} al responder a ${abierta.por}` };
   const hard = (politica.hardStayClearPaths || []).find((g) => matchGuard(g, path));
   if (hard) return { via: "humano", razon: `quien lanzó el run cerró esa ruta (${hard})` };
   if (isProtectedPath(path)) return { via: "humano", razon: "decide dependencias, CI, checks o instrucciones de agentes" };
@@ -139,8 +146,15 @@ function stillFits(e, medida, politica, autoUsed) {
   return why ? { via: politica.scopeExpansion.advisor ? "asesor" : "humano", razon: why } : { via: "ok" };
 }
 
-// One pass of the judge: the earlier approvals that no longer fit, plus the worker's new requests.
-export function judgeRound({ peticiones = [], politica, riskRules, measure }) {
+// What the worktree changes that the plan does not have.
+export function outsidePlan(cwd, baseSha, politica) {
+  const allowed = new Set(politica.allowedPaths.map((p) => normalizeRelPath(p)).map((n) => n.path));
+  return changedSince(cwd, baseSha).filter((p) => !allowed.has(p));
+}
+
+// One pass of the judge: the earlier approvals that no longer fit, the worker's new requests and what it edited
+// outside the plan without asking (`fuera`).
+export function judgeRound({ peticiones = [], fuera = [], politica, riskRules, measure }) {
   const items = [];
   const invalidas = [];
   let autoUsed = 0;
@@ -153,10 +167,12 @@ export function judgeRound({ peticiones = [], politica, riskRules, measure }) {
     }
   }
   const seen = new Set();
-  for (const p of peticiones) {
+  const sinPedir = fuera.map((path) => ({ path, motivo: "", diff: "", sinPedir: true }));
+  for (const p of [...peticiones, ...sinPedir]) {
     const n = normalizeRelPath(p.path);
     if (!n.ok || isGlobPattern(n.path) || /^\.git(?:\/|$)/i.test(n.path)) {
-      invalidas.push(String(p.path).slice(0, 200));
+      // An odd name nobody asked for is for the diff check to tell.
+      if (!p.sinPedir) invalidas.push(String(p.path).slice(0, 200));
       continue;
     }
     if (seen.has(n.path) || politica.allowedPaths.includes(n.path)) continue;
@@ -168,9 +184,10 @@ export function judgeRound({ peticiones = [], politica, riskRules, measure }) {
     items.push({
       path: n.path,
       motivo: cutSafely(p.motivo, 600),
-      diff: String(edited ? medida.diff : p.diff || "").slice(0, 6000),
+      diff: verdict.abierta ? "" : String(edited ? medida.diff : p.diff || "").slice(0, 6000),
       ...verdict,
-      medida: false,
+      ...(p.sinPedir && !verdict.abierta ? { razon: `ya editado sin pedirlo: ${verdict.razon}` } : {}),
+      medida: p.sinPedir === true,
       lineas: sizeOf(edited ? medida : diffLines(p.diff)),
       ...(edited ? { huella: hashOf(medida) } : {}),
     });
@@ -192,7 +209,7 @@ export function mergeAdvice(items, res) {
 // The plan with the approved paths in: their checks join the run's; risk and demands never go down.
 // Branch, base and worker stay: the work already started.
 export function expandPolitica(projectDir, politica, items, { nota = null } = {}) {
-  const nuevos = items.map((it) => ({ path: it.path, motivo: it.motivo, por: it.via, razon: it.razon, lineas: it.lineas ?? 0, ...(it.huella ? { huella: it.huella } : {}), ...(it.via === "humano" && nota ? { nota } : {}) }));
+  const nuevos = items.map((it) => ({ path: it.path, motivo: it.motivo, por: it.via, razon: it.razon, lineas: it.lineas ?? 0, ...(it.huella ? { huella: it.huella } : {}), ...(it.via === "humano" && !it.abierta && nota ? { nota } : {}) }));
   const paths = new Set(nuevos.map((e) => e.path));
   const scopeExpansions = [...(politica.scopeExpansions || []).filter((e) => !paths.has(e.path)), ...nuevos];
   const allowedPaths = [...new Set([...politica.allowedPaths, ...paths])];
@@ -220,7 +237,7 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
 
 export function buildExpansionAdvisorPrompt(payload, checkout, items) {
   const list = items
-    .map((it) => `- \`${it.path}\`\n  Motivo del implementador: ${it.motivo}\n  Por qué no es automático: ${it.razon}\n  ${it.medida ? "El archivo ya está editado: mira su diff real en el worktree." : `Diff que propone:\n${it.diff || "(no lo dio)"}`}`)
+    .map((it) => `- \`${it.path}\`\n  Motivo del implementador: ${it.motivo || "(no lo pidió: lo editó directamente)"}\n  Por qué no es automático: ${it.razon}\n  ${it.medida ? "El archivo ya está editado: mira su diff real en el worktree." : `Diff que propone:\n${it.diff || "(no lo dio)"}`}`)
     .join("\n");
   return (
     "Eres el revisor senior. Un implementador necesita tocar archivos que no estaban en el plan aprobado. Decide EN SOLO LECTURA si cada uno es consecuencia directa de la tarea.\n\n" +
@@ -245,9 +262,11 @@ export function buildExpandedBrief(items, politica, nota) {
     : items.length
       ? `Una persona ha revisado lo que ya editaste en ${items.map((it) => `\`${it.path}\``).join(", ")} y lo aprueba con la nota de abajo: aplícala.\n`
       : "Las rutas que pediste ya estaban en tu alcance: edítalas.\n";
+  const sinPedir = added.length ? items.filter((it) => it.medida).map((it) => `\`${it.path}\``) : [];
   const sinTest = politica.requiresNegativeTest && !politica.allowedPaths.some((p) => TEST_FILE_RE.test(p));
   return (
     intro +
+    (sinPedir.length ? `También queda aprobado lo que ya editaste en ${sinPedir.join(", ")}. La próxima vez, pídelo antes.\n` : "") +
     (nota ? `\nNOTA DE LA PERSONA QUE LO APROBÓ (vinculante): ${nota}\n` : "") +
     `\nToca en ellas solo lo que pediste, sin quitar ni relajar comprobaciones, y termina la tarea. El resto de reglas no cambia. allowedPaths completo: ${JSON.stringify(politica.allowedPaths)}\n` +
     (politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
@@ -267,15 +286,30 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
     let { politica } = payload;
     let res = first;
     const cfg = politica.scopeExpansion;
-    if (!cfg) return { res, politica };
+    const abiertas = politica.zonasAbiertas || [];
+    if (!cfg && !abiertas.length) return { res, politica };
 
     for (let n = 1; ; n++) {
       // Blocked ends the run, except on a check-fix pass that says "not my doing": that one goes on.
       const sigue = (payload.attempt ?? 1) > 1 && res.value.checkAjeno === true;
       if (res.value.estado === "bloqueado" && !sigue) return { res, politica };
       const pide = res.value.estado === "ampliar";
+      // Without the policy nobody may ask: the stage says so. Only what a person opened comes in.
+      if (pide && !cfg) return { res, politica };
       const porMedir = (politica.scopeExpansions || []).some((e) => e.por !== "humano");
-      if (!pide && !porMedir) return { res, politica };
+      const medido = politica;
+      const fuera = yield* step(
+        `fuera-del-plan${suffix(n)}`,
+        { returns: Schema.Array(Schema.String) },
+        Effect.try({
+          try: () => outsidePlan(checkout.path, checkout.baseSha, medido).filter((p) => cfg || abiertas.some((z) => opens(z.patron, p))),
+          catch: (err) => new Error(String(err?.message || err)),
+        }),
+      );
+      if (!pide && !porMedir && !fuera.length) return { res, politica };
+      const pedidas = new Set(pide ? (res.value.ampliaciones || []).map((a) => normalizeRelPath(a.path).path) : []);
+      const deMas = fuera.filter((p) => !pedidas.has(p) && !abiertas.some((z) => opens(z.patron, p)));
+      if (deMas.length > MAX_UNASKED) return yield* stop(`Worker bloqueado: cambió ${deMas.length} archivos fuera del plan sin pedirlos: ${deMas.slice(0, 5).join(", ")}…`);
       if (pide && n > MAX_EXPANSION_TURNS) {
         return yield* stop(`Worker bloqueado: pidió ampliar el alcance más de ${MAX_EXPANSION_TURNS} veces: ${(res.value.ampliaciones || []).map((a) => a.path).join(", ")}`);
       }
@@ -290,6 +324,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
             const untracked = listUntrackedPaths(checkout.path);
             const round = judgeRound({
               peticiones,
+              fuera,
               politica: plan,
               riskRules: policy.riskRules || [],
               measure: (p) => measurePath(checkout.path, checkout.baseSha, p, untracked),
@@ -317,7 +352,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
         items = mergeAdvice(items, advice);
       }
 
-      const paraHumano = items.filter((it) => it.via === "humano");
+      const paraHumano = items.filter((it) => it.via === "humano" && !it.abierta);
       let nota = null;
       if (paraHumano.length) {
         // Written once: a replay that passes here again must not put an answered question back on top.

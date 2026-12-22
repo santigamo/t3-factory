@@ -63,6 +63,24 @@ export function matchGlob(pattern, target) {
   return new RegExp(re).test(tgt);
 }
 
+// Paths a person opens in an answer: exact files, folders (with or without the last `/`) or patterns. Not a way to
+// open the whole repo: the first part has to name something. { abre, noAbre }
+export function readOpened(list) {
+  const abre = [];
+  const noAbre = [];
+  for (const raw of Array.isArray(list) ? list : []) {
+    const n = normalizeRelPath(raw);
+    const first = n.ok ? n.path.split("/")[0] : "";
+    if (n.ok && /[^*?]/.test(first) && first.toLowerCase() !== ".git") abre.push(n.path);
+    else if (String(raw).trim()) noAbre.push(String(raw).trim().slice(0, 200));
+  }
+  return { abre: [...new Set(abre)], noAbre };
+}
+
+export function opens(pattern, path) {
+  return matchGlob(pattern, path) || matchGlob(`${pattern.replace(/\/$/, "")}/`, path);
+}
+
 // For rules that restrict (closed paths, risk, approvals): on a case-insensitive disk `INFRA/x` is
 // `infra/x`, so a different casing must not slip past them.
 export function matchGuard(pattern, target) {

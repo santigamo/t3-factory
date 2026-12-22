@@ -1,6 +1,6 @@
 // What the panel's findings must survive before anyone acts on them (0 tokens).
 import { gitTry } from "../../shared/git.ts";
-import { normalizeRelPath } from "../../shared/glob.ts";
+import { normalizeRelPath, readOpened } from "../../shared/glob.ts";
 import { isContentPath } from "../preflight/apply-policy.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 import { FACTORY_SEAT, makerOf } from "./config.ts";
@@ -286,18 +286,23 @@ export const forPerson = (r) => [...r.confirmados.filter((h) => h.tocaDiseno), .
 export function applyDecisions(result, decisiones, same = (a, b) => a === b) {
   // Two answers for one finding contradict each other: as none.
   const byId = new Map();
-  for (const d of decisiones || []) byId.set(d.id, byId.has(d.id) ? null : { accion: d.accion, nota: String(d.nota || "").trim() });
+  for (const d of decisiones || []) byId.set(d.id, byId.has(d.id) ? null : { accion: d.accion, nota: String(d.nota || "").trim(), abre: d.abre });
+  // Never read out of the note: only what the answer says it opens.
+  const orden = (id, d) => {
+    const { abre, noAbre } = readOpened(d?.abre);
+    return { id, nota: d?.nota || "", ...(abre.length ? { abre } : {}), ...(noAbre.length ? { noAbre } : {}) };
+  };
   const arreglar = [];
   const aceptados = [];
   for (const h of forPerson(result)) {
     const d = byId.get(h.id);
-    if (d?.accion === "arreglar") arreglar.push({ id: h.id, nota: d.nota });
+    if (d?.accion === "arreglar") arreglar.push(orden(h.id, d));
     else if (d?.accion === "aceptar" && d.nota) aceptados.push({ ...h, nota: d.nota });
   }
   const all = [...(result.aceptados || []), ...aceptados];
   const asked = (h) => byId.get(h.id)?.accion === "arreglar";
   const clash = new Map(forTaller(result).filter((h) => !asked(h)).map((h) => [h.id, all.find((a) => same(a.id, h.id))?.id]));
-  arreglar.unshift(...forTaller(result).filter((h) => !clash.get(h.id)).map((h) => ({ id: h.id, nota: asked(h) ? byId.get(h.id).nota : "" })));
+  arreglar.unshift(...forTaller(result).filter((h) => !clash.get(h.id)).map((h) => orden(h.id, asked(h) ? byId.get(h.id) : null)));
   const gone = new Set(aceptados.map((h) => h.id));
   const next = {
     ...result,
