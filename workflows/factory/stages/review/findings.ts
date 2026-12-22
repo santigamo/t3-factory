@@ -1,8 +1,30 @@
 // What the panel's findings must survive before anyone acts on them (0 tokens).
 import { gitTry } from "../../shared/git.ts";
 import { normalizeRelPath } from "../../shared/glob.ts";
+import { isContentPath } from "../preflight/apply-policy.ts";
+import { TEST_FILE_RE } from "../validation/verify-diff.ts";
+import { FACTORY_SEAT } from "./config.ts";
 
 export const VERIFY_BATCH = 6;
+
+// The one finding the factory makes by itself: the level asks for a negative test and the change has none.
+export const NEGATIVE_TEST_ID = "N1";
+export function missingNegativeTest(nivel, changedPaths) {
+  return {
+    id: NEGATIVE_TEST_ID,
+    asiento: FACTORY_SEAT,
+    severidad: "major",
+    titulo: `Falta la prueba negativa que pide el nivel ${nivel}`,
+    archivo: changedPaths.find((p) => !isContentPath(p) && !TEST_FILE_RE.test(p)) || changedPaths[0],
+    linea: 1,
+    cita: "",
+    escenario: "Nada en el cambio demuestra que el caso prohibido se rechaza, así que si esa protección se rompe más adelante ningún test avisa.",
+    origen: "introducido",
+    arreglo: "Añade un test que compruebe que el caso inválido o prohibido se rechaza y que falle si se quita la protección, y decláralo en `pruebaNegativa` (archivo de test y título literal).",
+    tocaDiseno: false,
+    comprobacion: "Comprobado sin modelo: el implementador no declaró ninguna prueba negativa válida en el diff.",
+  };
+}
 const squash = (s) => String(s || "").replace(/\s+/g, " ").trim();
 export const isSerious = (h) => h.severidad === "blocker" || h.severidad === "major";
 

@@ -306,18 +306,23 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
     }
   }
 
-  // 5) Real negative test verification (when required by policy)
+  // 5) Real negative test verification. A declared one is looked at even when the policy does not ask for
+  // it (04 may, once the level is known); only a required one that is not there is a violation.
   const untrackedSet = new Set(untrackedPaths);
   let negativeTestStatus = "not-required";
-  if (politica.requiresNegativeTest) {
+  const required = politica.requiresNegativeTest === true;
+  const lack = (why) => {
+    negativeTestStatus = required ? "missing" : "not-required";
+    if (required) violations.push(why);
+  };
+  if (required || worker?.pruebaNegativa) {
     const negPath = worker?.pruebaNegativa?.path;
     const negName = String(worker?.pruebaNegativa?.nombre || "").trim();
     const negNorm = negPath ? normalizeRelPath(negPath) : { ok: false };
     const negAbs = negNorm.ok ? join(worktreePath, negNorm.path) : "";
     if (negNorm.ok && allSet.has(negNorm.path) && existsSync(negAbs)) {
       if (!TEST_FILE_RE.test(negNorm.path)) {
-        negativeTestStatus = "missing";
-        violations.push(
+        lack(
           `requiresNegativeTest es true, pero "${negNorm.path}" no parece un archivo de test (*.test.* / *.spec.* / test_*.py).`,
         );
       } else {
@@ -328,8 +333,7 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
               .map((l) => l.slice(1));
         const hasAssertion = addedLines.some((l) => !/^\s*(?:\/\/|#)/.test(l) && ASSERTION_RE.test(l));
         if (!hasAssertion) {
-          negativeTestStatus = "missing";
-          violations.push(
+          lack(
             `requiresNegativeTest es true, pero no se añadió ninguna aserción (expect/assert) en "${negNorm.path}".`,
           );
         } else {
@@ -345,8 +349,7 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
         }
       }
     } else {
-      negativeTestStatus = "missing";
-      violations.push(
+      lack(
         "requiresNegativeTest es true, pero falta un archivo de prueba negativa válido dentro del diff.",
       );
     }

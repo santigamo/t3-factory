@@ -5,7 +5,8 @@ import { basename, join } from "node:path";
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
-import { validateReview } from "../review/config.ts";
+import { chooseLevel, validateReview } from "../review/config.ts";
+import { CLEANUP_DEFAULTS, validateCleanup } from "../validation/cleanup.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 
 // Prose and static media: nothing a negative test could assert on (legal pages, docs, images).
@@ -22,8 +23,22 @@ function canHoldTest(p) {
   return TEST_FILE_RE.test(String(p || ""));
 }
 
+// Paths some risk-2 rule already decided about: it asks for a negative test, or says it is not needed.
+function decidedByRisk2(policy, paths) {
+  const rules = (Array.isArray(policy?.riskRules) ? policy.riskRules : []).filter((r) => r.risk === 2);
+  return new Set(paths.filter((p) => rules.some((r) => (Array.isArray(r.match) ? r.match : []).some((g) => matchGuard(g, p)))));
+}
+
+// Does this review level ask for a negative test on these files? (policy `review.levels[n].negativeTest`)
+// Not for prose, a change of tests alone, or files a risk-2 rule decided about.
+export function levelNeedsNegativeTest(policy, nivel, paths) {
+  if (policy?.review?.levels?.[String(nivel)]?.negativeTest !== true) return false;
+  const decided = decidedByRisk2(policy, paths);
+  return paths.some((p) => !isContentPath(p) && !canHoldTest(p) && !decided.has(p));
+}
+
 // Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.
-export function verifyFeasibility(politica, validacion = {}) {
+export function verifyFeasibility(politica, validacion = {}, nivel = null) {
   const errores = [];
   // A plan the Tech Lead wants closed as already solved, or returned as out of scope, is not going to the Taller.
   if (validacion?.veredicto === "yaResuelto" || validacion?.veredicto === "fueraDeAlcance") return { ok: true, errores };
@@ -31,7 +46,7 @@ export function verifyFeasibility(politica, validacion = {}) {
   if (politica?.requiresNegativeTest && !allowed.some(canHoldTest)) {
     const why = (politica.riskReasons || []).length ? ` (${politica.riskReasons.join(", ")})` : "";
     errores.push(
-      `Se exige una prueba negativa por riesgo 2${why}, pero allowedPaths no incluye ningún archivo de test ` +
+      `Se exige una prueba negativa por ${nivel === null ? `riesgo 2${why}` : `el nivel de revisión ${nivel}`}, pero allowedPaths no incluye ningún archivo de test ` +
         "(*.test.* / *.spec.* / test_*.py). Añade el test al plan o revisa el riesgo.",
     );
   }
@@ -84,6 +99,8 @@ const ALLOWED_POLICY_KEYS = new Set([
   "review",
   "ciTimeout",
   "ciRequiredChecks",
+  "parkedPrDays",
+  "cleanup",
 ]);
 
 const WRAPPER_KEYS = new Set(["argv", "commands", "infraExitCodes", "timeoutMs"]);
@@ -216,6 +233,10 @@ export function validatePolicy(policy, source = "inline") {
   }
   if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
   if (policy.review !== undefined) validateReview(policy.review, source, isValidModelChoice);
+  if (policy.cleanup !== undefined) validateCleanup(policy.cleanup, source, isValidModelChoice);
+  if (policy.parkedPrDays !== undefined && (!Number.isInteger(policy.parkedPrDays) || policy.parkedPrDays < 1 || policy.parkedPrDays > 365)) {
+    throw new Error(`Política inválida en ${source}: parkedPrDays debe ser un entero entre 1 y 365 (días sin actividad de un PR en borrador).`);
+  }
   if (policy.scopeExpansion !== undefined) validateScopeExpansion(policy.scopeExpansion, source);
   if (policy.prTemplate !== undefined && typeof policy.prTemplate !== "boolean") {
     throw new Error(`Política inválida en ${source}: prTemplate debe ser true o false.`);
@@ -442,8 +463,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
   const checks = new Set(Array.isArray(policy.defaultChecks) ? policy.defaultChecks : []);
   const structuredChecks = [];
   const seenStructured = new Set();
-  // Paths a risk-2 rule already decided about (test or explicit opt-out).
-  const decidedByRule = new Set();
+  const decidedByRule = decidedByRisk2(policy, allowed);
 
   for (const rule of Array.isArray(policy.riskRules) ? policy.riskRules : []) {
     const patterns = Array.isArray(rule.match) ? rule.match : [];
@@ -451,7 +471,6 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     if (!hit) continue;
     const rRisk = rule.risk === 2 ? 2 : 1;
     if (rRisk > riskFloor) riskFloor = rRisk;
-    if (rRisk === 2) for (const f of allowed) if (patterns.some((pat) => matchGuard(pat, f))) decidedByRule.add(f);
     if (rule.requiresNegativeTest === true || (rule.requiresNegativeTest !== false && rRisk === 2)) {
       requiresNegativeTest = true;
     }
@@ -478,6 +497,11 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
   // negative test when the plan touches code no such rule covers (an opt-out on infra/** must not
   // silence it for apps/**); a content-only change (legal text, docs) has nothing to assert.
   if (suggested === 2 && allowed.some((p) => !isContentPath(p) && !decidedByRule.has(p))) requiresNegativeTest = true;
+
+  // The level the plan already points to can ask for one too: better written by the worker than missed in 04.
+  const nivelPlan = policy.review ? chooseLevel(policy.review, { propuesto: validacion.nivelRevision ?? null, riskLevel, changedPaths: allowed }).nivel : null;
+  const porNivel = !requiresNegativeTest && nivelPlan !== null && levelNeedsNegativeTest(policy, nivelPlan, allowed);
+  if (porNivel) requiresNegativeTest = true;
 
   const fullCheck =
     typeof policy.fullCheck === "string" && policy.fullCheck.trim()
@@ -543,6 +567,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     stayClearPaths: stayClear,
     ...(hardStayClear.length ? { hardStayClearPaths: hardStayClear } : {}),
     ...(policy.review ? { inspeccion: true, ...([0, 1, 2].includes(validacion.nivelRevision) ? { nivelRevision: validacion.nivelRevision } : {}) } : {}),
+    ...(policy.cleanup ? { cleanup: { ...CLEANUP_DEFAULTS, ...policy.cleanup } } : {}),
     ...(policy.scopeExpansion ? { scopeExpansion: { ...SCOPE_EXPANSION_DEFAULTS, ...policy.scopeExpansion } } : {}),
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),
@@ -551,5 +576,5 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     approvalRules,
     ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),
   };
-  return { ...politica, viabilidad: verifyFeasibility(politica, validacion) };
+  return { ...politica, viabilidad: verifyFeasibility(politica, validacion, porNivel ? nivelPlan : null) };
 }

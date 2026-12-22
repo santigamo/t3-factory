@@ -580,6 +580,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(undeclared(s.ImplementationPayloadSchema, i2)).toEqual([]);
     expect(undeclared(s.ValidationPayloadSchema, payloadOf("validation-r2"))).toEqual([]);
     expect(undeclared(s.ReviewPayloadSchema, r2)).toEqual([]);
+    expect(payloadOf("review").pruebaNegativa).toEqual({ status: "missing", path: "", nombre: "" });
     expect("segunda" in payloadOf("review")).toBe(false);
     expect("prPrevio" in payloadOf("validation")).toBe(false);
     // The report is about the fixed commit, and it is also where it always is.

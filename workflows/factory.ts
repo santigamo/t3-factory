@@ -200,6 +200,11 @@ T3.workflow(
           publish: ronda.val.publish,
           changedPaths: ronda.val.diff.changedPaths,
           decisiones: (pre.value.revision?.decisiones || []).map((d) => ({ pregunta: d.pregunta, respuesta: d.respuesta, nota: d.nota || "" })),
+          pruebaNegativa: {
+            status: ronda.val.diff.negativeTestStatus || "missing",
+            path: ronda.impl.worker?.pruebaNegativa?.path || "",
+            nombre: ronda.impl.worker?.pruebaNegativa?.nombre || "",
+          },
           ...(segunda ? { segunda } : {}),
         },
         { rootRunId, runId: run.id, stage: `review${sfx}`, label: "Inspección" },

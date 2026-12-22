@@ -158,8 +158,17 @@ export function stepSummary(id, result, status, fixedLater = false) {
     }
     case "detectar-conflictos":
       if (r.status === "clear") return `sin choques (${plural(r.openPrCount ?? 0, "PR abierto", "PRs abiertos")})`;
-      if (r.status === "conflict") return `choca con ${plural(r.conflicts?.length || 0, "PR", "PRs")}`;
+      if (r.status === "conflict") {
+        const parked = (r.conflicts || []).length > 0 && r.conflicts.every((c) => c.parked);
+        return `choca con ${plural(r.conflicts?.length || 0, "PR", "PRs")}${parked ? (r.conflicts.length === 1 ? " aparcado" : " aparcados") : ""}`;
+      }
       return "sin comprobar";
+    case "preparar-limpieza":
+      return r.hacer ? `${plural(r.archivos?.length || 0, "archivo", "archivos")}, ${plural(r.lineas || 0, "línea nueva", "líneas nuevas")}` : `no hace falta: ${r.motivo}`;
+    case "cleanup":
+      return r.cambios?.length ? `${plural(r.cambios.length, "archivo retocado", "archivos retocados")}` : "nada que quitar";
+    case "aplicar-limpieza":
+      return { aplicada: "se queda", sin_cambios: "sin cambios", descartada: `descartada: ${r.limpieza?.motivo}` }[r.limpieza?.estado] || "";
     case "prepare-worktree":
       return r.branch || "";
     case "implement":
@@ -432,6 +441,7 @@ const STEP_ARTIFACTS = {
   implement: ["worker.json", "worker-2.json"],
   "verify-diff": ["changes.patch", "diff.json"],
   "revision-humana": ["revision.json"],
+  "aplicar-limpieza": ["limpieza.json"],
   "aplicar-ampliacion": ["policy-ampliada.json"],
   "draft-pr": ["pr.json"],
   "wait-ci": ["ci.json"],
@@ -451,6 +461,7 @@ const ARTIFACT_LABEL = {
   "worker-2.json": "Informe del arreglo de checks (JSON)",
   "changes.patch": "Ver diff",
   "diff.json": "Revisión del diff (JSON)",
+  "limpieza.json": "Limpieza (JSON)",
   "revision.json": "Tu revisión (JSON)",
   "pr.json": "PR publicado (JSON)",
   "ci.json": "Lectura de la CI (JSON)",

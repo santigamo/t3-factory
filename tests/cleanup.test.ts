@@ -1,0 +1,242 @@
+// The cleanup before the checks: the real validation workflow on a real repo, with the agent played here.
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { makeSchemas } from "../workflows/factory/schemas.ts";
+import { buildFinalReport, writeFinalReport } from "../workflows/factory/shared/final.ts";
+import { writeArtifact } from "../workflows/factory/shared/telemetry.ts";
+import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+import { cleanableFiles, photoOf, restorePhoto, treeOf } from "../workflows/factory/stages/validation/cleanup.ts";
+import { defineValidationWorkflow } from "../workflows/factory/stages/validation/workflow.ts";
+import { Effect, makeT3, Option, StrictSchema } from "./t3-double.ts";
+
+const OLD_HOME = process.env.T3_HOME;
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
+  if (OLD_HOME === undefined) delete process.env.T3_HOME;
+  else process.env.T3_HOME = OLD_HOME;
+});
+const tmp = (p: string) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), p));
+  dirs.push(d);
+  return d;
+};
+const MODEL = { instanceId: "p", model: "broom" };
+const BASE = "export const a = 1;\n";
+// The change: two useful lines and a comment nobody needs. `b.ts` is new.
+const DIRTY = "export const a = 1;\n// now we add b\nexport const b = 2;\nexport const c = 3;\n";
+const CLEAN = "export const a = 1;\nexport const b = 2;\nexport const c = 3;\n";
+
+function repo(policy: any = {}) {
+  process.env.T3_HOME = tmp("t3f-home-");
+  const dir = tmp("t3f-clean-");
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: ["ignore", "pipe", "pipe"] }).toString().trim();
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
+    fs.writeFileSync(path.join(dir, rel), text);
+  };
+  const read = (rel: string) => fs.readFileSync(path.join(dir, rel), "utf8");
+  g("init", "-q", "-b", "feat/x");
+  g("config", "user.email", "a@b.c");
+  g("config", "user.name", "n");
+  write("src/a.ts", BASE);
+  write("src/other.ts", "export const o = 1;\n");
+  write("src/a.test.ts", "test('a', () => {});\n");
+  write(".gitignore", "ignored/\n");
+  write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, forge: "none", cleanup: { model: MODEL, minLines: 1 }, ...policy }));
+  g("add", "-A");
+  g("commit", "-qm", "base");
+  const baseSha = g("rev-parse", "HEAD");
+  const politica = applyPolicy(dir, { allowedPaths: ["src/a.ts", "src/b.ts", "src/a.test.ts"], stayClearPaths: [], riskSuggested: 1 }, { task: "x" });
+  write("src/a.ts", DIRTY);
+  write("src/b.ts", "// file b\nexport const z = 1;\n");
+  write("src/a.test.ts", "test('a', () => { expect(1).toBe(1); });\n");
+  return { dir, g, write, read, baseSha, politica };
+}
+// A check that fails while `src/a.ts` has no comment left: the cleanup "broke" something.
+const NEEDS_COMMENT = { label: "needs", bin: "node", args: ["-e", "process.exit(require('fs').readFileSync('src/a.ts','utf8').includes('// now') ? 0 : 1)"] };
+
+function start(r: ReturnType<typeof repo>, clean: (r: any) => any, over: any = {}, journal = new Map<string, any>()) {
+  const briefs: any[] = [];
+  const t = makeT3({
+    journal,
+    agent: (name, spec) => {
+      briefs.push({ name, spec });
+      return clean(r) ?? { outcome: "done", value: { resumen: "quité un comentario", cambios: [{ path: "src/a.ts", que: "comentario" }] } };
+    },
+  });
+  defineValidationWorkflow({ T3: t.T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: {} });
+  const payload = {
+    project: r.dir, task: "THE TASK", rootRunId: "root1", iteration: 1, politica: r.politica,
+    implementation: {
+      checkout: { path: r.dir, branch: "feat/x", baseBranch: "main", baseSha: r.baseSha, reused: false, depsInstalled: false },
+      worker: { estado: "implementado", resumen: "ok", pruebasEjecutadas: [], pruebaNegativa: null, bloqueos: [] },
+      workerThread: { threadId: "th" },
+    },
+    pr: { titulo: "feat: add b", resumen: "Adds b." },
+    ...over,
+  };
+  const art = (rel: string) => fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/artifacts", rel), "utf8");
+  return { ...t, briefs, art, go: () => t.run("validation", payload) };
+}
+const tidy = (r: any) => void r.write("src/a.ts", CLEAN);
+
+describe("the cleanup before the checks", () => {
+  test("what it trims is what gets checked, committed and reported", async () => {
+    const r = repo();
+    const t = start(r, tidy);
+    const out = await t.go();
+    expect(t.ran.slice(0, 5)).toEqual(["verify-diff", "preparar-limpieza", "cleanup", "aplicar-limpieza", "checks"]);
+    expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "aplicada", archivos: ["src/a.ts"], motivo: null } });
+    expect(r.g("show", "HEAD:src/a.ts")).toBe(CLEAN.trim());
+    expect(t.art("changes.patch")).not.toContain("now we add b");
+    expect(out.fingerprintAfter).toBe(out.diff.fingerprint);
+    // Its own worktree, its model, and only the code of the change: not the tests.
+    const { spec } = t.briefs[0];
+    expect(spec).toMatchObject({ model: MODEL, timeout: "10 minutes", workspace: { type: "existing_worktree", worktreePath: r.dir, branch: "feat/x" } });
+    for (const s of ["- src/a.ts", "- src/b.ts", "THE TASK", r.baseSha]) expect(spec.brief).toContain(s);
+    expect(spec.brief).not.toContain("- src/a.test.ts");
+    expect(buildFinalReport({ rootRunId: "r", estado: "committed_local", validation: out, limpieza: out.limpieza }).limpieza).toMatchObject({ estado: "aplicada", resumen: "quité un comentario" });
+  });
+
+  test.each([
+    ["another file", (r: any) => r.write("src/other.ts", "export const o = 2;\n"), /no le tocaban: src\/other\.ts/],
+    ["a test", (r: any) => r.write("src/a.test.ts", "test('a', () => {});\n"), /no le tocaban: src\/a\.test\.ts/],
+    ["a new file", (r: any) => r.write("src/helper.ts", "export {};\n"), /no le tocaban: src\/helper\.ts/],
+    ["more lines", (r: any) => r.write("src/a.ts", `${DIRTY}export const d = 4;\n`), /hizo crecer el cambio/],
+    ["a commit", (r: any) => (tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "mine")), /hizo un commit/],
+    ["a half-done job", (r: any) => (tidy(r), { outcome: "failed", reason: "timeout" }), /no terminó/],
+  ])("%s undoes it whole", async (_n, act, why) => {
+    const r = repo();
+    const t = start(r, (x) => { const v = act(x); return v?.outcome ? v : undefined; });
+    const out = await t.go();
+    expect(out.limpieza).toMatchObject({ estado: "descartada", archivos: [] });
+    expect(out.limpieza.motivo).toMatch(why as RegExp);
+    expect(r.read("src/a.ts")).toBe(DIRTY);
+    expect(r.g("rev-parse", "HEAD^")).toBe(r.baseSha);
+    expect(r.g("diff", "--name-only", r.baseSha, "HEAD").split("\n").sort()).toEqual(["src/a.test.ts", "src/a.ts", "src/b.ts"]);
+    expect(t.art("changes.patch")).toContain("now we add b");
+  });
+
+  test("a check that fails with it in undoes it, and the change gets its own checks", async () => {
+    const r = repo({ riskRules: [{ match: ["src/**"], structuredChecks: [NEEDS_COMMENT] }] });
+    const t = start(r, tidy);
+    const out = await t.go();
+    expect(out).toMatchObject({ status: "committed_local", checks: { ok: true }, limpieza: { estado: "deshecha", archivos: [] } });
+    expect(out.limpieza.motivo).toContain("needs");
+    expect(r.g("show", "HEAD:src/a.ts")).toBe(DIRTY.trim());
+    // What the publisher and the report see is the diff without it.
+    expect(t.art("changes.patch")).toContain("now we add b");
+    expect(JSON.parse(t.art("diff.json")).fingerprint).toBe(out.diff.fingerprint);
+  });
+
+  test("a check that fails either way goes back to the Taller on the Taller's own files", async () => {
+    const r = repo({ riskRules: [{ match: ["src/**"], structuredChecks: [{ label: "red", bin: "node", args: ["-e", "process.exit(1)"] }] }] });
+    const before = treeOf(r.dir);
+    const out = await start(r, tidy).go();
+    expect(out).toMatchObject({ status: "checks_failed", arreglar: { command: "red" }, limpieza: { estado: "deshecha" } });
+    expect(treeOf(r.dir)).toBe(before);
+    expect(out.fingerprintAfter).toBe(out.diff.fingerprint);
+    // The next pass does not clean: the report still tells what happened, from the file.
+    const f = writeFinalReport({ rootRunId: "root1", estado: "ci_passed", validation: { ...out, limpieza: undefined } });
+    expect(f.limpieza.estado).toBe("deshecha");
+    // A round back does not clean either; an iteration with its own file tells its own.
+    const second = () => writeFinalReport({ rootRunId: "root1", iteration: 2, estado: "ci_passed" }).limpieza.estado;
+    expect(second()).toBe("deshecha");
+    writeArtifact("root1", "iter-2/limpieza.json", { estado: "sin_cambios", motivo: null, archivos: [], resumen: null });
+    expect(second()).toBe("sin_cambios");
+  });
+
+  test("dying half way through undoing it ends the same", async () => {
+    const r = repo({ riskRules: [{ match: ["src/**"], structuredChecks: [NEEDS_COMMENT] }] });
+    const journal = new Map<string, any>();
+    const first = start(r, tidy, {}, journal);
+    await first.go();
+    // Back to the moment before the checks step was written down, with the cleanup half undone.
+    r.g("reset", "-q", "--soft", r.baseSha);
+    r.g("reset", "-q");
+    for (const k of ["checks", "fingerprint-after", "draft-pr"]) journal.delete(k);
+    r.write("src/a.ts", CLEAN);
+    const again = start(r, () => { throw new Error("the agent must not run again"); }, {}, journal);
+    const out = await again.go();
+    expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "deshecha" } });
+    expect(r.g("show", "HEAD:src/a.ts")).toBe(DIRTY.trim());
+  });
+
+  test("not on a small change, on a fix, or without the policy", async () => {
+    const small = start(repo({ cleanup: { model: MODEL, minLines: 50 } }), tidy);
+    expect((await small.go()).limpieza).toMatchObject({ estado: "omitida" });
+    expect(small.briefs).toEqual([]);
+    const fix = start(repo(), tidy, { attempt: 2 });
+    expect("limpieza" in (await fix.go())).toBe(false);
+    expect(fix.ran).not.toContain("preparar-limpieza");
+    const off = start(repo({ cleanup: undefined }), tidy);
+    expect("limpieza" in (await off.go())).toBe(false);
+    expect(off.ran.filter((n) => /limpieza|cleanup/.test(n))).toEqual([]);
+    // The round after the review: a commit on top of the published one.
+    const r = repo();
+    r.g("add", "-A");
+    r.g("commit", "-qm", "published");
+    r.write("src/a.ts", `${DIRTY}export const d = 4;\n`);
+    const round = start(r, tidy, { diffBase: r.baseSha, expectedHead: r.g("rev-parse", "HEAD") });
+    await round.go();
+    expect(round.briefs).toEqual([]);
+  });
+
+  test("files a judge approved for an exact edit, prose and deleted files are not its business", () => {
+    const r = repo();
+    fs.rmSync(path.join(r.dir, "src/other.ts"));
+    const pol = { scopeExpansions: [{ path: "src/b.ts" }] };
+    expect(cleanableFiles(r.dir, ["src/a.ts", "src/b.ts", "src/other.ts", "README.md", "src/__tests__/x.ts", "data.json"], pol)).toEqual(["src/a.ts"]);
+  });
+});
+
+describe("the photo", () => {
+  test("brings back edits, deletions, new files and the index, and leaves ignored files alone", () => {
+    const r = repo();
+    r.g("add", "src/b.ts");
+    const status = r.g("status", "--porcelain");
+    const photo = photoOf(r.dir);
+    fs.rmSync(path.join(r.dir, "src/a.ts"));
+    r.write("src/b.ts", "x\n");
+    r.write("new/deep.ts", "x\n");
+    r.write("ignored/keep", "x\n");
+    r.g("add", "-A");
+    restorePhoto(r.dir, photo);
+    expect(r.read("src/a.ts")).toBe(DIRTY);
+    expect(r.g("status", "--porcelain")).toBe(status);
+    expect(fs.existsSync(path.join(r.dir, "new/deep.ts"))).toBe(false);
+    expect(fs.existsSync(path.join(r.dir, "ignored/keep"))).toBe(true);
+    expect(fs.readdirSync(path.join(r.dir, ".git")).filter((f) => f.startsWith("factory-photo"))).toEqual([]);
+  });
+  test("an edit of the same size, in the same second as the index, is seen a second later", async () => {
+    const r = repo();
+    const nextSecond = () => new Promise((done) => setTimeout(done, 1010 - (Date.now() % 1000)));
+    await nextSecond();
+    r.write("src/other.ts", "export const o = 7;\n");
+    r.g("add", "src/other.ts");
+    r.write("src/other.ts", "export const o = 8;\n");
+    await nextSecond();
+    expect(r.g("cat-file", "blob", `${treeOf(r.dir)}:src/other.ts`)).toBe("export const o = 8;");
+  });
+  test("the executable bit and links survive", () => {
+    const r = repo();
+    fs.chmodSync(path.join(r.dir, "src/b.ts"), 0o755);
+    fs.symlinkSync("a.ts", path.join(r.dir, "src/link.ts"));
+    const photo = photoOf(r.dir);
+    fs.chmodSync(path.join(r.dir, "src/b.ts"), 0o644);
+    fs.rmSync(path.join(r.dir, "src/link.ts"));
+    restorePhoto(r.dir, photo);
+    expect(fs.statSync(path.join(r.dir, "src/b.ts")).mode & 0o111).not.toBe(0);
+    expect(fs.readlinkSync(path.join(r.dir, "src/link.ts"))).toBe("a.ts");
+  });
+});
+
+test("the cleanup policy is validated whole and gets its defaults", () => {
+  validatePolicy({ cleanup: { model: MODEL } });
+  for (const c of [{}, [], { model: {} }, { model: MODEL, minLines: 0 }, { model: MODEL, timeout: "soon" }, { model: MODEL, x: 1 }]) expect(() => validatePolicy({ cleanup: c as any })).toThrow(/cleanup/);
+  expect(repo({ cleanup: { model: MODEL } }).politica.cleanup).toEqual({ model: MODEL, minLines: 30, timeout: "10 minutes" });
+});

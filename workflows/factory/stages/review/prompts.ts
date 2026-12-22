@@ -11,7 +11,7 @@ const SEVERITY =
   "- `major`: defecto real con un escenario de fallo concreto, que alguien sufrirá aunque no sea en cada uso. También una promesa falsa sobre cómo se revierte.\n" +
   "- `minor`: local, barato de arreglar, sin daño real.\n";
 
-export function buildFacts({ task, decisiones, checkout, publish, politica, files }) {
+export function buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa = null }) {
   // Neither the implementer's reason nor who said yes: that would tell the reviewers what to think.
   const widened = (politica.scopeExpansions || []).map((e) => `- \`${e.path}\`${e.nota ? `. Condición que puso la persona que lo aprobó: ${e.nota}` : ""}`);
   return (
@@ -20,7 +20,10 @@ export function buildFacts({ task, decisiones, checkout, publish, politica, file
     `- Diff completo: \`git -C '${checkout.path}' diff ${checkout.baseSha} ${publish.commitSha}\`\n- Riesgo: ${politica.riskLevel}${politica.riskReasons.length ? ` (${politica.riskReasons.join("; ")})` : ""}\n\n` +
     `## Tarea\n\n${task}\n\n## Decisiones humanas\n\n${decisiones.map((d) => `- ${d.pregunta} -> ${d.respuesta}${d.nota ? ` (${d.nota})` : ""}`).join("\n") || "- Ninguna."}\n\n` +
     `## Archivos (líneas añadidas / quitadas)\n\n${files.map((f) => `- \`${f.path}\` +${f.added} -${f.removed}`).join("\n")}\n` +
-    (widened.length ? `\n## Añadidos al plan durante el trabajo\n\nNo estaban en el plan inicial: comprueba que el cambio los obliga y que no relajan ningún test.\n\n${widened.join("\n")}\n` : "")
+    (widened.length ? `\n## Añadidos al plan durante el trabajo\n\nNo estaban en el plan inicial: comprueba que el cambio los obliga y que no relajan ningún test.\n\n${widened.join("\n")}\n` : "") +
+    (pruebaNegativa?.status === "present"
+      ? `\n## Prueba negativa declarada\n\n\`${pruebaNegativa.path}\`, «${pruebaNegativa.nombre}». El nivel de esta revisión la exige: comprueba leyendo que fallaría si se quita la protección. Si pasaría igual, es un hallazgo \`major\`.\n`
+      : "")
   );
 }
 

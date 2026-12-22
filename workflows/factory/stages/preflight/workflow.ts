@@ -59,8 +59,8 @@ export function applyConflictDecisions(politicaInicial, revision, conflictosPr) 
           seen.add(op);
           politica.stayClearPaths.push(op);
         }
-        // Another PR is changing it: widening the scope there needs a person too.
-        if (!politica.allowedPaths.includes(op)) hard.add(op);
+        // Another PR is changing it: widening the scope there needs a person too, unless it is parked.
+        if (!c.parked && !politica.allowedPaths.includes(op)) hard.add(op);
       }
     }
     if (hard.size) politica.hardStayClearPaths = [...hard];
@@ -93,7 +93,7 @@ export function reviewBlockers(techLeadBlockers, conflictosPr) {
       optionIds: PR_CONFLICT_OPTIONS,
       recomendada: PR_CONFLICT_OPTIONS[0].label,
       contexto: conflictosPr.conflicts
-        .map((c) => `PR #${c.number} (${c.overlappingPaths.join(", ")})`)
+        .map((c) => `PR #${c.number}${c.parked ? `, borrador sin actividad desde ${c.updatedAt.slice(0, 10)}` : ""} (${c.overlappingPaths.join(", ")})`)
         .join("; "),
     });
   } else if (conflictosPr.status === "unknown") {
@@ -113,6 +113,17 @@ export function reviewBlockers(techLeadBlockers, conflictosPr) {
     });
   }
   return bloqueantes;
+}
+
+// A parked PR on the same files is not worth interrupting anyone when it is the only doubt and the advisor
+// is sure that both can go on. Anything less than that is asked. null: ask.
+export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias }) {
+  if (veredicto !== "implementar" || bloqueantes.length !== 1 || bloqueantes[0].id !== "pr-conflict") return null;
+  if (!conflictosPr.conflicts.length || !conflictosPr.conflicts.every((c) => c.parked === true)) return null;
+  const a = asesorias.find((x) => x.blockerId === "pr-conflict");
+  const parallel = PR_CONFLICT_OPTIONS.find((o) => o.id === "parallel");
+  if (!a || a.ok !== true || a.sustituida || a.confianza !== "alta" || a.opcionRecomendada !== parallel.label) return null;
+  return { id: "pr-conflict", optionId: parallel.id, respuesta: parallel.label, explicacion: a.explicacion, prs: conflictosPr.conflicts.map((c) => c.number) };
 }
 
 // Sections only travel to draft-pr when this run read the repo's template: a model that fills them
@@ -338,19 +349,19 @@ export function definePreflightWorkflow(ctx) {
             politicaInicial.allowedPaths,
             politicaInicial.prNumber,
             politicaInicial.forge || "github",
+            repoPolicy.parkedPrDays ?? null,
           ),
         ),
       );
 
       const { veredicto, confirmables, notas, fuentesConsultadas } = validacion.value;
-      const bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr);
+      let bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr);
 
       // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
+      const asesorias = bloqueantes.length > 0 ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy) : [];
+      const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias });
+      if (resuelto) bloqueantes = [];
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
-      const asesorias =
-        requiereRevision && bloqueantes.length > 0
-          ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy)
-          : [];
       yield* Effect.sync(() => {
         if (asesorias.length > 0) writeArtifact(rootRunId, "advice.json", asesorias);
         appendEventOnce(rootRunId, `${run.id}:preflight.conflicts`, "preflight.conflicts", {
@@ -359,6 +370,7 @@ export function definePreflightWorkflow(ctx) {
           conflictCount: conflictosPr.conflicts.length,
           bloqueantes: bloqueantes.length,
           asesorias: asesorias.length,
+          ...(resuelto ? { resueltoPorAsesor: resuelto.prs } : {}),
         });
       });
 
@@ -386,7 +398,7 @@ export function definePreflightWorkflow(ctx) {
         });
       }
 
-      const { politica, accionFinal } = applyConflictDecisions(politicaInicial, revision, conflictosPr);
+      const { politica, accionFinal } = applyConflictDecisions(politicaInicial, resuelto ? { decisiones: [resuelto] } : revision, conflictosPr);
       if (accionFinal === "encolar") {
         return yield* stop("encolado tras revisión de conflictos PR");
       }
@@ -418,12 +430,15 @@ export function definePreflightWorkflow(ctx) {
           veredicto,
           bloqueantes,
           confirmables,
-          notas,
+          notas: resuelto
+            ? [...notas, ...conflictosPr.conflicts.map((c) => `El PR #${c.number}, un borrador aparcado, también cambia ${c.overlappingPaths.join(", ")}. Los dos siguen en paralelo: toca ahí solo lo que pide la tarea.`)]
+            : notas,
           fuentesConsultadas,
           ...(validacion.value.pr ? { pr: prForPublish(validacion.value.pr, Boolean(repoPolicy.prTemplateSpec)) } : {}),
         },
         revision,
         planCorregido,
+        ...(resuelto ? { decisionesAsesor: [{ id: resuelto.id, respuesta: resuelto.respuesta, prs: resuelto.prs, explicacion: resuelto.explicacion }] } : {}),
       };
     }),
   );

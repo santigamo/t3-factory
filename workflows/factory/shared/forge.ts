@@ -14,8 +14,15 @@ export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumbe
   try {
     raw = execFileSync(
       "gh",
-      ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,files"],
-      { cwd: projectDir, encoding: "utf8", timeout: 15000, stdio: ["ignore", "pipe", "pipe"] },
+      ["pr", "list", "--state", "open", "--limit", "200", "--json", "number,title,headRefName,files,isDraft,updatedAt"],
+      {
+        cwd: projectDir,
+        encoding: "utf8",
+        timeout: 15000,
+        stdio: ["ignore", "pipe", "pipe"],
+        // The repo is always the one in `projectDir`, and the output plain JSON (as ghRunner).
+        env: { ...process.env, GH_REPO: "", GH_PROMPT_DISABLED: "1", GH_FORCE_TTY: "", NO_COLOR: "1" },
+      },
     );
   } catch (err) {
     return {
@@ -61,6 +68,8 @@ export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumbe
         branch: String(pr.headRefName || ""),
         overlappingPaths: overlapping,
         otherPaths,
+        draft: pr.isDraft === true,
+        updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
       });
     }
   }

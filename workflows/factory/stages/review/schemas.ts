@@ -42,6 +42,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     desde: Schema.optional(Schema.NullOr(Schema.String)),
     // Files the reviewers look at: the whole change's, or the fix's.
     rutas: Schema.optional(Schema.Array(Schema.String)),
+    // The level asks for a negative test on these files.
+    exigePrueba: Schema.optional(Schema.Boolean),
     // Where the reviewers read the facts and their lenses.
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
@@ -102,6 +104,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     publish: validation.PublishResultSchema,
     changedPaths: Schema.Array(Schema.String),
     decisiones: Schema.Array(Schema.Struct({ pregunta: Schema.String, respuesta: Schema.String, nota: Schema.String })),
+    // The negative test the worker declared, as Pruebas saw it. Absent in older runs: nothing is asked.
+    pruebaNegativa: Schema.optional(Schema.Struct({ status: Schema.String, path: Schema.String, nombre: Schema.String })),
     // Set on the pass after a fix round.
     segunda: Schema.optional(
       Schema.Struct({

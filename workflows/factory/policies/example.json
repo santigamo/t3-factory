@@ -44,7 +44,7 @@
         {"id": "datos", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["datos", "confianza"]},
         {"id": "resto", "model": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["decisiones", "reversion", "fallos", "estructura"]}
       ] },
-      "2": { "match": ["infra/**", ".github/workflows/**"], "seats": [
+      "2": { "match": ["infra/**", ".github/workflows/**"], "negativeTest": true, "seats": [
         {"id": "confianza", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["confianza"]},
         {"id": "datos", "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["datos", "reversion"]},
         {"id": "resto", "model": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]}, "lenses": ["decisiones", "fallos", "estructura", "reglas"]}
@@ -52,8 +52,16 @@
     },
     "verifier": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]},
     "timeout": "20 minutes",
-    "fixRounds": 1
+    "fixRounds": 1,
+    "security": {
+      "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}
+    }
   },
+  "cleanup": {
+    "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]},
+    "minLines": 30
+  },
+  "parkedPrDays": 7,
   "riskRules": [
     {
       "match": [

@@ -80,6 +80,22 @@ Notes:
 
 ## 3. Monitor & inspect
 
+After launching, wait with one command instead of reading the run again and again (from the t3-factory checkout, 0 tokens, read-only):
+
+```bash
+node --experimental-strip-types scripts/runs.ts wait <rootRunId>     # until somebody has to act; 60 minutes by default (--timeout)
+node --experimental-strip-types scripts/runs.ts status <rootRunId>   # the same answer, now
+```
+
+Run `wait` in the background if your shell cuts long commands. It prints one JSON. `estado` is `en_marcha`, `espera_persona`, `pausado`, `terminado`, `detenido` or `cancelado`, and `siguiente` says what to do:
+- `espera_persona`: `pregunta` has the `wait`, the `run` to signal, the `signalId` for `--id`, the doubts in short and the files to read before asking the human (sections 4, 4b, 4c).
+- `pausado`: `detalle` says why and `reanudar` is the command, once the cause is gone.
+- `terminado` or `detenido`: `final` sums up `final.json` (section 7).
+
+Exit code 3 means the time ran out with the run still going (`agotado: true`): call it again. Right after answering a question, pass its `clave` with `--skip`, or it may come back with the same one.
+
+For anything it does not tell:
+
 ```bash
 t3 workflow list
 t3 workflow show <runId>
@@ -92,7 +108,7 @@ Redacted run artifacts live under `$T3_HOME/factory-runs/<rootRunId>/` (`manifes
 
 ## 4. Relay `revision-humana`
 
-The review opens when the Tech Lead's verdict is not `implementar` (`revisar` or `yaResuelto`) or when there is any blocker: its own (product, data, security or scope decisions it cannot take) or a synthetic PR one (an open PR touches the same files, or `gh` could not check). The wait lasts **2 days**; after that the run stops.
+The review opens when the Tech Lead's verdict is not `implementar` (`revisar` or `yaResuelto`) or when there is any blocker: its own (product, data, security or scope decisions it cannot take) or a synthetic PR one (an open PR touches the same files, or `gh` could not check). With `parkedPrDays` in the policy, a plan whose only doubt is a parked draft goes on in parallel without asking when the advisor is sure: tell the human afterwards (`decisionesAsesor` in `final.json`). The wait lasts **2 days**; after that the run stops.
 
 1. **Find it.** The waiting run is the `pre-check` child of the factory run: `t3 workflow list --json`, the entry with `workflow == "pre-check"` and `parentRunId == <rootRunId>`.
 2. **Read the blockers** in `$T3_HOME/factory-runs/<rootRunId>/artifacts/blockers.json`: the full list the review asks about, PR blockers included (`handoff.json` only has the Tech Lead's, and is written before the PR check). Each has `id`, `pregunta` (a product question), `hoy` (how things are today), `opciones` with their `efectos` (what each changes for the customer or operator), `recomendada` (the Tech Lead's pick; for the PR blockers, the factory's default option, nobody's recommendation), `contexto` (technical detail) and, for PR blockers only, `optionIds`. Read the verdict in `handoff.json` (`veredicto`).
@@ -187,6 +203,10 @@ On `stopped`:
 `vuelta` is the round back to the Taller (`null`: there was none). With `vuelta.estado: "hecha"` the fix is a second commit on the same PR and the whole report is about it. With `"fallida"` in a run that finished, the fix never reached the PR (`motivo` says why): the report is about the commit that was reviewed, its findings are still open and the worktree may hold a half-done fix (`git status` and `git log origin/<branch>..` before touching it). With `"fallida"` in a `stopped` run, the fix was pushed and then something failed: the PR carries it (or may carry it, when the network failed during the push: look at the branch).
 
 `ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`), `razon` and the human's `nota`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
+
+`limpieza` is what the cleanup before the checks did (`null`: the policy has none): `aplicada` (with its files), `descartada` (it overstepped, `motivo` says how), `deshecha` (a check failed with it), `sin_cambios` or `omitida`. In the last four the PR has the worker's code as it was.
+
+A finding with id `N1` comes from the factory, not from a reviewer: the review level asks for a negative test and the change has none.
 
 Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).
 

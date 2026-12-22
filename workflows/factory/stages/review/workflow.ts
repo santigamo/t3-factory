@@ -8,9 +8,9 @@ import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
-import { loadRepoPolicy } from "../preflight/apply-policy.ts";
-import { chooseLevel, DEFAULT_REVIEW_TIMEOUT } from "./config.ts";
-import { applyDecisions, batches, commitReader, dropReasons, forPerson, isSerious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
+import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
+import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, SECURITY_SEAT, securitySeat } from "./config.ts";
+import { applyDecisions, NEGATIVE_TEST_ID, missingNegativeTest, batches, commitReader, dropReasons, forPerson, isSerious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
@@ -27,24 +27,30 @@ export function numstat(cwd, base, head) {
 
 // Level, seats and the files they read. Throws (the run pauses, resumable) when a lens cannot be read:
 // a panel that silently skips one would pass for a full review.
-export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration, segunda = null }) {
-  const { review } = loadRepoPolicy(project).policy;
+export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration, segunda = null, pruebaNegativa = null }) {
+  const { policy } = loadRepoPolicy(project);
+  const { review } = policy;
   if (!review) throw new Error("La política del repo ya no tiene `review`: restáurala y reanuda el run.");
   const files = numstat(checkout.path, checkout.baseSha, publish.commitSha);
   const changedLines = files.reduce((n, f) => n + f.added + f.removed, 0);
   const chosen = chooseLevel(review, { propuesto: politica.nivelRevision ?? null, riskLevel: politica.riskLevel, changedPaths, changedLines, ampliados: (politica.scopeExpansions || []).length });
   // A fix never earns a lighter look than the one that found the failures.
   const nivel = Math.max(chosen.nivel, segunda?.nivel ?? 0);
-  const motivos = nivel > chosen.nivel ? [...chosen.motivos, `el de la primera pasada: ${nivel}`] : chosen.motivos;
-  const all = review.levels[String(nivel)].seats;
+  const motivos = nivel > chosen.nivel ? [...chosen.motivos, `el de la primera pasada: ${nivel}`] : [...chosen.motivos];
+  const security = securitySeat(review, { nivel, changedPaths });
+  if (security) motivos.push(security.motivo);
+  const all = [...review.levels[String(nivel)].seats, ...(security ? [security.seat] : [])];
   // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
   // only if the fix raised the level.
   const entera = !segunda || nivel > segunda.nivel;
   const found = new Set((segunda?.arreglados || []).flatMap((h) => [h.asiento, ...(h.tambien || [])]));
-  const mine = all.filter((s) => found.has(s.id));
-  const seats = entera || mine.length === 0 ? all : mine;
   const desde = entera ? null : segunda.commitAnterior;
   const rutas = desde ? numstat(checkout.path, desde, publish.commitSha).map((f) => f.path) : changedPaths;
+  // A fix that touches a security path is looked at by security, whoever found what it fixes.
+  if (security && securitySeat({ security: { ...review.security, level: 3 } }, { nivel, changedPaths: rutas })) found.add(SECURITY_SEAT);
+  const mine = all.filter((s) => found.has(s.id));
+  const seats = entera || mine.length === 0 ? all : mine;
+  const exigePrueba = levelNeedsNegativeTest({ ...policy, review }, nivel, changedPaths);
   const at = (name) => scopedArtifactPath(`review/${name}`, { iteration });
   const abs = (rel) => join(getRunDir(rootRunId), "artifacts", rel);
   const lensPaths = {};
@@ -55,8 +61,8 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
     writeArtifact(rootRunId, rel, text);
     lensPaths[lens] = abs(rel);
   }
-  writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files }));
-  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, desde, rutas, factsPath: abs(at("hechos.md")), lensPaths };
+  writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
+  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
 }
 
 export function defineReviewWorkflow(ctx) {
@@ -149,7 +155,9 @@ export function defineReviewWorkflow(ctx) {
       );
 
       // Second pass: was each finding really fixed? Asked to the verifier, who did not write the fix.
-      const fixLots = batches(segunda?.arreglados || []);
+      // A missing negative test is looked up again, not asked.
+      const sent = segunda?.arreglados || [];
+      const fixLots = batches(sent.filter((h) => h.id !== NEGATIVE_TEST_ID));
       const fixes = yield* Effect.all(
         fixLots.map((batch, i) =>
           askTwice(`verificar-arreglos-${i + 1}`, `reverificar-arreglos-${i + 1}`, {
@@ -171,14 +179,15 @@ export function defineReviewWorkflow(ctx) {
         Effect.sync(() => {
           const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
           const nuevo = mergeVerdicts(hallazgos, verdicts);
+          const falta = plan.exigePrueba && payload.pruebaNegativa && payload.pruebaNegativa.status !== "present" ? [missingNegativeTest(plan.nivel, payload.changedPaths)] : [];
           const fixed = mergeFixes(
-            segunda?.arreglados || [],
+            sent.filter((h) => h.id !== NEGATIVE_TEST_ID),
             fixes.flatMap((r, i) => (r.outcome === "done" ? r.value.arreglos.filter((a) => fixLots[i].some((h) => h.id === a.id)) : [])),
           );
           // What the first pass left open and nobody sent to fix is still open.
           const merged = {
             ...nuevo,
-            confirmados: [...fixed.confirmados, ...(segunda?.confirmados || []), ...nuevo.confirmados],
+            confirmados: [...falta, ...fixed.confirmados, ...(segunda?.confirmados || []), ...nuevo.confirmados],
             sinComprobar: [...fixed.sinComprobar, ...(segunda?.sinComprobar || []), ...nuevo.sinComprobar],
           };
           // Reviewers are told not to write: if one did, what they read may not be what was published.
@@ -196,7 +205,10 @@ export function defineReviewWorkflow(ctx) {
             arbolIntacto,
             iteration,
             aceptados: segunda?.aceptados || [],
-            resueltos: fixed.resueltos,
+            resueltos: [
+              ...fixed.resueltos,
+              ...(falta.length ? [] : sent.filter((h) => h.id === NEGATIVE_TEST_ID).map((h) => ({ ...h, comprobacion: `la prueba negativa ya está: ${payload.pruebaNegativa?.path || "en el cambio"}` }))),
+            ],
             arreglar: [],
           };
           writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), whole);

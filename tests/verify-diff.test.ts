@@ -36,6 +36,12 @@ describe("verifyDiff & capturePatch", () => {
       const ok = verifyDiff(co, pol, { estado: "implementado", bloqueos: [], pruebaNegativa: { path: "src/py_test.py", nombre: "test_neg", comportamiento: "x" } });
       expect(ok.ok).toBe(true);
       expect(ok.negativeTestStatus).toBe("present");
+      // One that nobody asked for is seen all the same (the review may ask later), and never stops the run.
+      const free = { ...pol, requiresNegativeTest: false };
+      const worker = (p) => ({ estado: "implementado", bloqueos: [], pruebaNegativa: p && { path: p, nombre: "test_neg", comportamiento: "x" } });
+      expect(verifyDiff(co, free, worker("src/py_test.py"))).toMatchObject({ ok: true, negativeTestStatus: "present" });
+      expect(verifyDiff(co, free, worker("src/none_test.py"))).toMatchObject({ ok: true, negativeTestStatus: "not-required" });
+      expect(verifyDiff(co, free, worker(null))).toMatchObject({ ok: true, negativeTestStatus: "not-required" });
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

@@ -2,9 +2,18 @@
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { BUILTIN_LENSES, isLensFile } from "./lenses.ts";
 
-const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds"]);
-const LEVEL_KEYS = new Set(["match", "maxLines", "seats"]);
+const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "security"]);
+const LEVEL_KEYS = new Set(["match", "maxLines", "seats", "negativeTest"]);
 const SEAT_KEYS = new Set(["id", "model", "lenses"]);
+const SECURITY_KEYS = new Set(["model", "match", "level", "lenses"]);
+// The seat `security` adds to the panel, and who signs what the factory itself finds missing.
+export const SECURITY_SEAT = "seguridad";
+export const FACTORY_SEAT = "factory";
+// Where a mistake tends to be a security one, in any repo. A policy's `match` replaces it.
+export const SECURITY_MATCH = [
+  "**/auth/**", "**/access/**", "**/permissions/**", "**/security/**", "**/*auth*", "**/*login*", "**/*session*", "**/*permission*", "**/*access*", "**/*token*", "**/*secret*", "**/*crypt*",
+  "**/*webhook*", "**/middleware*", "**/*upload*", "**/migrations/**", "**/*.sql", ".github/workflows/**", "**/Dockerfile*", "**/*.tf",
+];
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
 
 export function validateReview(review, source, isValidModelChoice) {
@@ -18,6 +27,17 @@ export function validateReview(review, source, isValidModelChoice) {
   if (!isValidModelChoice(review.verifier)) throw bad("necesita verifier (instanceId y model): quien comprueba los hallazgos en el código");
   if (review.timeout !== undefined && !/^[1-9]\d? minutes$/.test(review.timeout)) throw bad('timeout debe ser como "20 minutes" (máximo 99)');
   if (review.fixRounds !== undefined && review.fixRounds !== 0 && review.fixRounds !== 1) throw bad("fixRounds debe ser 0 (solo informa) o 1 (una vuelta al Taller)");
+  const lensOk = (l) => typeof l === "string" && (Object.hasOwn(BUILTIN_LENSES, l) || (isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/")));
+  const patterns = (list) => Array.isArray(list) && list.every((g) => typeof g === "string" && normalizeRelPath(g).ok);
+  if (review.security !== undefined) {
+    const s = review.security;
+    if (!plain(s)) throw bad("security debe ser un objeto");
+    keys(s, SECURITY_KEYS, "security");
+    if (!isValidModelChoice(s.model)) throw bad("security necesita model (instanceId y model)");
+    if (s.match !== undefined && !patterns(s.match)) throw bad("security.match debe ser una lista de patrones relativos");
+    if (s.level !== undefined && ![0, 1, 2].includes(s.level)) throw bad("security.level debe ser 0, 1 o 2: desde ese nivel entra siempre");
+    if (s.lenses !== undefined && (!Array.isArray(s.lenses) || !s.lenses.length || !s.lenses.every(lensOk))) throw bad("security.lenses debe ser una lista de lentes");
+  }
   if (!plain(review.levels)) throw bad("necesita levels");
   keys(review.levels, new Set(["0", "1", "2"]), "levels");
   for (const n of ["1", "2"]) if (!review.levels[n]) throw bad(`necesita levels["${n}"]`);
@@ -28,23 +48,20 @@ export function validateReview(review, source, isValidModelChoice) {
     if (n === "0" && (!Number.isInteger(level.maxLines) || level.maxLines < 1)) throw bad(`${where} necesita maxLines: por encima se revisa con el nivel 1`);
     if (n !== "0" && level.maxLines !== undefined) throw bad(`${where} no admite maxLines (solo el nivel 0)`);
     if (n === "0" && level.match !== undefined) throw bad(`${where} no admite match: las rutas solo suben el nivel`);
-    if (level.match !== undefined && (!Array.isArray(level.match) || level.match.some((g) => typeof g !== "string" || !normalizeRelPath(g).ok))) {
-      throw bad(`${where}.match debe ser una lista de patrones relativos`);
-    }
+    if (level.match !== undefined && !patterns(level.match)) throw bad(`${where}.match debe ser una lista de patrones relativos`);
+    if (level.negativeTest !== undefined && typeof level.negativeTest !== "boolean") throw bad(`${where}.negativeTest debe ser true o false`);
     if (!Array.isArray(level.seats) || level.seats.length === 0 || level.seats.length > 8) throw bad(`${where} necesita entre 1 y 8 seats`);
     const ids = new Set();
     for (const seat of level.seats) {
       if (!plain(seat)) throw bad(`${where}: cada seat debe ser un objeto`);
       keys(seat, SEAT_KEYS, `un seat de ${where}`);
       if (typeof seat.id !== "string" || !/^[a-z0-9][a-z0-9-]{0,23}$/.test(seat.id) || ids.has(seat.id)) throw bad(`${where}: cada seat necesita un id único en minúsculas`);
+      if (seat.id === FACTORY_SEAT || (review.security && seat.id === SECURITY_SEAT)) throw bad(`${where}: el id "${seat.id}" está reservado`);
       ids.add(seat.id);
       if (!isValidModelChoice(seat.model)) throw bad(`${where}: el seat "${seat.id}" necesita model (instanceId y model)`);
       if (!Array.isArray(seat.lenses) || seat.lenses.length === 0) throw bad(`${where}: el seat "${seat.id}" necesita lenses`);
       for (const l of seat.lenses) {
-          const file = typeof l === "string" && isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/");
-          if (typeof l !== "string" || !(file || Object.hasOwn(BUILTIN_LENSES, l))) {
-          throw bad(`${where}: lente desconocida "${l}" (${Object.keys(BUILTIN_LENSES).join(", ")}, o la ruta de un archivo)`);
-        }
+        if (!lensOk(l)) throw bad(`${where}: lente desconocida "${l}" (${Object.keys(BUILTIN_LENSES).join(", ")}, o la ruta de un archivo)`);
       }
     }
   }
@@ -70,4 +87,14 @@ export function chooseLevel(review, { propuesto = null, riskLevel = 1, changedPa
     if (hit) raise(n, `toca ${hit}`);
   }
   return { nivel, motivos };
+}
+
+// The security reviewer: from its level up, and at any level when the change touches one of its paths.
+export function securitySeat(review, { nivel, changedPaths = [] }) {
+  const s = review.security;
+  if (!s) return null;
+  const hit = changedPaths.find((p) => (s.match || SECURITY_MATCH).some((g) => matchGuard(g, p)));
+  const always = nivel >= (s.level ?? 2);
+  if (!hit && !always) return null;
+  return { seat: { id: SECURITY_SEAT, model: s.model, lenses: s.lenses || [SECURITY_SEAT] }, motivo: `revisión de seguridad: ${hit ? `toca ${hit}` : `nivel ${nivel}`}` };
 }

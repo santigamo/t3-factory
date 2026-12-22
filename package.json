@@ -10,6 +10,7 @@
     "policy:init": "node --experimental-strip-types scripts/policy-init.ts",
     "ui:build": "cd apps/factory-ui && bun install && bun run build",
     "ui": "python3 apps/factory-ui/server.py",
+    "runs": "node --experimental-strip-types scripts/runs.ts",
     "outcomes": "node --experimental-strip-types scripts/outcomes.ts",
     "freeze": "node --experimental-strip-types scripts/outcomes.ts freeze"
   }

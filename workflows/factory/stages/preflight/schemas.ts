@@ -96,6 +96,10 @@ export function makePreflightSchemas(Schema, shared) {
         branch: Schema.String,
         overlappingPaths: Schema.Array(Schema.String),
         otherPaths: Schema.optional(Schema.Array(Schema.String)),
+        draft: Schema.optional(Schema.Boolean),
+        updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
+        // A draft without activity for the policy's `parkedPrDays`.
+        parked: Schema.optional(Schema.Boolean),
       }),
     ),
   });
@@ -158,6 +162,8 @@ export function makePreflightSchemas(Schema, shared) {
     revision: Schema.NullOr(RevisionSchema),
     // The first plan failed the lint and the Tech Lead fixed it (absent in older runs).
     planCorregido: Schema.optional(Schema.Boolean),
+    // What the advisor settled without asking a person (a parked PR on the same files).
+    decisionesAsesor: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, respuesta: Schema.String, prs: Schema.Array(Schema.Number), explicacion: Schema.String }))),
     // Set when the Tech Lead returned the task as out of scope (accionFinal "fuera_de_alcance").
     fueraDeAlcance: Schema.optional(FueraDeAlcanceSchema),
   });

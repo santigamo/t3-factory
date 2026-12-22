@@ -246,6 +246,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
           {r.conflicts.map((c) => (
             <li key={c.number}>
               <span className="text-foreground">PR #{c.number} · {c.title}</span>
+              {c.parked && <div>Borrador sin actividad desde el {String(c.updatedAt).slice(0, 10)}</div>}
               <div className="font-mono text-[11px] break-all">{c.overlappingPaths?.join(", ")}</div>
             </li>
           ))}
@@ -254,6 +255,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "advise-blockers": {
       const list = extractAsesorias(run);
       if (!list.length) return null;
+      const settled = (run.children || []).find((c) => c.workflow === "pre-check")?.result?.decisionesAsesor || [];
       return (
         <ul className="flex flex-col gap-2">
           {list.map((a) => (
@@ -267,6 +269,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
               {a.ok !== false && !a.sustituida && <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>}
               {a.sustituida && a.opcionPropuesta && <div>Propuso: «{a.opcionPropuesta}»</div>}
               {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
+              {settled.some((d) => d.id === a.blockerId) && <div className="text-foreground">Se siguió esa opción sin preguntarte: el otro PR está aparcado.</div>}
             </li>
           ))}
         </ul>
@@ -350,6 +353,19 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
           {(r.descartados?.length ?? r.descartados) > 0 && <p className="text-muted-foreground">Descartados: {r.descartados?.length ?? r.descartados}. El motivo de cada uno está en el JSON.</p>}
         </div>
       );
+    case "preparar-limpieza":
+      return r?.archivos?.length ? <Paths paths={r.archivos} /> : null;
+    case "cleanup":
+      if (!r) return null;
+      return (
+        <div className="flex flex-col gap-3">
+          {r.resumen && <p className="leading-relaxed text-foreground/90">{r.resumen}</p>}
+          <Lines items={(r.cambios || []).map((c) => `${c.path}: ${c.que}`)} />
+        </div>
+      );
+    case "aplicar-limpieza":
+      if (!r?.limpieza) return null;
+      return r.limpieza.motivo ? <p className="text-muted-foreground">Se deshizo entera: {r.limpieza.motivo}.</p> : <Paths paths={r.limpieza.archivos} />;
     case "verify-diff":
       if (!r) return null;
       return (
@@ -372,6 +388,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       if (!list.length) return null;
       return (
         <ul className="flex flex-col gap-2">
+          {r.sinLimpieza && <li className="text-muted-foreground">Con la limpieza fallaba {r.sinLimpieza.command}: se deshizo y los checks corrieron otra vez.</li>}
           {r.reconstructed && (
             <li className="text-muted-foreground">T3 recortó el resultado de este paso; se rehízo desde el registro de eventos y los logs.</li>
           )}

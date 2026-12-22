@@ -2,9 +2,11 @@
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { git, gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
+import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
+import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, restorePhoto } from "./cleanup.ts";
 import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
@@ -101,27 +103,26 @@ export function defineValidationWorkflow(ctx) {
       yield* title(`Pruebas [local]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
       yield* tags(["factory", "validation", `R${politica.riskLevel}`]);
 
+      // The diff as it is now, checked against the plan, with its patch and report on disk.
+      const takeDiff = () => {
+        const result = verifyDiff(implementation.checkout, politica, implementation.worker, { diffBase, expectedHead });
+        const { patch, warnings: patchWarnings } = capturePatch(implementation.checkout.path, diffBase, result.untrackedPaths);
+        result.warnings.push(...patchWarnings);
+        if (patch) {
+          writeArtifact(rootRunId, scopedArtifactPath("changes.patch", { iteration }), patch);
+        } else if (result.changedPaths.length > 0) {
+          result.warnings.push("changes.patch quedó vacío pese a haber archivos modificados.");
+        }
+        writeArtifact(rootRunId, scopedArtifactPath("diff.json", { iteration }), result);
+        return result;
+      };
+
       // 3a. Verify real git diff against closed scope, compute fingerprint, and capture complete patch (incl. untracked)
-      const diff = yield* step(
+      let diff = yield* step(
         "verify-diff",
         { returns: schemas.DiffResultSchema },
         Effect.sync(() => {
-          const result = verifyDiff(implementation.checkout, politica, implementation.worker, {
-            diffBase,
-            expectedHead,
-          });
-          const { patch, warnings: patchWarnings } = capturePatch(
-            implementation.checkout.path,
-            diffBase,
-            result.untrackedPaths,
-          );
-          result.warnings.push(...patchWarnings);
-          if (patch) {
-            writeArtifact(rootRunId, scopedArtifactPath("changes.patch", { iteration }), patch);
-          } else if (result.changedPaths.length > 0) {
-            result.warnings.push("changes.patch quedó vacío pese a haber archivos modificados.");
-          }
-          writeArtifact(rootRunId, scopedArtifactPath("diff.json", { iteration }), result);
+          const result = takeDiff();
           appendEventOnce(rootRunId, `${run.id}:validation.diff`, "validation.diff", {
             iteration,
             ok: result.ok,
@@ -138,11 +139,75 @@ export function defineValidationWorkflow(ctx) {
         return yield* stop(`verify-diff falló: ${diff.violations.join(" | ")}`);
       }
 
+      // 3a'. Limpieza, once, on the change as the Taller first left it: never on a fix (of a check or of the
+      // review), which must stay as small as what it fixes.
+      const attempt = payload.attempt ?? 1;
+      const cwd = implementation.checkout.path;
+      const limpiezaPath = scopedArtifactPath("limpieza.json", { iteration });
+      let limpieza = null;
+      let foto = null;
+      if (politica.cleanup && attempt === 1 && (expectedHead || diffBase) === diffBase) {
+        const plan = yield* step(
+          "preparar-limpieza",
+          { returns: schemas.CleanupPlanSchema },
+          Effect.try({
+            try: () => {
+              const p = planCleanup(cwd, { diffBase, changedPaths: diff.changedPaths, politica });
+              if (!p.hacer) writeArtifact(rootRunId, limpiezaPath, { estado: "omitida", motivo: p.motivo, archivos: [], resumen: null });
+              return p;
+            },
+            catch: (err) => new Error(String(err?.message || err)),
+          }),
+        );
+        limpieza = { estado: "omitida", motivo: plan.motivo, archivos: [], resumen: null };
+        if (plan.hacer) {
+          foto = plan.foto;
+          const res = yield* T3.agent.try("cleanup", {
+            project: payload.project,
+            workspace: { type: "existing_worktree", worktreePath: cwd, branch: implementation.checkout.branch },
+            model: politica.cleanup.model,
+            title: `Limpieza · ${ticket}`,
+            timeout: politica.cleanup.timeout,
+            brief: buildCleanupPrompt({ task: payload.task, checkout: implementation.checkout, diffBase, archivos: plan.archivos }),
+            returns: schemas.CleanupReportSchema,
+          });
+          const done = yield* step(
+            "aplicar-limpieza",
+            { returns: Schema.Struct({ limpieza: schemas.CleanupOutcomeSchema, diff: schemas.DiffResultSchema }) },
+            Effect.try({
+              try: () => {
+                const answered = res.outcome === "done";
+                const resumen = answered ? String(res.value.resumen).slice(0, 600) : null;
+                let problem = cleanupProblem(cwd, { diffBase, foto, archivos: plan.archivos, answered });
+                const archivos = cleanedFiles(cwd, foto);
+                let after = null;
+                if (!problem) {
+                  after = takeDiff();
+                  if (!after.ok) problem = `el diff dejó de ser válido: ${after.violations.join(" | ").slice(0, 300)}`;
+                }
+                if (problem) {
+                  restorePhoto(cwd, foto);
+                  after = takeDiff();
+                }
+                const estado = problem ? "descartada" : archivos.length ? "aplicada" : "sin_cambios";
+                const outcome = { estado, motivo: problem, archivos: problem ? [] : archivos, resumen };
+                writeArtifact(rootRunId, limpiezaPath, { ...outcome, cambios: answered ? res.value.cambios : [], intento: archivos });
+                appendEventOnce(rootRunId, `${run.id}:validation.cleanup`, "validation.cleanup", { iteration, estado, motivo: problem, archivos: archivos.length });
+                return { limpieza: outcome, diff: after };
+              },
+              catch: (err) => new Error(String(err?.message || err)),
+            }),
+          );
+          limpieza = done.limpieza;
+          diff = done.diff;
+          if (!diff.ok) return yield* stop(`verify-diff falló tras la limpieza: ${diff.violations.join(" | ")}`);
+        }
+      }
+
       // 3b. Run required policy checks asynchronously with bounded tails. A failure that is not the
       // change's (infrastructure, a timeout after a long run, or one the Taller judged foreign) fails the
       // step: T3 pauses the run and `t3 workflow resume` runs the checks again. Otherwise the result is
       // journaled and a failure goes back to the Taller (first attempt) or stops the run.
-      const attempt = payload.attempt ?? 1;
       // The Taller's "not my doing" counts only if it really left the worktree as it was.
       const ajeno = payload.ajeno && payload.ajeno.fingerprint === diff.fingerprint ? payload.ajeno : null;
       const checks = yield* step(
@@ -150,12 +215,27 @@ export function defineValidationWorkflow(ctx) {
         { returns: schemas.ChecksResultSchema },
         Effect.tryPromise({
           try: async () => {
-            const res = await runChecks(implementation.checkout.path, politica, {
-              rootRunId,
-              iteration,
-              baseSha: implementation.checkout.baseSha,
-              logPrefix: attempt > 1 ? `a${attempt}-` : "",
-            });
+            const go = () =>
+              runChecks(cwd, politica, { rootRunId, iteration, baseSha: implementation.checkout.baseSha, logPrefix: attempt > 1 ? `a${attempt}-` : "" });
+            // What the cleanup file says, not the journal: undoing it is written down before touching
+            // anything, so a crash half way, or a pause and its resume, goes on from there.
+            let saved = limpieza?.estado === "aplicada" ? readRunJson(rootRunId, join("artifacts", limpiezaPath)) : null;
+            let res = null;
+            if (saved?.estado !== "deshecha") {
+              res = await go();
+              const failed = res.results.find((r) => !r.ok);
+              if (saved && failed?.kind === "failed") {
+                saved = { ...saved, estado: "deshecha", motivo: failed.command, log: failureOf(failed).log };
+                writeArtifact(rootRunId, limpiezaPath, saved);
+              }
+            }
+            if (saved?.estado === "deshecha") {
+              // The Taller did not write what broke it: without the cleanup the change gets its own checks.
+              restorePhoto(cwd, foto);
+              const without = takeDiff();
+              if (!without.ok) throw new Error(`No se pudo deshacer la limpieza: ${without.violations.join(" | ")}`);
+              res = { ...(await go()), sinLimpieza: { command: saved.motivo, diff: without } };
+            }
             writeChecksSummary(rootRunId, iteration, res);
             const pause = pauseReason(res, { ajeno });
             if (pause) throw new Error(pause);
@@ -164,6 +244,11 @@ export function defineValidationWorkflow(ctx) {
           catch: (err) => new Error(String(err?.message || err)),
         }),
       );
+      if (checks.sinLimpieza) {
+        diff = checks.sinLimpieza.diff;
+        limpieza = { ...limpieza, estado: "deshecha", motivo: `con ella fallaba \`${checks.sinLimpieza.command}\``, archivos: [] };
+      }
+      const conLimpieza = limpieza ? { limpieza } : {};
       yield* Effect.sync(() => {
         appendEventOnce(rootRunId, `${run.id}:validation.checks`, "validation.checks", {
           iteration,
@@ -187,7 +272,7 @@ export function defineValidationWorkflow(ctx) {
         // Failed twice: the factory sends it back to the Taller once, to fix it or say it is not its doing.
         if (failed?.kind === "failed" && attempt === 1) {
           const f = failureOf(failed);
-          return { status: "checks_failed", diff, checks, fingerprintAfter: diff.fingerprint, arreglar: { command: f.command, log: f.log } };
+          return { status: "checks_failed", diff, checks, fingerprintAfter: diff.fingerprint, arreglar: { command: f.command, log: f.log }, ...conLimpieza };
         }
         return yield* stop(
           `Check falló (${failed?.command || "desconocido"}): ${failed?.timedOut ? "timeout" : `exit ${failed?.exitCode}`}${attempt > 1 ? " tras un arreglo del Taller" : ""}`,
@@ -221,7 +306,7 @@ export function defineValidationWorkflow(ctx) {
         return yield* stop("El árbol de trabajo cambió durante la ejecución de los checks.");
       }
 
-      const base = { diff, checks, fingerprintAfter: fpCheck.fingerprint };
+      const base = { diff, checks, fingerprintAfter: fpCheck.fingerprint, ...conLimpieza };
       // A check that failed and then passed on its retry is a flaky or slow test: worth telling.
       const flaky = checks.results
         .filter((r) => r.flaky)
@@ -233,7 +318,6 @@ export function defineValidationWorkflow(ctx) {
       }
 
       // 3c. draft-pr: commit exactly what was verified, push without force, open a draft PR.
-      const cwd = implementation.checkout.path;
       const forge = politica.forge || "github";
       const published = yield* step(
         "draft-pr",

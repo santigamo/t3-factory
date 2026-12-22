@@ -274,11 +274,25 @@
           "description": "Contrasta git diff --name-only y untracked contra allowedPaths/stayClearPaths + fingerprint"
         },
         {
+          "id": "preparar-limpieza",
+          "label": "Preparar limpieza",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Fotografía el worktree y decide si hay código propio suficiente que limpiar"
+        },
+        {
           "id": "cleanup",
           "label": "Limpieza",
           "kind": "agent",
-          "status": "planned",
-          "description": "Deslop acotado al diff propio"
+          "conditional": true,
+          "description": "Quita lo que sobra del diff propio, sin cambiar lo que hace"
+        },
+        {
+          "id": "aplicar-limpieza",
+          "label": "Medir limpieza",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Se queda solo si no se sale de lo suyo y el cambio no crece; si no, se deshace"
         },
         {
           "id": "checks",
@@ -306,8 +320,11 @@
         }
       ],
       "edges": [
-        { "from": "verify-diff", "to": "cleanup" },
-        { "from": "cleanup", "to": "checks" },
+        { "from": "verify-diff", "to": "checks" },
+        { "from": "verify-diff", "to": "preparar-limpieza", "conditional": true },
+        { "from": "preparar-limpieza", "to": "cleanup", "conditional": true },
+        { "from": "cleanup", "to": "aplicar-limpieza", "conditional": true },
+        { "from": "aplicar-limpieza", "to": "checks", "conditional": true },
         { "from": "checks", "to": "fingerprint-after" },
         { "from": "fingerprint-after", "to": "draft-pr" },
         { "from": "draft-pr", "to": "wait-ci" }

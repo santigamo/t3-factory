@@ -28,6 +28,25 @@ export function makeValidationSchemas(Schema, shared, implementation) {
   const ChecksResultSchema = Schema.Struct({
     ok: Schema.Boolean,
     results: Schema.Array(CheckItemSchema),
+    // A check failed with the cleanup in: it was undone and the checks ran again on this diff.
+    sinLimpieza: Schema.optional(Schema.Struct({ command: Schema.String, diff: DiffResultSchema })),
+  });
+
+  // Limpieza: what the agent was given, what it says it did and what the factory let stay.
+  const CleanupPlanSchema = Schema.Struct({
+    hacer: Schema.Boolean,
+    motivo: Schema.NullOr(Schema.String),
+    archivos: Schema.Array(Schema.String),
+    lineas: Schema.Number,
+    foto: Schema.Struct({ arbol: Schema.String, indice: Schema.String, head: Schema.String }),
+  });
+  const CleanupReportSchema = Schema.Struct({ resumen: Schema.String, cambios: Schema.Array(Schema.Struct({ path: Schema.String, que: Schema.String })) });
+  const CleanupOutcomeSchema = Schema.Struct({
+    // omitida, sin_cambios, aplicada, descartada (it overstepped) or deshecha (a check failed with it).
+    estado: Schema.Literals(["omitida", "sin_cambios", "aplicada", "descartada", "deshecha"]),
+    motivo: Schema.NullOr(Schema.String),
+    archivos: Schema.Array(Schema.String),
+    resumen: Schema.NullOr(Schema.String),
   });
 
   const ValidationPayloadSchema = Schema.Struct({
@@ -93,12 +112,16 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     publish: Schema.optional(PublishResultSchema),
     ci: Schema.optional(CiResultSchema),
     avisos: Schema.optional(Schema.Array(Schema.String)),
+    limpieza: Schema.optional(CleanupOutcomeSchema),
   });
 
   return {
     DiffResultSchema,
     CheckItemSchema,
     ChecksResultSchema,
+    CleanupPlanSchema,
+    CleanupReportSchema,
+    CleanupOutcomeSchema,
     ValidationPayloadSchema,
     PublishResultSchema,
     CiCheckSchema,

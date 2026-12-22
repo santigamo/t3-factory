@@ -1,0 +1,126 @@
+// A parked PR on the same files: the real pre-check with a fake `gh`, the agents played here.
+import { afterEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { makeSchemas } from "../workflows/factory/schemas.ts";
+import { buildFinalReport } from "../workflows/factory/shared/final.ts";
+import { validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+import { isParked } from "../workflows/factory/stages/preflight/detect-pr-conflicts.ts";
+import { definePreflightWorkflow, PR_CONFLICT_OPTIONS, settledByAdvisor } from "../workflows/factory/stages/preflight/workflow.ts";
+import { buildWorkerPrompt } from "../workflows/factory/stages/implementation/worker.ts";
+import { Effect, makeT3, Option, StrictSchema } from "./t3-double.ts";
+
+const OLD = { home: process.env.T3_HOME, path: process.env.PATH };
+const dirs: string[] = [];
+afterEach(() => {
+  while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true });
+  if (OLD.home === undefined) delete process.env.T3_HOME;
+  else process.env.T3_HOME = OLD.home;
+  process.env.PATH = OLD.path;
+});
+const tmp = (p: string) => {
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), p));
+  dirs.push(d);
+  return d;
+};
+const ago = (days: number) => new Date(Date.now() - days * 86400000).toISOString();
+const PARALLEL = PR_CONFLICT_OPTIONS.find((o) => o.id === "parallel")!.label;
+const pr = (over = {}) => ({ number: 198, title: "Old draft", headRefName: "feat/old", files: [{ path: "src/a.ts" }, { path: "src/shared.ts" }], isDraft: true, updatedAt: ago(5), ...over });
+const HANDOFF = {
+  veredicto: "implementar", riskSuggested: 1, allowedPaths: ["src/a.ts"], stayClearPaths: [], bloqueantes: [], confirmables: [], notas: ["NOTE"], fuentesConsultadas: [],
+  ficha: { tipo: "fix", impacto: "interno", objetivo: "Fix a", porQue: null, origen: null }, pr: { titulo: "fix: a", resumen: "Fixes a." },
+};
+const advice = (over = {}) => ({ blockerId: "pr-conflict", veredicto: "sobrebloqueo", opcionRecomendada: PARALLEL, confianza: "alta", explicacion: "WHY", contextoClave: "c", respuestaSugerida: "r", evidencias: [], ...over });
+const PERSON = { value: { accion: "implementar", decisiones: [{ id: "pr-conflict", pregunta: "p", respuesta: PARALLEL, optionId: "parallel", nota: "" }] } };
+
+function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF }: any = {}) {
+  process.env.T3_HOME = tmp("t3f-home-");
+  const dir = tmp("t3f-park-");
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
+  g("init", "-q", "-b", "main");
+  fs.mkdirSync(path.join(dir, "src"));
+  fs.mkdirSync(path.join(dir, ".t3"));
+  fs.writeFileSync(path.join(dir, "src/a.ts"), "x\n");
+  fs.writeFileSync(path.join(dir, ".t3/factory.policy.json"), JSON.stringify({ allowNoChecks: true, ...policy }));
+  const bin = tmp("t3f-bin-");
+  fs.writeFileSync(path.join(bin, "prs.json"), JSON.stringify(prs));
+  // Only the fields it was asked for, as the real one.
+  fs.writeFileSync(path.join(bin, "gh"), `#!/usr/bin/env node
+const want = process.argv[process.argv.indexOf("--json") + 1].split(",");
+console.log(JSON.stringify(require(${JSON.stringify(path.join(bin, "prs.json"))}).map((p) => Object.fromEntries(want.map((k) => [k, p[k]])))));
+`, { mode: 0o755 });
+  process.env.PATH = `${bin}:${OLD.path}`;
+  const briefs: Record<string, string> = {};
+  const t = makeT3({
+    agent: (name, spec) => {
+      briefs[name] = spec.brief;
+      if (name === "tech-lead") return { outcome: "done", value: handoff, thread: { threadId: "t" } };
+      return adv.outcome ? adv : { outcome: "done", value: adv };
+    },
+    wait: () => PERSON,
+  });
+  // The Tech Lead's node returns the agent's answer itself.
+  definePreflightWorkflow({ T3: t.T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: { techLead: { instanceId: "p", model: "m" }, advisor: { instanceId: "p", model: "m" } } });
+  return { ...t, briefs, go: () => t.run("pre-check", { project: dir, task: "x", rootRunId: "root1" }) };
+}
+
+describe("a parked PR on the same files", () => {
+  test("the run goes on in parallel without asking when the advisor is sure", async () => {
+    const c = check();
+    const out = await c.go();
+    expect(c.ran).not.toContain("revision-humana");
+    expect(out).toMatchObject({ accionFinal: "implementar", revision: null, decisionesAsesor: [{ id: "pr-conflict", respuesta: PARALLEL, prs: [198], explicacion: "WHY" }] });
+    expect(out.validacion.bloqueantes).toEqual([]);
+    // The advisor knows what it is judging, and the worker that somebody else has that file.
+    expect(c.briefs["advise-blocker-1-pr-conflict"]).toContain(`borrador sin actividad desde ${ago(5).slice(0, 10)}`);
+    const brief = buildWorkerPrompt({ task: "x", politica: out.politica, validacion: out.validacion, revision: null }, { path: "/wt", branch: "b", baseBranch: "main", baseSha: "a".repeat(40) });
+    expect(brief).toContain("El PR #198, un borrador aparcado, también cambia src/a.ts");
+    expect(brief).toContain("- NOTE");
+    // Its other files are closed as any plan's, but opening one does not need a person.
+    expect(out.politica.stayClearPaths).toContain("src/shared.ts");
+    expect(out.politica.hardStayClearPaths).toBeUndefined();
+    // Told apart from what a person decided.
+    const f = buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: out });
+    expect([f.decisiones, f.decisionesAsesor[0].prs, f.senales.revisionHumana]).toEqual([[], [198], false]);
+  });
+
+  test.each([
+    ["without the policy", { policy: {} }],
+    ["it is not a draft", { prs: [pr({ isDraft: false })] }],
+    ["somebody touched it", { prs: [pr({ updatedAt: ago(1) })] }],
+    ["its date is unknown", { prs: [pr({ updatedAt: null })] }],
+    ["another live PR is on the same files", { prs: [pr(), pr({ number: 7, isDraft: false })] }],
+    ["the advisor doubts", { adv: advice({ confianza: "media" }) }],
+    ["the advisor would wait", { adv: advice({ opcionRecomendada: PR_CONFLICT_OPTIONS[0].label }) }],
+    ["the advisor picked no option", { adv: advice({ opcionRecomendada: "whatever" }) }],
+    ["the advisor failed", { adv: { outcome: "failed", reason: "x" } }],
+    ["the Tech Lead thinks it is already done", { handoff: { ...HANDOFF, veredicto: "yaResuelto" } }],
+  ])("a person is asked when %s", async (_n, over) => {
+    const c = check(over);
+    const out = await c.go();
+    expect(c.ran).toContain("revision-humana");
+    expect("decisionesAsesor" in out).toBe(false);
+  });
+
+  test("a live PR's other files still need a person to open", async () => {
+    const out = await check({ prs: [pr({ isDraft: false })] }).go();
+    expect(out.politica.hardStayClearPaths).toEqual(["src/shared.ts"]);
+  });
+
+  test("an opinion that is not the advisor's own settles nothing, whatever it says", () => {
+    const own = { ...advice(), ok: true };
+    const settle = (a: any) => settledByAdvisor({ veredicto: "implementar", bloqueantes: [{ id: "pr-conflict" }], conflictosPr: { conflicts: [{ number: 1, parked: true }] }, asesorias: [a] });
+    expect(settle(own)?.prs).toEqual([1]);
+    expect([settle({ ...own, ok: false }), settle({ ...own, sustituida: true }), settle({ ...own, blockerId: "b1" })]).toEqual([null, null, null]);
+  });
+
+  test("the days are counted whole, and the policy takes a sane number", () => {
+    const now = Date.parse("2026-01-10T12:00:00Z");
+    const d = (updatedAt: string) => isParked({ draft: true, updatedAt }, 3, now);
+    expect([d("2026-01-07T12:00:00Z"), d("2026-01-07T12:00:01Z")]).toEqual([true, false]);
+    validatePolicy({ parkedPrDays: 3 });
+    for (const n of [0, -1, 1.5, "3", 400]) expect(() => validatePolicy({ parkedPrDays: n as any })).toThrow(/parkedPrDays/);
+  });
+});

@@ -108,11 +108,13 @@ const STEP_POSITIONS = {
   implement: { x: 218, y: 46 },
   // 03 · Pruebas (validation)
   "verify-diff": { x: 20, y: 46 },
-  cleanup: { x: 218, y: 46 },
-  checks: { x: 416, y: 46 },
-  "fingerprint-after": { x: 20, y: 158 },
-  "draft-pr": { x: 218, y: 158 },
-  "wait-ci": { x: 416, y: 158 },
+  "preparar-limpieza": { x: 218, y: 46 },
+  cleanup: { x: 416, y: 46 },
+  "aplicar-limpieza": { x: 614, y: 46 },
+  checks: { x: 20, y: 158 },
+  "fingerprint-after": { x: 218, y: 158 },
+  "draft-pr": { x: 416, y: 158 },
+  "wait-ci": { x: 614, y: 158 },
   // 04 · Inspección (review)
   "preparar-inspeccion": { x: 20, y: 46 },
   "review-panel": { x: 218, y: 46 },
@@ -129,7 +131,7 @@ const STEP_POSITIONS = {
 const STAGE_LAYOUT = {
   preflight: { x: 0, y: 0, width: 1008, height: 270 },
   implementation: { x: 1050, y: 0, width: 414, height: 170 },
-  validation: { x: 1050, y: 200, width: 614, height: 270 },
+  validation: { x: 1050, y: 200, width: 812, height: 270 },
   review: { x: 0, y: 310, width: 614, height: 270 },
   staging: { x: 656, y: 310, width: 216, height: 160 },
   release: { x: 894, y: 310, width: 216, height: 160 },

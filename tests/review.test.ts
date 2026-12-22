@@ -3,9 +3,9 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
-import { chooseLevel } from "../workflows/factory/stages/review/config.ts";
+import { chooseLevel, securitySeat } from "../workflows/factory/stages/review/config.ts";
 import { applyDecisions, batches, citationProblem, commitReader, dropReasons, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
@@ -419,6 +419,129 @@ describe("what goes back to the Taller", () => {
   });
 });
 
+// A policy change is committed: the tree the reviewers leave must be the published one.
+function withReview(review: any, extra: any = {}, change = (_s: any) => {}) {
+  const s = setup();
+  s.write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review, ...extra }));
+  change(s);
+  const g = (...a: string[]) => execFileSync("git", a, { cwd: s.dir }).toString().trim();
+  g("add", "-A");
+  g("commit", "-qm", "more", "--allow-empty");
+  s.payload.publish.commitSha = g("rev-parse", "HEAD");
+  s.payload.changedPaths = g("diff", "--name-only", s.payload.checkout.baseSha, "HEAD").split("\n").filter((p) => !p.startsWith(".t3/"));
+  return s;
+}
+const names = (log: any[]) => log.map((l) => l.name);
+
+describe("the security reviewer", () => {
+  const SEC = { model: model("guard") };
+  test("joins from level 2 up, and at any level when a sensitive path is touched", () => {
+    const at = (nivel: number, changedPaths: string[], over = {}) => securitySeat({ security: { ...SEC, ...over } }, { nivel, changedPaths });
+    expect(at(1, ["src/a.ts"])).toBeNull();
+    expect(at(2, ["src/a.ts"])).toMatchObject({ seat: { id: "seguridad", model: SEC.model, lenses: ["seguridad"] }, motivo: expect.stringContaining("nivel 2") });
+    for (const p of ["apps/api/src/auth/login.ts", "src/userPermissions.ts", "packages/access/rules.ts", "db/migrations/1.sql", ".github/workflows/ci.yml", "hooks/stripeWebhook.ts"]) expect(at(0, [p])!.motivo).toContain(p);
+    // The repo's own list replaces the default one.
+    expect(at(1, ["src/auth/x.ts"], { match: ["pay/**"] })).toBeNull();
+    expect(at(1, ["pay/x.ts"], { match: ["pay/**"] })).not.toBeNull();
+    expect(at(1, ["src/a.ts"], { level: 1 })).not.toBeNull();
+    expect(securitySeat({}, { nivel: 2, changedPaths: ["src/auth/x.ts"] })).toBeNull();
+  });
+  test("it is one more blind seat: its findings go through the same filter and verifier", () => {
+    const s = withReview({ ...REVIEW, security: SEC }, {}, (x) => x.write("src/auth.ts", "export const open = true;\n"));
+    const f = finding({ archivo: "src/auth.ts", linea: 1, cita: "export const open = true;" });
+    const { log, out } = drive(s.payload, (name) => (name === "revisor-seguridad" ? done({ hallazgos: [f], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [{ id: "H1", veredicto: "confirmado", severidad: "blocker", tocaDiseno: false, duplicadoDe: null, motivo: "m" }] }) : clean));
+    expect(names(log)).toEqual(["revisor-uno", "revisor-dos", "revisor-seguridad", "verificar-hallazgos-1"]);
+    expect(log[2].spec.model.model).toBe("guard");
+    expect(out.confirmados).toMatchObject([{ asiento: "seguridad", severidad: "blocker" }]);
+    expect(out.motivos.join()).toContain("revisión de seguridad: toca src/auth.ts");
+    // A panel without its answer has a hole.
+    const hole = drive(s.payload, (name) => (name.endsWith("-seguridad") ? { outcome: "failed", reason: "x" } : clean));
+    expect(hole.out.veredicto).toBe("incompleta");
+  });
+  test("its lens is the built-in one or the repo's, checked before the run starts", () => {
+    expect(BUILTIN_LENSES.seguridad).toContain("quién ataca");
+    expect(missingLenses({ levels: {}, security: { ...SEC, lenses: ["/nope/x.md"] } })).toEqual(["/nope/x.md"]);
+  });
+  test("the policy is validated, and its name is taken", () => {
+    validatePolicy({ review: { ...REVIEW, security: { ...SEC, match: ["a/**"], level: 1, lenses: ["confianza", "docs/lens.md"] } } });
+    for (const x of [{}, [], { model: {} }, { ...SEC, match: "a" }, { ...SEC, match: ["../a"] }, { ...SEC, level: 3 }, { ...SEC, lenses: [] }, { ...SEC, lenses: ["nope"] }, { ...SEC, x: 1 }]) {
+      expect(() => validatePolicy({ review: { ...REVIEW, security: x as any } })).toThrow(/security/);
+    }
+    const taken = (id: string, extra = {}) => ({ review: { ...REVIEW, ...extra, levels: { ...REVIEW.levels, "1": { seats: [seat(id)] } } } });
+    expect(() => validatePolicy(taken("seguridad", { security: SEC }))).toThrow(/reservado/);
+    expect(() => validatePolicy(taken("factory"))).toThrow(/reservado/);
+    validatePolicy(taken("seguridad"));
+  });
+});
+
+describe("the negative test a level asks for", () => {
+  const levels = (n: string) => ({ ...REVIEW, levels: { ...REVIEW.levels, [n]: { ...(REVIEW.levels as any)[n], negativeTest: true } } });
+  const run = (review: any, pruebaNegativa: any, extra = {}, change = (_s: any) => {}) => {
+    const s = withReview(review, extra, change);
+    return { s, ...drive({ ...s.payload, ...(pruebaNegativa ? { pruebaNegativa } : {}) }, () => clean) };
+  };
+  const none = { status: "not-required", path: "", nombre: "" };
+  const there = { status: "present", path: "src/a.test.ts", nombre: "rejects b" };
+
+  test("without one the change is not clean, and it is one more thing to fix", () => {
+    const { out, log } = run({ ...levels("1"), fixRounds: 1 }, none);
+    expect(out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "N1", asiento: "factory", severidad: "major", archivo: "src/a.ts", tocaDiseno: false }], arreglar: [{ id: "N1" }] });
+    // Seen without a model.
+    expect(names(log)).toEqual(["revisor-uno", "revisor-dos"]);
+  });
+  test("with one, the reviewers are told to doubt it", () => {
+    const { out, s } = run(levels("1"), there);
+    expect(out.veredicto).toBe("limpia");
+    expect(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/review/hechos.md"), "utf8")).toContain("`src/a.test.ts`, «rejects b»");
+  });
+  test.each([
+    ["another level", levels("2"), none, {}],
+    ["a level that does not ask", REVIEW, none, {}],
+    ["a rule that says it is not needed there", levels("1"), none, { riskRules: [{ match: ["src/**"], risk: 2, requiresNegativeTest: false }] }],
+    ["a run from before this existed", levels("1"), null, {}],
+  ])("nothing is asked with %s", (_n, review, pn, extra) => {
+    const { out } = run(review, pn, extra);
+    expect(out.confirmados).toEqual([]);
+  });
+  test("a change of docs or tests alone has nothing to prove", () => {
+    const pol: any = { review: levels("1") };
+    expect(levelNeedsNegativeTest(pol, 1, ["README.md", "src/a.test.ts"])).toBe(false);
+    expect(levelNeedsNegativeTest(pol, 1, ["README.md", "src/a.ts"])).toBe(true);
+  });
+  test("after the round back it is looked up again, not asked to the verifier", () => {
+    const review = { ...levels("1"), fixRounds: 1 };
+    const s = withReview(review);
+    const commitAnterior = s.payload.publish.commitSha;
+    s.write("src/a.test.ts", "expect(1).toBe(1);\n");
+    execFileSync("git", ["add", "-A"], { cwd: s.dir });
+    execFileSync("git", ["commit", "-qm", "fix"], { cwd: s.dir });
+    const N1 = drive({ ...s.payload, publish: { ...s.payload.publish }, pruebaNegativa: none }, () => clean).out.confirmados[0];
+    const segunda = { commitAnterior, nivel: 1, arreglados: [N1], confirmados: [], sinComprobar: [], aceptados: [] };
+    const publish = { commitSha: execFileSync("git", ["rev-parse", "HEAD"], { cwd: s.dir }).toString().trim(), prNumber: 5 };
+    const again = (pruebaNegativa: any) => drive({ ...s.payload, iteration: 2, publish, segunda, pruebaNegativa }, () => clean);
+    const ok = again(there);
+    expect(ok.out).toMatchObject({ veredicto: "limpia", resueltos: [{ id: "N1", comprobacion: expect.stringContaining("src/a.test.ts") }] });
+    expect(names(ok.log).filter((n) => n.includes("arreglos"))).toEqual([]);
+    const still = again(none);
+    expect([still.out.veredicto, still.out.confirmados.map((h: any) => h.id), still.out.resueltos]).toEqual(["con_hallazgos", ["N1"], []]);
+  });
+  test("the plan already asks the worker for it when its level is known", () => {
+    const { dir } = withReview(levels("1"));
+    const plan = (over: any) => applyPolicy(dir, { allowedPaths: ["src/a.ts", "src/a.test.ts"], stayClearPaths: [], riskSuggested: 1, nivelRevision: 1, ...over }, { task: "x" });
+    expect(plan({})).toMatchObject({ requiresNegativeTest: true, viabilidad: { ok: true } });
+    expect(plan({ nivelRevision: 0 }).requiresNegativeTest).toBe(false);
+    expect(plan({ allowedPaths: ["src/a.ts"] }).viabilidad.errores.join()).toContain("por el nivel de revisión 1");
+    expect(plan({ allowedPaths: ["README.md"] })).toMatchObject({ requiresNegativeTest: false, viabilidad: { ok: true } });
+    // A path that raises the level counts too, and the Tech Lead is told.
+    const two = withReview(levels("2"));
+    expect(applyPolicy(two.dir, { allowedPaths: ["infra/x.ts", "infra/x.test.ts"], stayClearPaths: [], riskSuggested: 1, nivelRevision: 1 }, { task: "x" }).requiresNegativeTest).toBe(true);
+    const prompt = buildTechLeadPrompt("t", [], { review: levels("2") } as any);
+    expect(prompt).toContain("Con nivel 2 (lo suben solas estas rutas: infra/**)");
+    expect(buildTechLeadPrompt("t", [], { review: REVIEW } as any)).not.toContain("Con nivel");
+    expect(() => validatePolicy({ review: { ...REVIEW, levels: { ...REVIEW.levels, "1": { ...REVIEW.levels["1"], negativeTest: "yes" } } } as any })).toThrow(/negativeTest/);
+  });
+});
+
 describe("the stage with a round back", () => {
   const verdict = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m", ...over });
   function start(fixRounds: number, veredictos: any[], n = veredictos.length, answer: any = null) {
@@ -545,6 +668,17 @@ describe("the stage with a round back", () => {
     const ctx = { read: only, baseSha: "BASE", commitSha: "NEXT", previo: "PREV", changedPaths: ["src/temp.ts"] };
     expect(citationProblem(finding({ archivo: "a/src/temp.ts", cita: "export const gone = true;" }), ctx)).toBeNull();
   });
+  test("a fix that touches a sensitive path is seen by security, whoever found what it fixes", () => {
+    const go = (rel: string) => {
+      const s = second({}, (x) => x.write(rel, "export const x = 1;\n"));
+      const file = path.join(s.dir, ".t3/factory.policy.json");
+      fs.writeFileSync(file, JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, fixRounds: 1, security: { model: model("guard"), level: 1 } } }));
+      return names(drive(s.payload, (name) => (name.includes("arreglos") ? fixed("resuelto") : clean)).log).filter((n) => n.startsWith("revisor"));
+    };
+    expect(go("src/auth.ts")).toEqual(["revisor-dos", "revisor-seguridad"]);
+    // In the panel by its level, but with nothing of its own to look at.
+    expect(go("src/plain.ts")).toEqual(["revisor-dos"]);
+  });
   test("a fix that makes the change lighter does not get a lighter look", () => {
     const s = second({ nivel: 2, arreglados: [{ ...finding(), id: "H1", asiento: "tres" }] });
     const steps: any[] = [];
@@ -633,7 +767,7 @@ describe("what it means for the merge", () => {
     for (const k of Object.keys(out.asientos[0])) expect(m.ReviewResultSchema.f.asientos.f).toHaveProperty(k);
     for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
     for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
-    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "segunda"].sort());
+    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "segunda"].sort());
     expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "sinComprobar"]);
     expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");
     expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["id", "nota"]);

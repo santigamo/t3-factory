@@ -2,7 +2,13 @@
 import { detectOpenPrConflicts } from "../../shared/forge.ts";
 import { matchGlob, normalizeRelPath } from "../../shared/glob.ts";
 
-export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = null, forge = "github") {
+// A draft nobody has touched for `days` (policy `parkedPrDays`). Any activity on the PR starts it over.
+export function isParked(pr, days, now = Date.now()) {
+  const last = Date.parse(pr.updatedAt || "");
+  return Number.isInteger(days) && days > 0 && pr.draft === true && Number.isFinite(last) && now - last >= days * 86400000;
+}
+
+export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = null, forge = "github", parkedPrDays = null) {
   const allowed = (Array.isArray(allowedPaths) ? allowedPaths : [])
     .map((p) => normalizeRelPath(p))
     .filter((n) => n.ok)
@@ -26,7 +32,8 @@ export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = nu
       else otherPaths.push(fp);
     }
     if (overlapping.length > 0) {
-      conflicts.push({ ...c, overlappingPaths: overlapping, otherPaths: otherPaths.slice(0, 30) });
+      const parked = isParked(c, parkedPrDays);
+      conflicts.push({ ...c, overlappingPaths: overlapping, otherPaths: otherPaths.slice(0, 30), ...(parked ? { parked } : {}) });
     }
   }
   return { ...raw, status: conflicts.length > 0 ? "conflict" : "clear", conflicts };

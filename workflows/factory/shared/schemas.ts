@@ -79,6 +79,8 @@ export function makeSharedSchemas(Schema) {
     // 04 Inspección runs for this repo (policy `review`), and the level the Tech Lead proposed for it.
     inspeccion: Schema.optional(Schema.Boolean),
     nivelRevision: Schema.optional(Schema.Number),
+    // An agent trims the change before the checks (absent: nobody does).
+    cleanup: Schema.optional(Schema.Struct({ model: ModelChoiceSchema, minLines: Schema.Number, timeout: Schema.String })),
     // How the worker may widen allowedPaths during the run (absent: it may not), and what was widened.
     scopeExpansion: Schema.optional(
       Schema.Struct({ autoMatch: Schema.Array(Schema.String), maxLinesPerFile: Schema.Number, maxFiles: Schema.Number, advisor: Schema.Boolean }),

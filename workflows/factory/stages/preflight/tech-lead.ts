@@ -27,6 +27,16 @@ export function templateSection(spec) {
   );
 }
 
+// Levels that ask for a negative test: the plan needs a file to put it in.
+function negativeTestRule(review) {
+  const levels = Object.keys(review.levels).filter((n) => review.levels[n].negativeTest === true);
+  if (!levels.length) return "";
+  const paths = levels.flatMap((n) => review.levels[n].match || []);
+  return (
+    `  - Con nivel ${levels.join(" o ")}${paths.length ? ` (lo suben solas estas rutas: ${paths.join(", ")})` : ""} y código en el plan también se exige una prueba negativa: incluye en \`allowedPaths\` el archivo de test donde irá. No bajes el nivel para evitarla.\n`
+  );
+}
+
 export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
   const extraHints = contextHints.length
     ? `\n\nPISTAS DEL PROYECTO:\n${contextHints.map((h) => `- ${h}`).join("\n")}`
@@ -44,7 +54,7 @@ export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "  - `partes`: solo con `epica`, 2-6 tareas (≤120 caracteres cada una), cada una entregable y verificable sola, en orden; en otro caso omítelo.\n" +
     "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo. Con `2` y archivos de código en el plan se exige una prueba negativa: incluye en `allowedPaths` el archivo de test donde irá (`*.test.*`, `*.spec.*` o `test_*.py`), o el plan se parará por inviable.\n" +
     (policy?.review
-      ? "- `nivelRevision`: cuánta revisión pide el cambio terminado. `0` (limpieza, textos, docs o dependencias menores, sin lógica que pueda hacer daño), `1` (lo normal) o `2` (permisos, datos persistentes, dinero, concurrencia, contratos o despliegue). Ante la duda, el más alto; la factory puede subirlo, nunca bajarlo.\n"
+      ? "- `nivelRevision`: cuánta revisión pide el cambio terminado. `0` (limpieza, textos, docs o dependencias menores, sin lógica que pueda hacer daño), `1` (lo normal) o `2` (permisos, datos persistentes, dinero, concurrencia, contratos o despliegue). Ante la duda, el más alto; la factory puede subirlo, nunca bajarlo.\n" + negativeTestRule(policy.review)
       : "") +
     "- `allowedPaths`: rutas relativas exactas que el implementador SÍ puede crear o editar (vacío `[]` solo si `yaResuelto` o `fueraDeAlcance`).\n" +
     "- `stayClearPaths`: rutas/carpetas relativas (pueden acabar en `/` o `*`) que NO debe tocar.\n\n" +

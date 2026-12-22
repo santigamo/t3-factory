@@ -85,6 +85,5 @@ describe("reviewBlockers: what the human review asks", () => {
     const wait = src.indexOf("yield* humanReview(bloqueantes)");
     expect(write).toBeGreaterThan(0);
     expect(write).toBeLessThan(wait);
-    expect(src).toContain("const bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr);");
   });
 });
