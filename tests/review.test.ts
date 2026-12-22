@@ -429,12 +429,13 @@ describe("the stage", () => {
     const { log } = drive(payload, (name) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [] }) : clean));
     const brief = log.find((l) => l.name === "verificar-hallazgos-1")!.spec.brief;
     const rule = (start: string) => brief.split("\n").find((l: string) => l.startsWith(`- ${start}`)) ?? "";
+    const says = (start: string, ...words: string[]) => words.forEach((w) => expect(rule(start)).toContain(w));
     // The change could have written its own excuse: the design is read from the base commit.
-    expect(rule("El diseño:")).toContain(`show ${payload.checkout.baseSha}:<archivo>`);
-    expect(rule("El diseño:")).toContain("copia la frase en `motivo`");
-    expect(rule("El diseño:")).toContain("No sirven para eso un texto que este cambio añade o modifica");
-    expect(rule("El diseño:")).toContain("daño de `blocker`, es `confirmado` con `tocaDiseno: true`");
-    expect(rule("Los datos:")).toContain("Que sea raro o que hoy no pase no lo hace falso");
+    says("El diseño:", `show ${payload.checkout.baseSha}:<archivo>`, "No abras enlaces", "empieza por la frase copiada", "manda la decisión, luego la tarea y al final el diseño");
+    says("El diseño:", "No sirven para eso un texto que este cambio añade o modifica, un test, un comentario, una frase general ni que el diseño no diga nada");
+    says("El diseño:", "es `confirmado` con `tocaDiseno: true`, aunque no llegue a `blocker`, salvo que una decisión humana acepte justo ese daño", "Si no puedes abrir el documento");
+    says("Los datos:", "por todos los caminos", "solo si el código lo impide en todos", "qué puede haber ya guardado", "Que sea raro o que hoy no pase no lo hace falso");
+    says("Los datos:", "un tipo declarado o un documento no comprueban nada", "`no_comprobable` solo si", "No consultes bases de datos ni servicios");
     expect(rule("`falso`")).toContain("El diseño");
   });
 });
@@ -966,6 +967,8 @@ describe("the stage with a round back", () => {
   test("a minor two reviewers saw goes along with what goes back, as one, and it is told apart", () => {
     const r = minors({ uno: [finding(), minor("ONE"), minor("ALONE")], dos: [minor("TWO")], groups: same(["H4", "H2"]) });
     expect(r.asked.map((l: any) => [l.name, l.spec.model.model])).toEqual([["agrupar-menores", "juez"]]);
+    // Nobody "fixes" what was asked for just because two saw it.
+    expect(r.asked[0].spec.brief).toContain("También `false` si una decisión humana, la tarea o el diseño que citan piden justo eso (el diseño, como estaba en el commit base; no vale lo que escribe este cambio)");
     // It is told what is already going, and never who saw what.
     for (const t of ["ONE", "TWO", "ALONE", "- H1: "]) expect(r.asked[0].spec.brief).toContain(t);
     expect(r.asked[0].spec.brief).not.toMatch(/"asiento"|"uno"|"dos"/);
