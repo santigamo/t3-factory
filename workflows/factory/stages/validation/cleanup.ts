@@ -39,11 +39,13 @@ export function treeOf(cwd, indice = null) {
   return withIndex(cwd, (run, file) => {
     // From a copy of the real index: git already knows which files did not change.
     const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
-    copyFileSync(index, file);
-    // Git looks again at files as new as the index. A copy dated now would hide a same-size edit made in
-    // the same second, so it keeps the original's date, a little earlier.
-    const date = Math.floor(statSync(index).mtimeMs / 1000) - 1;
-    utimesSync(file, date, date);
+    if (existsSync(index)) {
+      copyFileSync(index, file);
+      // Git looks again at files as new as the index. A copy dated now would hide a same-size edit made in
+      // the same second, so it keeps the original's date, a little earlier.
+      const date = Math.floor(statSync(index).mtimeMs / 1000) - 1;
+      utimesSync(file, date, date);
+    }
     if (indice) run(["read-tree", "--reset", indice]);
     run(["add", "-A"]);
     return run(["write-tree"]).toString("utf8").trim();
@@ -53,19 +55,15 @@ export function treeOf(cwd, indice = null) {
 const branchOf = (cwd) => git(cwd, ["branch", "--show-current"]);
 
 // Ignored files (`.env`, `node_modules/`) are in no tree: nothing could bring them back, so the photo lists
-// them and undoing never deletes them. A folder a rule ignores is one entry, ending in "/".
+// them and undoing never deletes them. A folder a rule ignores is one entry, ending in "/". Git also names
+// the folders that only happen to hold ignored files, next to those files: a new file there is not ignored.
+// Asked without the "/", or `tmp/*` would take `tmp/` itself for ignored.
 function ignoredIn(cwd) {
-  const found = [];
-  let pending = splitNullPaths(gitBuf(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 60000));
-  while (pending.length) {
-    const byRule = matchedByRule(cwd, pending);
-    found.push(...pending.filter((p) => byRule.has(p)));
-    // Git also gives as one a folder that only happens to hold ignored files: a new file there is not ignored.
-    pending = pending
-      .filter((p) => !byRule.has(p) && p.endsWith("/"))
-      .flatMap((p) => readdirSync(join(cwd, p), { withFileTypes: true }).map((e) => `${p}${e.name}${e.isDirectory() ? "/" : ""}`));
-  }
-  return found;
+  const listed = splitNullPaths(gitBuf(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 60000));
+  if (!listed.length) return [];
+  const bare = (p) => p.replace(/\/$/, "");
+  const byRule = matchedByRule(cwd, listed.map(bare));
+  return listed.filter((p) => byRule.has(bare(p)));
 }
 function matchedByRule(cwd, paths) {
   try {
@@ -81,16 +79,14 @@ const wasIgnored = (photo) => {
 };
 
 // Every `.git` below the root (a repo, a submodule, a linked worktree), wherever it is: git does not list
-// one inside a folder it already tracks.
+// one inside a folder it already tracks. What hangs from one is that repo's.
 function gitEntries(cwd, ignorados) {
   const skip = new Set(ignorados);
   const found = [];
   const walk = (rel) => {
-    for (const e of readdirSync(join(cwd, rel), { withFileTypes: true })) {
-      const p = `${rel}${e.name}`;
-      if (e.name === ".git") rel && found.push(p);
-      else if (e.isDirectory() && !skip.has(`${p}/`)) walk(`${p}/`);
-    }
+    const entries = readdirSync(join(cwd, rel), { withFileTypes: true });
+    if (rel && entries.some((e) => e.name === ".git")) return void found.push(`${rel}.git`);
+    for (const e of entries) if (e.isDirectory() && e.name !== ".git" && !skip.has(`${rel}${e.name}/`)) walk(`${rel}${e.name}/`);
   };
   walk("");
   return found;
@@ -107,15 +103,16 @@ const restoreIndex = (cwd, photo) => void git(cwd, ["read-tree", "--reset", phot
 // The index of a cleanup that stays: as the Taller left it, except for the files it changed. Those go in as
 // they are now, or one the Taller had staged and the cleanup removed would still count as part of the change.
 export function settleIndex(cwd, photo, files) {
+  dropGitOperation(cwd);
   restoreIndex(cwd, photo);
   if (files.length) execFileSync("git", ["update-index", "--add", "--remove", "-z", "--stdin"], { cwd, input: `${files.join("\0")}\0`, timeout: 60000, stdio: ["pipe", "pipe", "pipe"] });
 }
 
 const changedBetween = (cwd, a, b) => splitNullPaths(gitBuf(cwd, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", a, b], 30000));
 
-function changedSince(cwd, photo) {
+function changedSince(cwd, photo, now = treeOf(cwd, photo.indice)) {
   const ignored = wasIgnored(photo);
-  return changedBetween(cwd, photo.arbol, treeOf(cwd, photo.indice)).filter((p) => !ignored(p));
+  return changedBetween(cwd, photo.arbol, now).filter((p) => !ignored(p));
 }
 
 // Files, index, branch and HEAD back to the photo: also what an agent created, deleted, staged, committed,
@@ -184,11 +181,14 @@ export function planCleanup(cwd, { diffBase, changedPaths, politica }) {
 export function cleanupProblem(cwd, { diffBase, foto, archivos, answered }) {
   if (!answered) return "el agente no terminó";
   if (branchOf(cwd) !== foto.rama) return "cambió de rama";
-  if (git(cwd, ["rev-parse", "HEAD"]) !== foto.head) return "hizo un commit";
+  if (gitTry(cwd, ["rev-parse", "HEAD"]).stdout.trim() !== foto.head) return "movió la rama (un commit o un reset)";
   if (newRepos(cwd, foto).length) return "creó un repositorio dentro del worktree";
   const now = treeOf(cwd, foto.indice);
   const own = new Set(archivos);
-  const outside = changedSince(cwd, foto).filter((p) => !own.has(p));
+  const outside = changedSince(cwd, foto, now).filter((p) => !own.has(p));
+  // Git does not see an empty folder where a file was.
+  const folder = archivos.find((p) => statSync(join(cwd, p), { throwIfNoEntry: false })?.isDirectory());
+  if (folder) return `cambió un archivo por una carpeta: ${folder}`;
   if (outside.length) return `tocó archivos que no le tocaban: ${outside.slice(0, 5).join(", ")}`;
   const before = churn(cwd, diffBase, foto.arbol).total;
   const after = churn(cwd, diffBase, now).total;

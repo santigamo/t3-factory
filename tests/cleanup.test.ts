@@ -45,7 +45,7 @@ function repo(policy: any = {}) {
   write("src/a.ts", BASE);
   write("src/other.ts", "export const o = 1;\n");
   write("src/a.test.ts", "test('a', () => {});\n");
-  write(".gitignore", "ignored/\n.env\n");
+  write(".gitignore", "ignored/\n.env\ncache/*\n!cache/keep.ts\n!cache/app/\n");
   write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, forge: "none", cleanup: { model: MODEL, minLines: 1 }, ...policy }));
   g("add", "-A");
   g("commit", "-qm", "base");
@@ -109,7 +109,7 @@ describe("the cleanup before the checks", () => {
     ["a test", (r: any) => r.write("src/a.test.ts", "test('a', () => {});\n"), /no le tocaban: src\/a\.test\.ts/],
     ["a new file", (r: any) => r.write("src/helper.ts", "export {};\n"), /no le tocaban: src\/helper\.ts/],
     ["more lines", (r: any) => r.write("src/a.ts", `${DIRTY}export const d = 4;\n`), /hizo crecer el cambio/],
-    ["a commit", (r: any) => (tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "mine")), /hizo un commit/],
+    ["a commit", (r: any) => (tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "mine")), /movió la rama/],
     ["another branch", (r: any) => (tidy(r), r.g("checkout", "-q", "-b", "mine")), /cambió de rama/],
     ["a commit on another branch", (r: any) => (r.g("checkout", "-q", "-b", "mine"), tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "x")), /cambió de rama/],
     ["a detached HEAD", (r: any) => r.g("checkout", "-q", "--detach"), /cambió de rama/],
@@ -121,12 +121,17 @@ describe("the cleanup before the checks", () => {
     ["ignore rules taken away", (r: any) => r.write(".gitignore", ""), /no le tocaban: \.gitignore$/],
     ["a repo around ignored files", (r: any) => r.g("init", "-q", "newpkg"), /repositorio dentro/],
     ["a new file next to ignored ones", (r: any) => r.write("newpkg/new.ts", "x\n"), /no le tocaban: newpkg\/new\.ts$/],
+    ["the file a folder's rule lets in", (r: any) => (tidy(r), r.write("cache/keep.ts", "x\n")), /no le tocaban: cache\/keep\.ts$/],
+    ["a repo in the folder a rule lets in", (r: any) => (r.write("cache/app/x.ts", "x\n"), r.g("init", "-q", "cache/app")), /repositorio dentro/],
+    ["an empty folder where a file was", (r: any) => (fs.rmSync(path.join(r.dir, "src/b.ts")), fs.mkdirSync(path.join(r.dir, "src/b.ts"))), /por una carpeta: src\/b\.ts/],
+    ["the index thrown away", (r: any) => (r.write("src/other.ts", "export const o = 2;\n"), fs.rmSync(path.join(r.dir, ".git/index"))), /no le tocaban: src\/other\.ts$/],
+    ["the branch deleted under it", (r: any) => r.g("update-ref", "-d", "refs/heads/feat/x"), /movió la rama/],
     ["a merge left half way", (r: any) => (tidy(r), r.write("src/other.ts", "export const o = 2;\n"), r.openMerge()), /no le tocaban/],
     ["a half-done job", (r: any) => (tidy(r), { outcome: "failed", reason: "timeout" }), /no terminó/],
   ])("%s undoes it whole", async (_n, act, why) => {
     const r = repo();
     // Ignored files that were already there: in no tree, so nothing could bring them back.
-    const ignored = [".env", "ignored/deep/a.txt", "newpkg/ignored/dep.js"];
+    const ignored = [".env", "ignored/deep/a.txt", "newpkg/ignored/dep.js", "cache/old.bin"];
     for (const p of ignored) r.write(p, "mine\n");
     const t = start(r, (x) => { const v = act(x); return v?.outcome ? v : undefined; });
     const out = await t.go();
@@ -138,7 +143,7 @@ describe("the cleanup before the checks", () => {
     expect(r.g("diff", "--name-only", r.baseSha, "HEAD").split("\n").sort()).toEqual(["src/a.test.ts", "src/a.ts", "src/b.ts"]);
     expect(t.art("changes.patch")).toContain("now we add b");
     for (const p of ignored) expect(r.read(p)).toBe("mine\n");
-    for (const p of ["src/.git", "fake/deep/.git", "newpkg/.git", "newpkg/new.ts", "nested/.git", ".git/MERGE_HEAD"]) expect(fs.existsSync(path.join(r.dir, p))).toBe(false);
+    for (const p of ["src/.git", "fake/deep/.git", "newpkg/.git", "newpkg/new.ts", "cache/keep.ts", "cache/app/.git", "nested/.git", ".git/MERGE_HEAD"]) expect(fs.existsSync(path.join(r.dir, p))).toBe(false);
     expect(r.g("rev-list", "--parents", "-n", "1", "HEAD").split(" ").length).toBe(2);
   });
 
@@ -177,6 +182,13 @@ describe("the cleanup before the checks", () => {
     // What the publisher and the report see is the diff without it.
     expect(t.art("changes.patch")).toContain("now we add b");
     expect(JSON.parse(t.art("diff.json")).fingerprint).toBe(out.diff.fingerprint);
+  });
+
+  test("a merge it left open does not go back to the Taller either", async () => {
+    const r = repo({ riskRules: [{ match: ["src/**"], structuredChecks: [{ label: "red", bin: "node", args: ["-e", "process.exit(1)"] }] }] });
+    const out = await start(r, (x) => void x.openMerge()).go();
+    expect(out).toMatchObject({ status: "checks_failed", limpieza: { estado: "sin_cambios" } });
+    expect(fs.existsSync(path.join(r.dir, ".git/MERGE_HEAD"))).toBe(false);
   });
 
   test("a check that fails either way goes back to the Taller on the Taller's own files", async () => {
@@ -303,6 +315,29 @@ describe("the cleanup before the checks", () => {
 });
 
 describe("the photo", () => {
+  test("lists each ignored file or folder once, and not the folders that only hold them", () => {
+    const r = repo();
+    for (const p of [".env", "ignored/deep/a.txt", "a/b/c/.env", "a/b/ignored/x", "cache/old.bin"]) r.write(p, "x\n");
+    expect(photoOf(r.dir).ignorados.toSorted()).toEqual([".env", "a/b/c/.env", "a/b/ignored/", "cache/old.bin", "ignored/"]);
+  });
+  test("what is inside a submodule is the submodule's", () => {
+    const r = repo();
+    r.write("lib/.git", "gitdir: /x\n");
+    r.write("lib/deep/.git", "gitdir: /x\n");
+    expect(photoOf(r.dir).repos).toEqual(["lib/.git"]);
+  });
+  test("an edit with the size and the date the index knows is still seen", () => {
+    const r = repo();
+    r.g("config", "core.trustctime", "false");
+    const file = path.join(r.dir, "src/other.ts");
+    const when = Math.floor(Date.now() / 1000) - 100;
+    fs.utimesSync(file, when, when);
+    r.g("add", "src/other.ts");
+    r.write("src/other.ts", "export const o = 8;\n");
+    fs.utimesSync(file, when, when);
+    fs.utimesSync(path.join(r.dir, ".git/index"), when, when);
+    for (const from of [undefined, r.g("rev-parse", "HEAD^{tree}")]) expect(r.g("cat-file", "blob", `${treeOf(r.dir, from)}:src/other.ts`)).toBe("export const o = 8;");
+  });
   test("a submodule that was there is not the cleanup's, and stays", () => {
     const r = repo();
     const sub = tmp("t3f-sub-");
