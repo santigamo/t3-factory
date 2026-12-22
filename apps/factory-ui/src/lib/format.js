@@ -126,13 +126,22 @@ const FAN_OUT = {
   "filter-findings": { re: /^(?:re)?verificar-(?:hallazgos|arreglos)-/, label: (n) => `${n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
 };
 
-function fanOutStep(steps, stepId, { re, label, empty }) {
+// The turns of a step with an agent. One whose turns nobody kept (T3 drops them, the provider thread is gone)
+// still ran and cost something: it counts as a turn without data, never as nothing.
+export function turnsOf(step) {
+  const turns = step?.metrics?.turnsDetail || [];
+  if (turns.length || !step?.hasThread) return turns;
+  return [{ status: step.status === "running" ? "running" : "completed", usageStatus: "unavailable", inputTokens: null, startedAt: step.startedAt, durationMs: step.durationMs }];
+}
+
+function fanOutStep(steps, stepId, { re, label, empty }, over) {
   const subs = steps.filter((s) => re.test(s.name));
   const consolidated = [...steps].reverse().find((s) => s.name === stepId) || null;
   if (subs.length === 0) return consolidated;
   const anyRunning = subs.some((s) => s.status === "running");
   const allFailed = subs.every((s) => s.status === "failed");
-  const status = anyRunning ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
+  // The run ended before the group closed: it was left open, whatever some of them did.
+  const status = anyRunning || (!consolidated && over) ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
   const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
   const startMs = startTimes.length > 0 ? Math.min(...startTimes) : NaN;
   const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
@@ -145,7 +154,7 @@ function fanOutStep(steps, stepId, { re, label, empty }) {
     endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
     durationMs,
     result: consolidated?.result || empty,
-    metrics: mergeStepMetrics(subs.map((s) => ({ label: label(s.name), metrics: s.metrics }))),
+    metrics: mergeStepMetrics(subs.map((s) => ({ label: label(s.name), metrics: { turnsDetail: turnsOf(s) } }))),
   };
 }
 
@@ -153,7 +162,7 @@ export function findStep(run, stepId, childRunId = null) {
   const steps = allStepsOf(run).filter((s) => !childRunId || s.childRunId === childRunId);
   if (stepId === "wait-ci") return ciStep(steps);
   const fan = FAN_OUT[stepId];
-  if (fan) return fanOutStep(steps, stepId, fan);
+  if (fan) return fanOutStep(steps, stepId, fan, ["cancelled", "stopped", "failed"].includes(run?.status));
   for (let i = steps.length - 1; i >= 0; i--) {
     if (steps[i].name === stepId) return steps[i];
   }
@@ -236,7 +245,24 @@ export function extractVerificacion(run) {
   return run?.result?.verificacion || null;
 }
 
-export function normalizeBloqueantes(val, conflictos) {
+// What the open review really asks (server: asked_blockers), or null when the run did not leave it written.
+export function askedOf(run) {
+  return (run?.openWaits || []).find((w) => w.name === "revision-humana" && Array.isArray(w.asked))?.asked || null;
+}
+
+// `asked` rules when it is there: a decision that came with the launch is not asked again, and the options
+// about another PR are the ones the run offers.
+export function normalizeBloqueantes(val, conflictos, asked = null) {
+  const list = bloqueantesOf(val, conflictos);
+  if (!asked) return list;
+  return list.flatMap((b) => {
+    const a = asked.find((x) => x.id === b.id);
+    if (!a) return [];
+    return b.optionIds && Array.isArray(a.optionIds) ? [{ ...b, opciones: a.opciones, efectos: a.efectos, optionIds: a.optionIds, contexto: a.contexto || b.contexto }] : [b];
+  });
+}
+
+function bloqueantesOf(val, conflictos) {
   const list = [];
   if (val && Array.isArray(val.bloqueantes)) {
     for (const b of val.bloqueantes) {
@@ -482,7 +508,7 @@ export function describeRunProgress(run, topology, stepEstimates = {}, nowMs = D
   const stages = topology?.stages || [];
   const val = extractValidacion(run);
   const conf = extractConflictos(run);
-  const bloqueantes = normalizeBloqueantes(val, conf);
+  const bloqueantes = normalizeBloqueantes(val, conf, askedOf(run));
   const bucket = columnForRun(run);
 
   const stageSummaries = [];

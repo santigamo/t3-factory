@@ -49,6 +49,7 @@ import {
   artifactLabel,
   buildRunTrace,
   displaySteps,
+  earlierPasses,
   isRunActive,
   modelLabel,
   runLevelArtifacts,
@@ -252,7 +253,8 @@ function StepLine({ step, nowMs, open }) {
 
 const TRIGGER = "flex w-full min-w-0 cursor-pointer text-left text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50";
 
-function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, onSubmitted }) {
+// `prefix`: an earlier pass, on the same page as the one that counts.
+function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, onSubmitted, prefix = "" }) {
   const stageOf = (stepId) => trace.stages.find((s) => s.steps.some((x) => x.id === stepId))?.id;
   // The list, the graph and the focus name the workflow's steps; here some of them share a line.
   const shown = (stepId) => stepGroup(stepId)?.id || stepId;
@@ -293,7 +295,7 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
     const expandable = step.members.some((m) => m.live) || step.status === "waiting";
     if (!expandable) {
       return (
-        <div key={step.id} id={`step-${step.id}`} className="scroll-mt-20">
+        <div key={step.id} id={`${prefix}step-${step.id}`} className="scroll-mt-20">
           <StepLine step={step} nowMs={nowMs} />
         </div>
       );
@@ -301,7 +303,7 @@ function RunTrace({ run, trace, nowMs, initialStep, artifacts, onOpenArtifact, o
     return (
       <TraceCollapsible
         key={step.id}
-        id={`step-${step.id}`}
+        id={`${prefix}step-${step.id}`}
         className="scroll-mt-20"
         open={openSteps.has(step.id)}
         onOpenChange={(o) => toggle(setOpenSteps, step.id, o)}
@@ -358,7 +360,9 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   // `version`: the costs inside change with the prices.
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const trace = useMemo(() => buildRunTrace(run, topology), [run, topology, version]);
-  const numbers = useMemo(() => runStats(run, trace), [run, trace]);
+  const numbers = useMemo(() => runStats(run, trace, nowMs), [run, trace, nowMs]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const earlier = useMemo(() => earlierPasses(run, topology), [run, topology, version]);
   const total = fmtCost(numbers.total?.cost);
   const state = summaryState(run);
   const active = isRunActive(run);
@@ -483,6 +487,19 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
               onRefresh();
             }}
           />
+          {earlier.length > 0 && (
+            <Collapsible className="mt-5">
+              <CollapsibleTrigger className="group flex cursor-pointer items-center gap-1 text-xs text-muted-foreground outline-none hover:text-foreground focus-visible:ring-1 focus-visible:ring-ring/50">
+                <ChevronRight className="size-3.5 transition-transform group-data-[panel-open]:rotate-90" />
+                Pasadas anteriores ({earlier.length})
+              </CollapsibleTrigger>
+              <CollapsibleContent className="mt-3 flex flex-col gap-3">
+                {earlier.map((p) => (
+                  <RunTrace key={p.key} prefix={`${p.key}-`} run={run} trace={p.trace} nowMs={nowMs} artifacts={artifacts} onOpenArtifact={setArtifactPath} />
+                ))}
+              </CollapsibleContent>
+            </Collapsible>
+          )}
           {(runLevelArtifacts(artifacts).length > 0 || total) && (
             <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
               {total && <span>{costNote(pricesAt)}</span>}
@@ -497,7 +514,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
           )}
         </TabsContent>
         <TabsContent value="estadisticas" className="pt-4">
-          <RunStats stats={numbers} note={costNote(pricesAt)} stageMs={(stage) => (stage?.startedAt ? stageElapsedMs(stage, nowMs) : null)} />
+          <RunStats stats={numbers} note={costNote(pricesAt)} />
         </TabsContent>
         <TabsContent value="grafo" className="pt-4">
           <div className="graph-legacy">

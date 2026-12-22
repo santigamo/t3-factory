@@ -4,11 +4,15 @@
 // The prices are OpenRouter's, in USD per million tokens, with the day each one starts (server: prices.py).
 // `fresh` is input the cache did not have, `write` storing it. Claude's agents keep it for an hour, which costs
 // more than the five minutes of `write` (T3 does not say which it was). Thinking is already inside `output`.
-let prices = {};
+let prices = new Map();
 const key = (name) => name.toLowerCase().replaceAll(".", "-");
 
+// By its own name, and also with dashes for dots, as providers write it, unless two models would share that one.
 export function setPrices(models) {
-  prices = Object.fromEntries(Object.entries(models || {}).map(([name, list]) => [key(name), list]));
+  const good = Object.entries(models || {}).filter(([, list]) => Array.isArray(list) && list.length);
+  prices = new Map();
+  for (const [name, list] of good) prices.set(key(name), prices.has(key(name)) ? null : list);
+  for (const [name, list] of good) prices.set(name.toLowerCase(), list);
 }
 
 // Some providers add the effort to the name (`gemini-4-neon-high`), a date or a mode.
@@ -18,7 +22,7 @@ const VERSION_RE = /(?:-\d{8})?(?:\[[^\]]*\])?$/;
 export function priceOf(model, at = null) {
   const name = String(model || "").split("/").pop().replace(VERSION_RE, "");
   if (!name) return null;
-  const list = prices[key(name)] || prices[key(name.replace(EFFORT_RE, ""))];
+  const list = [name, name.replace(EFFORT_RE, "")].flatMap((n) => [prices.get(n.toLowerCase()), prices.get(key(n))]).find(Boolean);
   if (!list) return null;
   const day = String(at || new Date().toISOString()).slice(0, 10);
   const p = list.findLast((x) => !x.from || x.from <= day);
@@ -36,18 +40,25 @@ export function turnTokens(t) {
   return { fresh: Math.max(0, (t.inputTokens || 0) - read - write), write, read, output: t.outputTokens || 0 };
 }
 
+// Zeros under "unavailable" are not a count.
+const hasUsage = (t) => t.inputTokens != null && t.usageStatus !== "unavailable";
+
 const KINDS = ["fresh", "write", "read", "output"];
 
 // null: no cost to give. `floor`: it cost at least that.
 export function turnCost(t) {
-  if (t.inputTokens == null || isFast(t)) return null;
+  if (!hasUsage(t) || isFast(t)) return null;
   const price = priceOf(t.model, t.startedAt);
   if (!price) return null;
   const tokens = turnTokens(t);
+  // A kind of token without a price is not free: it is not known.
+  const unpriced = KINDS.filter((k) => tokens[k] > 0 && price[k] == null);
+  if (unpriced.length && KINDS.every((k) => !tokens[k] || price[k] == null)) return null;
   const parts = Object.fromEntries(KINDS.map((k) => [k, (tokens[k] * (price[k] || 0)) / 1e6]));
   const floor =
     t.usageStatus === "partial" ||
     t.hasSubagents === true ||
+    unpriced.length > 0 ||
     // It charges for filling the cache and the provider does not say how much it filled.
     (Boolean(price.write) && !tokens.write && tokens.fresh > 0) ||
     // Long requests, or some hours, cost more: only the turn is known.
@@ -69,7 +80,8 @@ export function costOf(turns) {
     usd: known.reduce((a, c) => a + c.usd, 0),
     floor: known.length < done.length || known.some((c) => c.floor),
     parts: Object.fromEntries(KINDS.map((k) => [k, known.reduce((a, c) => a + c.parts[k], 0)])),
-    price: prices.size === 1 ? known[0].price : null,
+    // One price for the table only when it explains all of it.
+    price: prices.size === 1 && known.length === done.length ? known[0].price : null,
   };
 }
 
@@ -81,7 +93,13 @@ export function fmtUsd(usd) {
 export function fmtCost(cost) {
   if (!cost) return "";
   if (cost.usd == null) return "sin dato";
-  return cost.floor ? `≥ ${fmtUsd(cost.usd)}` : fmtUsd(cost.usd).startsWith("<") ? fmtUsd(cost.usd) : `≈ ${fmtUsd(cost.usd)}`;
+  if (cost.floor) {
+    // Down, never up: it is the least it cost.
+    const digits = cost.usd < 0.01 ? 1000 : 100;
+    const least = Math.floor(cost.usd * digits + 1e-6) / digits;
+    return least > 0 ? `≥ ${least.toFixed(digits === 1000 ? 3 : 2).replace(".", ",")} $` : "> 0 $";
+  }
+  return fmtUsd(cost.usd).startsWith("<") ? fmtUsd(cost.usd) : `≈ ${fmtUsd(cost.usd)}`;
 }
 
 // The numbers of one or more finished turns. Speed is output over the model's own time (the turn without
@@ -89,7 +107,7 @@ export function fmtCost(cost) {
 export function statsOf(turns) {
   const done = (turns || []).filter((t) => !isLive(t));
   if (!done.length) return null;
-  const used = done.filter((t) => t.inputTokens != null);
+  const used = done.filter(hasUsage);
   const add = (list, f) => list.reduce((a, t) => a + (f(t) || 0), 0);
   const modelMs = (list) => add(list, (t) => Math.max(0, (t.durationMs || 0) - (t.toolMs || 0)));
   const tokens = used.length ? Object.fromEntries(KINDS.map((k) => [k, add(used, (t) => turnTokens(t)[k])])) : null;

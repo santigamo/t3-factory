@@ -56,7 +56,7 @@ export function StepStats({ stats, attempts, turns }) {
                   </td>
                   <td className={TD}>{fmtNum(tokens[k])}</td>
                   {cost?.price && <td className={TD}>{String(cost.price[k] ?? NONE).replace(".", ",")}</td>}
-                  <td className={TD}>{cost?.parts ? fmtUsd(cost.parts[k]) : NONE}</td>
+                  <td className={TD}>{cost?.parts && !(cost.price && cost.price[k] == null) ? fmtUsd(cost.parts[k]) : NONE}</td>
                 </tr>
               ))}
               <tr className="border-t font-medium">
@@ -138,7 +138,7 @@ function cells(s) {
 }
 
 // Where the run's time and money went, a row per step with an agent.
-export function RunStats({ stats, stageMs, note }) {
+export function RunStats({ stats, note }) {
   const { stages, total } = stats;
   if (!stages.length) return <p className="text-sm text-muted-foreground">Aún no ha trabajado ningún agente.</p>;
   const top = Math.max(0, ...stages.flatMap((s) => s.rows.map((r) => r.stats?.cost?.usd || 0)));
@@ -158,10 +158,15 @@ export function RunStats({ stats, stageMs, note }) {
           {stages.map((s) => (
             <tbody key={s.id}>
               <tr>
-                <th scope="rowgroup" colSpan={COLUMNS.length - 1} className="pt-4 pb-1.5 text-left font-normal">
-                  <span className="font-medium text-foreground">{s.label}</span>
-                  {stageMs(s.stage) != null && ` · ${fmtDuration(stageMs(s.stage))}`}
+                <th scope="rowgroup" colSpan={2} className="pt-4 pb-1.5 text-left font-medium text-foreground">
+                  {s.label}
                 </th>
+                {[s.ms != null ? secs(s.ms) : NONE, ...(s.stats ? cells(s.stats) : Array(5).fill(NONE))].map((v, i) => (
+                  <td key={i} className="pt-4 pb-1.5 pl-4 text-right whitespace-nowrap">
+                    {/* An average of different models says nothing. */}
+                    {i === 5 ? "" : v}
+                  </td>
+                ))}
                 <td className="pt-4 pb-1.5 text-right font-medium whitespace-nowrap text-foreground">{fmtCost(s.cost)}</td>
               </tr>
               {s.rows.map((r) => (
@@ -219,7 +224,7 @@ export function RunStats({ stats, stageMs, note }) {
         {note}
         {total?.incomplete && " Algún proveedor no registró todos los tokens."}
         {total?.cost?.floor && " «≥»: costó al menos eso."}
-        {" Los pasos en paralelo suman más tiempo que su etapa."}
+        {" El tiempo de una etapa es lo que duró, con todas sus pasadas: los pasos en paralelo pueden sumar más, y las esperas y los checks no salen en ninguno."}
       </p>
     </div>
   );

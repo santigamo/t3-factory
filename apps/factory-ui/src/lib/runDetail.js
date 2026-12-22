@@ -1,6 +1,6 @@
 // Pure helpers for the run view (level 2): stages -> steps, each with a status in words
 // and a one-line summary, so the collapsed view already says what happened.
-import { allStepsOf, findStep, liveElapsedMs, modelName, shortModelName } from "./format.js";
+import { allStepsOf, findStep, liveElapsedMs, modelName, shortModelName, turnsOf } from "./format.js";
 import { STAGE_LABEL, STEP_GROUPS, stepGroup, stepLabel } from "./runList.js";
 import { costOf, statsOf } from "./cost.js";
 
@@ -55,6 +55,8 @@ function asObject(result) {
   return result && typeof result === "object" && !Array.isArray(result) ? result : null;
 }
 
+const notItsDoing = (r) => r?.checkAjeno === true;
+
 function stepStatus(def, live, result, run, ctx) {
   const cancelled = run?.status === "cancelled";
   if (!live) {
@@ -71,6 +73,8 @@ function stepStatus(def, live, result, run, ctx) {
   if (def.id === "aplicar-politica" && r?.viabilidad?.ok === false) return "failed";
   // The worker reports "bloqueado" and the stage stops, while T3 still marks the step completed.
   // "ampliar" is a question about scope, answered by the steps that follow.
+  // Called to fix a check, "blocked, but it is not this change's doing" is an answer the workflow takes.
+  if (notItsDoing(r) && live.status === "completed" && ctx.stageCompleted) return "completed";
   if (def.id.startsWith("implement") && r?.estado && !["implementado", "ampliar"].includes(r.estado)) return "failed";
   if (live.status === "completed") return "completed";
   if (live.status === "running") {
@@ -192,6 +196,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "implement":
     case "implement-ampliado":
     case "implement-ampliado-2":
+      if (notItsDoing(r) && status === "completed") return "el check no falla por este cambio";
       return r.estado === "ampliar" ? `pide ${plural(r.ampliaciones?.length || 0, "archivo más", "archivos más")}` : r.estado === "implementado" ? "terminado" : r.estado || "";
     case "juzgar-ampliacion":
     case "juzgar-ampliacion-2":
@@ -378,7 +383,7 @@ export function buildRunTrace(run, topology) {
       const isWaitingHere = (run.openWaits || []).some((w) => w.name === def.id);
       if (def.conditional && !live && !isWaitingHere) continue;
       const result = parseResult(live?.result);
-      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused", stageHasChild: Boolean(childByStage[stage.id]), stageDetail: childByStage[stage.id]?.detail });
+      const status = stepStatus(def, live, result, run, { ...ctx, stagePaused: childByStage[stage.id]?.status === "paused", stageHasChild: Boolean(childByStage[stage.id]), stageDetail: childByStage[stage.id]?.detail, stageCompleted: childByStage[stage.id]?.status === "completed" });
       steps.push({
         id: def.id,
         label: stepLabel(def.id),
@@ -393,7 +398,7 @@ export function buildRunTrace(run, topology) {
         model: shortModelName(live?.metrics?.models?.[0]),
         threadId: live?.threadId || null,
         attempts: live?.attempts || 1,
-        turns: live?.metrics?.turnsDetail || [],
+        turns: turnsOf(live),
         // The Taller again: on a failed check, or on what the review found.
         again: isRework(childByStage[stage.id]) ? "rework" : isCheckFix(childByStage[stage.id]) ? "check" : null,
         pass: childByStage.__pass?.[stage.id] || 1,
@@ -446,6 +451,28 @@ export function buildRunTrace(run, topology) {
   return { stages, focusStepId: focus?.id || null };
 }
 
+// The passes the page leaves out because a later one took their place, or because the round back never reached the
+// PR: what they did and where they failed is still there to read.
+export function earlierPasses(run, topology) {
+  const now = latestChildByStage(run);
+  const shown = new Set(Object.values(now).map((c) => c.runId));
+  const first = run?.input?.iteration || 1;
+  return (run?.children || [])
+    .filter((c) => STAGE_OF_CHILD[c.workflow] && STAGE_OF_CHILD[c.workflow] !== "preflight" && !shown.has(c.runId))
+    .map((c) => {
+      const id = STAGE_OF_CHILD[c.workflow];
+      const alone = { ...run, status: c.status, detail: c.detail, openWaits: [], children: [c], childSteps: allStepsOf(run).filter((s) => s.childRunId === c.runId) };
+      const trace = buildRunTrace(alone, topology);
+      const stage = trace.stages.find((s) => s.id === id);
+      if (!stage?.steps.length) return null;
+      const round = isRework(c) ? first + 1 : first;
+      const steps = stage.steps.map((s) => ({ ...s, pass: isCheckFix(c) ? 2 : 1, round: reworkOf(run) ? round : null }));
+      const which = isRework(c) ? (isCheckFix(c) ? "arreglo de checks de la vuelta" : "vuelta tras la inspección") : isCheckFix(c) ? "arreglo de checks" : "primera pasada";
+      return { key: c.runId, trace: { stages: [{ ...stage, label: `${stage.label}, ${which}`, steps }], focusStepId: null } };
+    })
+    .filter(Boolean);
+}
+
 const AGAIN_LABEL = { rework: "Arreglar lo encontrado", check: "Arreglar los checks" };
 // What is going on wins over what is done; a check still to come keeps the group open.
 const GROUP_STATUS = ["failed", "waiting", "paused", "running", "cancelled", "skipped", "pending"];
@@ -488,8 +515,11 @@ export function displaySteps(stage, trace) {
         const risk = resultOf("aplicar-politica")?.riskLevel;
         if (risk != null) summary += `, riesgo ${risk}`;
       }
-      const files = group.id.startsWith("implement") ? filesInProgress(lead, resultOf("prepare-worktree")?.path) : [];
+      const files = group.id.startsWith("implement") || lead.id === "cleanup" ? filesInProgress(lead, resultOf("prepare-worktree")?.path) : [];
       if (files.length) summary = plural(files.length, "archivo tocado", "archivos tocados");
+      // Kept at first, and undone when a check failed with it.
+      const undone = resultOf("checks")?.sinLimpieza;
+      if (group.id === "cleanup" && undone) summary = `se deshizo: con ella fallaba ${undone.command}`;
       if (status === "completed" && group.id === "implement" && lead.result?.estado === "implementado") {
         const n = resultOf("verify-diff")?.changedPaths?.length;
         if (n) summary = plural(n, "archivo cambiado", "archivos cambiados");
@@ -552,23 +582,33 @@ function rowName(name) {
 function rowsOfStage(run, stageId) {
   const childOf = new Map((run?.children || []).map((c) => [c.runId, c]));
   return allStepsOf(run)
-    .filter((s) => s.metrics?.turnsDetail?.length && (STAGE_OF_CHILD[childOf.get(s.childRunId)?.workflow] || STAGE_OF_CHILD[s.group] || STAGE_OF_CHILD[run.workflow]) === stageId)
+    .filter((s) => turnsOf(s).length && (STAGE_OF_CHILD[childOf.get(s.childRunId)?.workflow] || STAGE_OF_CHILD[s.group] || STAGE_OF_CHILD[run.workflow]) === stageId)
     .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0))
     .map((s) => {
       const child = childOf.get(s.childRunId);
       const again = isRework(child) ? "rework" : isCheckFix(child) ? "check" : null;
       const label = (s.name === "implement" && AGAIN_LABEL[again]) || rowName(s.name);
-      return { key: `${s.childRunId || ""}/${s.name}`, label: again === "rework" && s.name !== "implement" ? `${label}, otra vez` : label, turns: s.metrics.turnsDetail };
+      return { key: `${s.childRunId || ""}/${s.name}`, label: again === "rework" && s.name !== "implement" ? `${label}, otra vez` : label, turns: turnsOf(s) };
     });
 }
 
+// How long a stage worked, all its passes together.
+function stageWorkedMs(run, stageId, nowMs) {
+  const passes = (run?.children || []).filter((c) => STAGE_OF_CHILD[c.workflow] === stageId && c.startedAt);
+  const own = !passes.length && STAGE_OF_CHILD[run?.workflow] === stageId ? [run] : passes;
+  return own.length ? own.reduce((a, c) => a + (liveElapsedMs(c.startedAt, c.endedAt, c.durationMs, nowMs) || 0), 0) : null;
+}
+
 // The run's numbers: a row per step with an agent, a subtotal per stage, and the total.
-export function runStats(run, trace) {
+export function runStats(run, trace, nowMs = Date.now()) {
   // Every stage that worked, even one the round back left out of the page until it runs again.
   const stages = Object.keys(STAGE_LABEL)
     .map((id) => ({ id, label: STAGE_LABEL[id], stage: trace.stages.find((s) => s.id === id) || null, rows: rowsOfStage(run, id).map((r) => ({ ...r, stats: statsOf(r.turns) })) }))
     .filter((s) => s.rows.length)
-    .map((s) => ({ ...s, cost: costOf(s.rows.flatMap((r) => r.turns)) }));
+    .map((s) => {
+      const all = s.rows.flatMap((r) => r.turns);
+      return { ...s, cost: costOf(all), stats: statsOf(all), ms: stageWorkedMs(run, s.id, nowMs) };
+    });
   const turns = stages.flatMap((s) => s.rows.flatMap((r) => r.turns));
   return { stages, total: statsOf(turns) };
 }

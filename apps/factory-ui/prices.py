@@ -1,13 +1,14 @@
 """Model prices from OpenRouter's public catalogue, for what a run would cost at API prices.
 
 Kept in `<runs>/prices.json` with their history: when a price changes the new one starts that day, so older
-runs keep theirs (the first one known stands for everything before it). Read at most once a day, in the
-background: a page never waits for it, and without network the last prices stay. Nothing about the runs is sent.
+runs keep theirs (the first one known stands for everything before it). Read once a day (every hour while it
+fails), in the background: a page never waits for it, and without network the last prices stay. Nothing about the runs is sent.
 `FACTORY_UI_PRICES=off` never asks.
 """
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import tempfile
@@ -20,7 +21,7 @@ from typing import Any
 
 URL = "https://openrouter.ai/api/v1/models"
 MAX_AGE = 24 * 3600
-RETRY_AFTER = 15 * 60
+RETRY_AFTER = 3600
 MAX_BYTES = 20 * 1024 * 1024
 # OpenRouter's name -> ours, in USD per million tokens.
 FIELDS = {
@@ -104,6 +105,22 @@ def merge_history(models: dict[str, Any], fresh: dict[str, dict[str, Any]], day:
     return out
 
 
+def clean_history(models: Any) -> dict[str, list[dict[str, Any]]]:
+    """What is usable of a saved file: a damaged model is dropped, not the page or the rest."""
+    out = {}
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    for name, prices in models.items() if isinstance(models, dict) else []:
+        good = [
+            p
+            for p in (prices if isinstance(prices, list) else [])
+            if isinstance(p, dict) and p.get("fresh") and p.get("output") and all(number(p[k]) for k in FIELDS.values() if k in p)
+            and isinstance(p.get("from", ""), str)
+        ]
+        if good:
+            out[name] = good
+    return out
+
+
 class Prices:
     def __init__(self, path: Path, fetch: Any = None, now: Any = time.time):
         self.path = path
@@ -111,7 +128,6 @@ class Prices:
         self._fetch = fetch or self._download
         self._lock = threading.Lock()
         self._busy = False
-        self._tried = 0.0
 
     @staticmethod
     def _download() -> Any:
@@ -125,17 +141,35 @@ class Prices:
     def saved(self) -> dict[str, Any]:
         try:
             data = json.loads(self.path.read_text("utf-8"))
-            if isinstance(data, dict) and isinstance(data.get("models"), dict):
-                return data
         except (OSError, ValueError):
-            pass
-        return {"source": URL, "fetchedAt": None, "models": {}}
+            data = None
+        data = data if isinstance(data, dict) else {}
+        return {"source": URL, "fetchedAt": data.get("fetchedAt"), "triedAt": data.get("triedAt"), "models": clean_history(data.get("models"))}
 
-    def _age(self, data: dict[str, Any]) -> float:
+    def _since(self, when: Any) -> float:
         try:
-            return self.now() - datetime.fromisoformat(str(data["fetchedAt"]).replace("Z", "+00:00")).timestamp()
-        except (KeyError, ValueError):
+            return self.now() - datetime.fromisoformat(str(when).replace("Z", "+00:00")).timestamp()
+        except ValueError:
             return float("inf")
+
+    def _due(self) -> bool:
+        data = self.saved()
+        return self._since(data["fetchedAt"]) >= MAX_AGE and self._since(data["triedAt"]) >= RETRY_AFTER
+
+    def _stamp(self) -> str:
+        return datetime.fromtimestamp(self.now(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def _write(self, data: dict[str, Any]) -> bool:
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".prices-")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(data, f, ensure_ascii=False)
+            os.replace(tmp, self.path)
+            return True
+        except OSError as exc:
+            Path(tmp).unlink(missing_ok=True)
+            print(f"[factory-ui] precios de OpenRouter sin guardar: {exc}")
+            return False
 
     def refresh(self) -> bool:
         """Reads the catalogue now. False: nothing usable came, and what was saved stays."""
@@ -147,31 +181,34 @@ class Prices:
         if not fresh:
             print("[factory-ui] precios de OpenRouter sin actualizar: catálogo vacío")
             return False
-        at = datetime.fromtimestamp(self.now(), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-        data = {"source": URL, "fetchedAt": at, "models": merge_history(self.saved()["models"], fresh, at[:10])}
+        at = self._stamp()
+        return self._write({"source": URL, "fetchedAt": at, "triedAt": at, "models": merge_history(self.saved()["models"], fresh, at[:10])})
+
+    def _refresh_alone(self) -> None:
+        """One server at a time, and each try written down first: a restart does not ask again."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".prices-")
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(data, f, ensure_ascii=False)
-            os.replace(tmp, self.path)
-        except OSError as exc:
-            Path(tmp).unlink(missing_ok=True)
-            print(f"[factory-ui] precios de OpenRouter sin guardar: {exc}")
-            return False
-        return True
+        with open(self.path.with_name(".prices.lock"), "w") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                return
+            # Another one may have just done it.
+            if self._due() and self._write({**self.saved(), "triedAt": self._stamp()}):
+                self.refresh()
 
     def refresh_if_old(self) -> threading.Thread | None:
         if os.environ.get("FACTORY_UI_PRICES", "").lower() == "off":
             return None
         with self._lock:
-            if self._age(self.saved()) < MAX_AGE or self.now() - self._tried < RETRY_AFTER:
+            if self._busy or not self._due():
                 return None
-            self._busy, self._tried = True, self.now()
+            self._busy = True
 
         def work() -> None:
             try:
-                self.refresh()
+                self._refresh_alone()
+            except OSError as exc:
+                print(f"[factory-ui] precios de OpenRouter sin guardar: {exc}")
             finally:
                 with self._lock:
                     self._busy = False

@@ -941,6 +941,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
                         "deadline": w["deadline"],
                         "openedAt": w["openedAt"],
                         "raw": w,
+                        **({"asked": asked_blockers(parse_json(r["input_json"]), rid)} if w["name"] == "revision-humana" else {}),
                     }
                 )
 
@@ -1159,16 +1160,58 @@ def usage_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
 _FROZEN_USAGE_CACHE: dict[str, tuple[float, dict[str, Any] | None]] = {}
 
 
-def frozen_usage(root_run_id: str | None) -> dict[str, Any] | None:
-    """Fallback when T3 no longer has the turns (thread deleted): the totals frozen in metrics.json.
-    Contained in the runs folder like any artifact read, and cached by the file's mtime (the list polls)."""
-    if not root_run_id or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
+def _own_artifact(root_run_id: Any, name: str) -> Path | None:
+    """One of the factory's own files of a run, contained in the runs folder like any artifact read."""
+    if not isinstance(root_run_id, str) or not SAFE_ID_RE.match(root_run_id) or set(root_run_id) <= {"."}:
         return None
     runs_root = FACTORY_RUNS_DIR.resolve()
     base = (runs_root / root_run_id).resolve()
-    if base.parent != runs_root:
+    return base / "artifacts" / name if base.parent == runs_root else None
+
+
+def _own_json(root_run_id: Any, name: str) -> Any:
+    path = _own_artifact(root_run_id, name)
+    try:
+        return json.loads(path.read_text("utf-8")) if path else None
+    except (OSError, ValueError):
         return None
-    path = base / "artifacts" / "metrics.json"
+
+
+def asked_blockers(run_input: Any, run_id: str) -> list[dict[str, Any]] | None:
+    """What the open review really asks (blockers.json, written just before it waits): a decision that came with
+    the launch is not in it. None for a run from before the file."""
+    root = run_input.get("rootRunId") if isinstance(run_input, dict) else None
+    data = _own_json(root or run_id, "blockers.json")
+    return [b for b in data if isinstance(b, dict) and b.get("id")] if isinstance(data, list) else None
+
+
+def fill_frozen_metrics(run: dict[str, Any]) -> dict[str, Any]:
+    """The turns T3 no longer has, from the copy the factory froze: a step must not lose what it cost."""
+    data = _own_json(((run.get("input") or {}) if isinstance(run.get("input"), dict) else {}).get("rootRunId") or run.get("runId"), "metrics.json")
+    frozen = {
+        (s.get("runId"), s.get("name")): s["metrics"]
+        for s in (data.get("steps") if isinstance(data, dict) else None) or []
+        if isinstance(s, dict) and isinstance(s.get("metrics"), dict) and s["metrics"].get("turnsDetail")
+    }
+
+    def walk(node: dict[str, Any]) -> None:
+        for s in [*(node.get("steps") or []), *(node.get("childSteps") or [])]:
+            if s.get("hasThread") and not s.get("metrics"):
+                s["metrics"] = frozen.get((s.get("childRunId") or node.get("runId"), s.get("name")))
+        for c in node.get("children") or []:
+            walk(c)
+
+    if frozen:
+        walk(run)
+    return run
+
+
+def frozen_usage(root_run_id: str | None) -> dict[str, Any] | None:
+    """Fallback when T3 no longer has the turns (thread deleted): the totals frozen in metrics.json,
+    cached by the file's mtime (the list polls)."""
+    path = _own_artifact(root_run_id, "metrics.json")
+    if not path:
+        return None
     try:
         mtime = path.stat().st_mtime
     except OSError:
@@ -1300,6 +1343,15 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
             "opciones": opts,
             "recomendada": opts[1],
         })
+    # The questions really asked, when the run left them written.
+    asked = next((w["asked"] for w in run.get("openWaits") or [] if isinstance(w.get("asked"), list)), None)
+    if asked is not None:
+        by_id = {b["id"]: b for b in asked}
+        review_blockers = [
+            {**b, "opciones": [str(o) for o in by_id[b["id"]].get("opciones") or []]} if str(b["id"]).startswith("pr-conflict") else b
+            for b in review_blockers
+            if b["id"] in by_id
+        ]
     review_advice = [
         {k: a.get(k) for k in ("blockerId", "opcionRecomendada", "ok", "sustituida", "veredicto", "confianza")}
         for a in advice_list
@@ -1314,10 +1366,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
                 "title": w.get("title"),
                 "deadline": w.get("deadline"),
                 "openedAt": w.get("openedAt"),
-                "decisions": (
-                    len(validacion.get("bloqueantes") or [])
-                    + (1 if conflictos.get("status") in ("conflict", "unknown") else 0)
-                )
+                "decisions": len(review_blockers)
                 if w.get("name") == "revision-humana"
                 else None,
                 **({"blockers": review_blockers, "advice": review_advice} if w.get("name") == "revision-humana" else {}),
@@ -2009,7 +2058,7 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             run = next((r for r in data.get("runs", []) if r.get("runId") == run_id), None)
             if not run:
                 return self.send_json(HTTPStatus.NOT_FOUND, {"error": "Run no encontrado"})
-            run = repair_truncated_checks({**run, "displayTitle": summarize_run(run).get("title")})
+            run = repair_truncated_checks({**fill_frozen_metrics(run), "displayTitle": summarize_run(run).get("title")})
             return self.send_json(HTTPStatus.OK, {"run": redact_value(run), "environmentId": ENVIRONMENT_ID})
 
         if parsed.path == "/api/artifact":

@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { verifyBloqueantes } from "../workflows/factory/stages/preflight/verify-handoff.ts";
 import { isValidDecision } from "../workflows/factory/stages/preflight/human-review.ts";
-import { normalizeBloqueantes } from "../apps/factory-ui/src/lib/format.js";
+import { askedOf, normalizeBloqueantes } from "../apps/factory-ui/src/lib/format.js";
 import { buildAdvisorPrompt } from "../workflows/factory/stages/preflight/advise-blockers.ts";
 
 const good = {
@@ -86,6 +86,22 @@ describe("advisor sees the plain framing", () => {
     expect(p).toContain(`- Hoy: ${good.hoy}`);
     expect(p).toContain(JSON.stringify(good.efectos));
     expect(p).not.toMatch(/recomendada:|recomienda el Tech Lead/i);
+  });
+});
+
+describe("what the review form asks", () => {
+  const conflict = { status: "conflict", conflicts: [{ number: 7, overlappingPaths: ["a.ts"] }] };
+  const run = (asked?: any) => ({ openWaits: [{ name: "revision-humana", ...(asked === undefined ? {} : { asked }) }] });
+  const ids = (asked?: any) => normalizeBloqueantes({ bloqueantes: [good] }, conflict, askedOf(run(asked))).map((b: any) => b.id);
+  test("only what the run wrote down; everything for a run that did not", () => {
+    expect(ids([{ id: good.id }])).toEqual([good.id]);
+    expect(ids()).toEqual([good.id, "pr-conflict"]);
+    expect(ids(null)).toEqual([good.id, "pr-conflict"]);
+  });
+  test("the options about another PR are the ones the run takes", () => {
+    const optionIds = [{ id: "enqueue", label: "E" }, { id: "parallel", label: "P" }];
+    const [b] = normalizeBloqueantes({ bloqueantes: [] }, conflict, [{ id: "pr-conflict", optionIds, opciones: ["E", "P"], efectos: ["1", "2"], contexto: "C" }]);
+    expect(b).toMatchObject({ optionIds, opciones: ["E", "P"], efectos: ["1", "2"], contexto: "C" });
   });
 });
 

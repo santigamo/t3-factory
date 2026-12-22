@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { costOf, fmtCost, priceOf, setPrices, statsOf, turnCost } from "../apps/factory-ui/src/lib/cost.js";
 import { modelName } from "../apps/factory-ui/src/lib/format.js";
-import { buildRunTrace, displaySteps, modelLabel, runStats, stepElapsedMs, stepOutcome, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
+import { buildRunTrace, displaySteps, earlierPasses, modelLabel, runStats, stepElapsedMs, stepOutcome, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
 import { STEP_GROUPS, stepGroup, stepLabel } from "../apps/factory-ui/src/lib/runList.js";
 
 const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
@@ -76,9 +76,30 @@ describe("what a turn costs", () => {
     for (const turns of floors) expect(fmtCost(costOf(turns))).toStartWith("≥ ");
     for (const t of [turn(), turn({ model: "gpt-6.3-astra", cacheCreationTokens: 10 }), turn({ model: "gemini-4-neon-high", cacheCreationTokens: 0 })]) expect(costOf([t])!.floor).toBe(false);
   });
+  test("a kind of token without a price is not free", () => {
+    setPrices({ m: [{ fresh: 2, output: 4 }] });
+    // All of it written to the cache: nothing to go by.
+    expect(fmtCost(costOf([turn({ model: "m", inputTokens: 1_000_000, cachedInputTokens: 0, cacheCreationTokens: 1_000_000, outputTokens: 0 })]))).toBe("sin dato");
+    expect(costOf([turn({ model: "m", inputTokens: 1_000_000, cachedInputTokens: 0, cacheCreationTokens: 500_000, outputTokens: 0 })])).toMatchObject({ usd: 1, floor: true });
+    setPrices(PRICES);
+    expect(fmtCost(costOf([turn({ usageStatus: "unavailable", inputTokens: 0, cachedInputTokens: 0, cacheCreationTokens: 0, outputTokens: 0 })]))).toBe("sin dato");
+  });
+  test("the least it cost is never rounded up", () => {
+    const least = (usd: number) => fmtCost({ usd, floor: true } as any);
+    expect([2.116, 2.11, 0.29, 0.0099, 0.006, 0.0004].map(least)).toEqual(["≥ 2,11 $", "≥ 2,11 $", "≥ 0,29 $", "≥ 0,009 $", "≥ 0,006 $", "> 0 $"]);
+  });
+  test("two models whose names differ in a dot keep their own price; a damaged list is no price", () => {
+    setPrices({ "m-1.0": [{ fresh: 1, output: 8 }], "m-1-0": [{ fresh: 1, output: 10 }], "n-1.0": [{ fresh: 1, output: 3 }], bad: { fresh: 1, output: 2 }, "p-1.0": [{ fresh: 1, output: 5 }], "p-1_0": [], "q-1.0": [{ fresh: 1, output: 6 }], "q.1-0": [{ fresh: 1, output: 7 }] });
+    // Both would be written so: neither is sure.
+    expect(priceOf("q-1-0")).toBeNull();
+    expect(["m-1.0", "m-1-0", "n-1-0", "n-1.0-high", "bad", "p-1-0"].map((m) => priceOf(m)?.output ?? null)).toEqual([8, 10, 3, 3, null, 5]);
+    setPrices(PRICES);
+  });
   test("the price shows only when all the turns share it", () => {
     expect(costOf([turn(), turn()])!.price).toMatchObject({ output: 20 });
     expect(costOf([turn(), turn({ model: "claude-sonnet-5-5" })])!.price).toBeNull();
+    // It would not explain the tokens of the other one.
+    expect(costOf([turn(), turn({ model: "nobody-knows" })])!.price).toBeNull();
   });
 });
 
@@ -174,6 +195,12 @@ describe("the steps a person reads", () => {
     expect(stepElapsedMs(line, Date.parse(at(65)))).toBe(60_000);
   });
 
+  test("the cleanup shows the files it edits too", () => {
+    const clean = [step("preparar-limpieza", { hacer: true, archivos: ["a.ts"], lineas: 40 }), agent("cleanup", null, [turn({ status: "running", filesChanged: ["/w/t/a.ts"] })], { status: "running", endedAt: null })].map((s) => ({ ...s, childRunId: "v" }));
+    const run = runOf([{ ...step("prepare-worktree", { path: "/w/t" }), childRunId: "i" }, ...clean], [child("i", "implementation"), child("v", "validation", { status: "running", endedAt: null })], { status: "running" });
+    expect(linesOf(run, "validation").map(text)).toContain("Limpiar el código · en curso, 1 archivo tocado");
+  });
+
   const diff = { ...step("verify-diff", { ok: true, changedPaths: ["a.ts", "b.ts"] }), childRunId: "v" };
   const done = { result: { estado: "implementado" } };
   test("once done, the real diff says how many; the round back has its own name", () => {
@@ -199,8 +226,25 @@ describe("the steps a person reads", () => {
     const run = runOf([...v, ...r], [child("v", "validation"), child("s", "review")]);
     expect(linesOf(run, "validation").map(text)).toEqual(["Revisar qué archivos cambió · 2 archivos, todos previstos", "Limpiar el código · se queda", "Pasar los checks · 2 de 2 bien", "Abrir el PR · #7, en borrador", "Esperar a la CI · en verde"]);
     expect(linesOf(run, "review").map(text)).toEqual(["Revisar el código · 2 revisores, 2 hallazgos", "Comprobar los hallazgos · ninguno grave"]);
+    // Undone later, when a check failed with it: the line says how it ended.
+    const undone = v.map((s) => (s.name === "checks" ? { ...s, result: { ...s.result, sinLimpieza: { command: "bun test" } } } : s));
+    expect(linesOf(runOf(undone, [child("v", "validation")]), "validation").map(text)).toContain("Limpiar el código · se deshizo: con ella fallaba bun test");
     const moved = v.map((s) => (s.name === "fingerprint-after" ? { ...s, result: { ok: false } } : s));
     expect(linesOf(runOf(moved, [child("v", "validation")], { status: "stopped" }), "validation").map(text)).toContain("Pasar los checks · el árbol cambió tras los checks");
+  });
+
+  test("«blocked, but not this change's doing» is an answer when the run went on, and a failure when it did not", () => {
+    const says = { estado: "bloqueado", checkAjeno: true };
+    const line = (status: string) => linesOf(runOf(taller({ result: says }), [child("i", "implementation", { parentWait: "implementation-fix", status })], { status }), "implementation").at(-1)!;
+    expect(text(line("completed"))).toBe("Arreglar los checks · el check no falla por este cambio");
+    expect(line("stopped").status).toBe("failed");
+    expect(linesOf(runOf(taller({ result: { estado: "bloqueado" } }), [child("i", "implementation")]), "implementation").at(-1)!.status).toBe("failed");
+  });
+
+  test("a review cut short is not a finished one, whatever some reviewers did", () => {
+    const seats = [agent("revisor-uno", {}, [turn()]), agent("revisor-dos", null, [turn()], { status: "failed" })].map((s) => ({ ...s, childRunId: "s" }));
+    const of = (status: string) => linesOf(runOf([{ ...step("preparar-inspeccion", { nivel: 1, seats: [{}, {}] }), childRunId: "s" }, ...seats], [child("s", "review", { status })], { status }), "review").find((l: any) => l.members.some((m: any) => m.id === "review-panel"))!.status;
+    expect([of("cancelled"), of("stopped"), of("running")]).toEqual(["cancelled", "failed", "completed"]);
   });
 
   test("the words next to a name: the state only when the icon is not enough", () => {
@@ -224,6 +268,7 @@ describe("the steps a person reads", () => {
 });
 
 describe("the run's table", () => {
+  const diff2 = step("verify-diff", { ok: true, changedPaths: ["a.ts"] });
   const kids = [child("p", "pre-check"), child("i", "implementation"), child("v", "validation", { startedAt: at(100) }), child("s", "review", { startedAt: at(110) }), child("i2", "implementation", { parentWait: "implementation-r2", startedAt: at(200) })];
   const steps = [
     ...pre(),
@@ -254,6 +299,42 @@ describe("the run's table", () => {
     for (const s of trace.stages) expect(s.cost).toEqual(stats.stages.find((x: any) => x.id === s.id)?.cost ?? null);
     // Going back to the Taller hides the review that asked for it, not what it cost.
     expect(trace.stages.some((s: any) => s.id === "review")).toBe(false);
+  });
+  test("a stage's time is that of all its passes, like its cost, and it has its own subtotals", () => {
+    const passes = [child("i", "implementation", { durationMs: 60_000 }), child("i2", "implementation", { parentWait: "implementation-fix", startedAt: at(200), durationMs: 20_000 })];
+    const both = ["i", "i2"].map((childRunId) => ({ ...agent("implement", { estado: "implementado" }, [turn()]), childRunId }));
+    const r2 = runOf(both, passes);
+    expect(runStats(r2, buildRunTrace(r2, topology)).stages[0]).toMatchObject({ ms: 80_000, stats: { turns: 2, tokens: { output: 20_000 } } });
+  });
+  test("an agent whose turns nobody kept still has its row, and the sums say something is missing", () => {
+    const gone = { ...step("implement", { estado: "implementado" }, { hasThread: true, metrics: null, durationMs: 60_000 }), childRunId: "i" };
+    const seat = { ...step("revisor-uno", {}, { hasThread: true, metrics: null }), childRunId: "s" };
+    const r2 = runOf([{ ...agent("tech-lead", plan, [turn()]), childRunId: "p" }, gone, seat], [child("p", "pre-check"), child("i", "implementation"), child("s", "review")]);
+    const trace2 = buildRunTrace(r2, topology);
+    const st = runStats(r2, trace2);
+    expect(st.stages.map((s: any) => [s.id, fmtCost(s.rows[0].stats.cost)])).toEqual([["preflight", "≈ 1,76 $"], ["implementation", "sin dato"], ["review", "sin dato"]]);
+    expect([fmtCost(st.total!.cost), st.total!.incomplete]).toEqual(["≥ 1,76 $", true]);
+    expect(st.stages[1].rows[0].stats!.durationMs).toBe(60_000);
+    expect(linesOf(r2, "review")[0].stats!.cost!.usd).toBeNull();
+    // It never got an agent: nothing was spent.
+    const none = runOf([{ ...step("implement", null, { status: "failed", metrics: null }), childRunId: "i" }], [child("i", "implementation", { status: "failed" })], { status: "failed" });
+    expect(runStats(none, buildRunTrace(none, topology)).stages).toEqual([]);
+  });
+  test("the passes another one replaced are still there to read, with how they ended", () => {
+    const named = (r: any) => earlierPasses(r, topology).map((p: any) => [p.trace.stages[0].label, displaySteps(p.trace.stages[0], p.trace).map(text)]);
+    // The round back failed: the run counts what it had delivered before.
+    const back = [child("i", "implementation"), child("v", "validation", { startedAt: at(100) }), child("i2", "implementation", { parentWait: "implementation-r2", startedAt: at(200), status: "stopped", detail: "x" })];
+    const w = (childRunId: string, result: any) => ({ ...agent("implement", result, [turn()]), childRunId });
+    const failedBack = runOf([w("i", { estado: "implementado" }), { ...diff2, childRunId: "v" }, w("i2", { estado: "bloqueado" })], back);
+    expect(named(failedBack)).toEqual([["02 Taller, vuelta tras la inspección", ["Arreglar lo encontrado · bloqueado"]]]);
+    expect(earlierPasses(failedBack, topology)[0].trace.stages[0].steps[0].round).toBe(2);
+    // A check sent it back once: its first pass and the check that failed.
+    const fix = [child("i", "implementation"), child("v", "validation", { startedAt: at(100) }), child("i2", "implementation", { parentWait: "implementation-fix", startedAt: at(200) }), child("v2", "validation", { parentWait: "validation-fix", startedAt: at(300) })];
+    const c = (childRunId: string, ok: boolean) => ({ ...step("checks", { ok, results: [{ ok, command: "bun test" }] }), childRunId });
+    const fixed = runOf([w("i", { estado: "implementado" }), c("v", false), w("i2", { estado: "implementado" }), c("v2", true)], fix);
+    expect(named(fixed).map((x: any) => x[0])).toEqual(["02 Taller, primera pasada", "03 Pruebas, primera pasada"]);
+    expect(earlierPasses(fixed, topology)[1].trace.stages[0].steps[0].status).toBe("failed");
+    expect(earlierPasses(runOf(pre(), [child("p", "pre-check")]), topology)).toEqual([]);
   });
   test("a stage opened on its own has its numbers too", () => {
     const alone = { ...child("i", "implementation"), steps: [agent("implement", { estado: "implementado" }, [turn()])] };

@@ -94,18 +94,48 @@ class Keeping(unittest.TestCase):
 
     def test_a_failure_keeps_what_there_was_and_waits_to_try_again(self):
         self.ask(self.prices())
-        before = self.path.read_text()
+        before = self.prices().saved()
         self.clock += 2 * 86400
         p = self.prices()
         for bad in (OSError("sin red"), {"data": []}):
             self.answer = bad
             self.ask(p)
-            self.assertEqual(self.path.read_text(), before)
+            after = p.saved()
+            self.assertEqual((after["models"], after["fetchedAt"]), (before["models"], before["fetchedAt"]))
             self.clock += 3600
         calls = self.calls
         self.clock -= 3600
-        self.ask(p)
+        # Not even another server, or this one after a restart.
+        self.ask(self.prices())
         self.assertEqual(self.calls, calls)
+
+    def test_a_slow_answer_is_not_overtaken(self):
+        go = threading.Event()
+        p = Prices(self.path, fetch=lambda: (go.wait(5), self.fetch())[1], now=lambda: self.clock)
+        first = p.refresh_if_old()
+        for _ in range(200):
+            if self.path.exists():
+                break
+            threading.Event().wait(0.01)
+        self.clock += 2 * 3600
+        self.assertIsNone(p.refresh_if_old())
+        self.assertTrue(p.get()["pending"])
+        # Another server finds it taken, and asks nobody.
+        self.ask(self.prices())
+        self.assertEqual(self.calls, 0)
+        go.set()
+        first.join(5)
+        self.assertEqual((self.calls, p.saved()["models"]), (1, {"m": [PRICE]}))
+
+    def test_a_damaged_model_is_dropped_and_the_rest_goes_on(self):
+        self.path.parent.mkdir(parents=True)
+        good = {"fresh": 2, "output": 4}
+        self.path.write_text(json.dumps({"models": {"m": good, "ok": [good, {**good, "from": "2026-01-01"}], "n": [None, {"fresh": "2", "output": 4}, {**good, "from": 3}], "e": []}}))
+        self.assertEqual(self.prices().saved()["models"], {"ok": [good, {**good, "from": "2026-01-01"}]})
+        self.assertEqual(self.ask(self.prices())["models"]["m"], [PRICE])
+        for junk in ("[]", '{"models": []}', "null"):
+            self.path.write_text(junk)
+            self.assertEqual(self.prices().saved()["models"], {})
 
     def test_a_page_does_not_wait_and_two_do_not_ask_twice(self):
         go = threading.Event()
@@ -128,7 +158,7 @@ class Keeping(unittest.TestCase):
         self.assertEqual((p.get()["models"], p.get()["pending"], self.calls), ({}, False, 0))
         os.environ.pop("FACTORY_UI_PRICES")
         self.assertEqual(self.ask(p)["models"], {"m": [PRICE]})
-        self.assertEqual([f.name for f in self.path.parent.iterdir()], ["prices.json"])
+        self.assertEqual([f.name for f in self.path.parent.iterdir() if f.name != ".prices.lock"], ["prices.json"])
 
 
 if __name__ == "__main__":

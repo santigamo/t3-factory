@@ -3,7 +3,7 @@ import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { normalizeBloqueantes } from "@/lib/format.js";
+import { askedOf, normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
 import { conclusionOf, consensusNote, consensusOf, optionTag, realAdvice, shouldPreselect } from "@/lib/review.js";
 
@@ -579,7 +579,7 @@ function ApprovalSummary({ politica, val }) {
 
 // The human review, inside its step. Sends the same payloads the old inspector did.
 export default function ReviewForm({ run, val, politica, conflictos, asesorias, onSubmitted }) {
-  const bloqueantes = normalizeBloqueantes(val, conflictos);
+  const bloqueantes = normalizeBloqueantes(val, conflictos, askedOf(run));
   const adviceById = Object.fromEntries((asesorias || []).map((a) => [a.blockerId, a]));
   const waitObj = (run.openWaits || []).find((w) => w.name === "revision-humana") || (run.openWaits || [])[0];
   const isYaResuelto = val?.veredicto === "yaResuelto";

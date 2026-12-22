@@ -549,6 +549,48 @@ class PausedSummary(unittest.TestCase):
             finally:
                 server.FACTORY_RUNS_DIR = old
 
+    def test_the_factory_files_fill_what_t3_no_longer_has(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old, server.FACTORY_RUNS_DIR = server.FACTORY_RUNS_DIR, pathlib.Path(tmp)
+            try:
+                art = pathlib.Path(tmp) / "root1" / "artifacts"
+                art.mkdir(parents=True)
+                kept = {"turnsDetail": [{"inputTokens": 5}]}
+                (art / "metrics.json").write_text(json.dumps({"steps": [{"runId": "c1", "name": "implement", "metrics": kept}, {"runId": "c1", "name": "x", "metrics": None}, None]}))
+                step = lambda name, **o: {"name": name, "hasThread": True, "metrics": None, "childRunId": "c1", **o}
+                live = {"turnsDetail": [{"inputTokens": 9}]}
+                run = {"runId": "root1", "input": {}, "steps": [], "childSteps": [step("implement"), step("x"), step("implement", childRunId="c2"), step("implement", metrics=live)],
+                       "children": [{"runId": "c1", "steps": [{"name": "implement", "hasThread": True, "metrics": None}]}]}
+                out = server.fill_frozen_metrics(run)
+                self.assertEqual([s["metrics"] for s in out["childSteps"]], [kept, None, None, live])
+                self.assertEqual(out["children"][0]["steps"][0]["metrics"], kept)
+                # What the review asks, as the run wrote it.
+                self.assertIsNone(server.asked_blockers({"rootRunId": "root1"}, "child"))
+                (art / "blockers.json").write_text(json.dumps([{"id": "b1"}, 3, {"x": 1}]))
+                self.assertEqual(server.asked_blockers({"rootRunId": "root1"}, "child"), [{"id": "b1"}])
+                self.assertEqual(server.asked_blockers(None, "root1"), [{"id": "b1"}])
+                with tempfile.TemporaryDirectory() as away:
+                    (pathlib.Path(away) / "artifacts").mkdir()
+                    (pathlib.Path(away) / "artifacts" / "blockers.json").write_text("[]")
+                    (pathlib.Path(tmp) / "link").symlink_to(away)
+                    self.assertIsNone(server.asked_blockers({"rootRunId": "link"}, "x"))
+                for bad in ("../root1", "..", 7):
+                    self.assertIsNone(server.asked_blockers({"rootRunId": bad}, "root1"))
+            finally:
+                server.FACTORY_RUNS_DIR = old
+
+    def test_the_list_counts_only_what_is_asked(self):
+        pre = {"veredicto": "implementar", "bloqueantes": [{"id": "b1", "pregunta": "Q", "opciones": ["a"]}]}
+        steps = [{"name": "tech-lead", "status": "completed", "result": pre}, {"name": "detectar-conflictos", "status": "completed", "result": {"status": "conflict", "conflicts": [{"number": 1}]}}]
+        def ask(asked):
+            run = {"runId": "r", "status": "waiting", "input": {}, "steps": steps, "childSteps": steps, "children": [], "openWaits": [{"name": "revision-humana", **asked}]}
+            w = server.summarize_run(run)["waits"][0]
+            return w["decisions"], [b["id"] for b in w["blockers"]], w["blockers"][-1]["opciones"]
+        self.assertEqual(ask({})[:2], (2, ["b1", "pr-conflict"]))
+        self.assertEqual(ask({"asked": [{"id": "b1"}]})[:2], (1, ["b1"]))
+        self.assertEqual(ask({"asked": [{"id": "pr-conflict", "opciones": ["x", "y"]}]}), (1, ["pr-conflict"], ["x", "y"]))
+
     def test_check_logs_by_pass_prefer_the_retry(self):
         m = server.CHECK_LOG_RE.match("artifacts/checks/a2-3-check-retry.log")
         self.assertEqual((m.group(2), m.group(3), m.group(4)), ("2", "3", "-retry"))
