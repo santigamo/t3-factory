@@ -164,7 +164,9 @@ function absorb(into, dup) {
       else into[k] = dup[k];
     }
   }
-  into.escenario = cut([worse ? its.base : mine.base, ...others].join(ALSO), 1500);
+  // What does not fit is taken from the text, never from the names.
+  const names = others.map((o) => ALSO + o).join("");
+  into.escenario = cut(worse ? its.base : mine.base, Math.max(300, 1500 - names.length)) + names;
   into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
   into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
   // One of them came as serious, though the one that gives the text did not.
@@ -277,7 +279,7 @@ export const forPerson = (r) => [...r.confirmados.filter((h) => h.tocaDiseno), .
 
 // The person's word on each finding. Without one (nobody answered, a missing id, an acceptance without a
 // reason) it stays open: silence never closes a finding. And what would go to fix by itself does not if somebody said
-// it is the same as one the person accepted (`same`): it stays open, for them to settle.
+// it is the same as one the person accepted (`same`): it stays open, for them to settle, unless they asked for it.
 export function applyDecisions(result, decisiones, same = (a, b) => a === b) {
   // Two answers for one finding contradict each other: as none.
   const byId = new Map();
@@ -290,8 +292,9 @@ export function applyDecisions(result, decisiones, same = (a, b) => a === b) {
     else if (d?.accion === "aceptar" && d.nota) aceptados.push({ ...h, nota: d.nota });
   }
   const all = [...(result.aceptados || []), ...aceptados];
-  const clash = new Map(forTaller(result).map((h) => [h.id, all.find((a) => same(a.id, h.id))?.id]));
-  arreglar.unshift(...forTaller(result).filter((h) => !clash.get(h.id)).map((h) => ({ id: h.id, nota: "" })));
+  const asked = (h) => byId.get(h.id)?.accion === "arreglar";
+  const clash = new Map(forTaller(result).filter((h) => !asked(h)).map((h) => [h.id, all.find((a) => same(a.id, h.id))?.id]));
+  arreglar.unshift(...forTaller(result).filter((h) => !clash.get(h.id)).map((h) => ({ id: h.id, nota: asked(h) ? byId.get(h.id).nota : "" })));
   const gone = new Set(aceptados.map((h) => h.id));
   const next = {
     ...result,
@@ -308,15 +311,15 @@ export function applyDecisions(result, decisiones, same = (a, b) => a === b) {
 // Minors several reviewers saw by themselves, for a round back that is happening anyway (policy
 // `review.agreedMinors`: how many of them). The verifier says which are the same failure; what decides is here:
 // real, local, not something already decided, and of enough different seats. An id in two groups spoils both: it
-// was judged twice. One finding per group, the others' words added to it.
+// was judged twice; and so does one that was not among them, taken out for something decided. One finding per group, the others' words added to it.
 export function agreedMinors(menores, grupos, min) {
   const byId = new Map(menores.map((h) => [h.id, h]));
   const times = new Map();
   for (const id of (grupos || []).flatMap((g) => [...new Set(g.ids)])) times.set(id, (times.get(id) || 0) + 1);
   const out = [];
   for (const g of grupos || []) {
-    if (g.ids.some((id) => times.get(id) > 1)) continue;
-    const all = [...new Set(g.ids)].filter((id) => byId.has(id)).map((id) => byId.get(id));
+    if (g.ids.some((id) => times.get(id) > 1 || !byId.has(id))) continue;
+    const all = [...new Set(g.ids)].map((id) => byId.get(id));
     const seats = [...new Set(all.flatMap((h) => [h.asiento, ...(h.tambien || [])]))];
     if (g.cierto !== true || g.tocaDiseno !== false || g.igualQue !== null || seats.length < min) continue;
     const [first, ...rest] = all.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
@@ -332,16 +335,29 @@ export function agreedMinors(menores, grupos, min) {
   return out;
 }
 
+// A model writes the id of the other finding by hand: " h2 " is H2, and "null" is none. One that does not exist is left
+// as it came: it says nothing of any other, but a "false" with it is still not a clear one.
+export function cleanRefs(verdicts, ids) {
+  const known = new Set(ids);
+  return verdicts.map((v) => {
+    const raw = String(v.duplicadoDe ?? "").trim();
+    const id = raw.toUpperCase();
+    return { ...v, duplicadoDe: known.has(id) ? id : ["", "NULL", "NONE", "NINGUNO"].includes(id) ? null : raw };
+  });
+}
+
 // Which findings somebody said are the same, whatever else was said of them: also a doubt, a false one or a pair that
-// could not be merged. `same(a, b)`.
-export function related(verdicts) {
+// could not be merged. Only among the ones that exist (`ids`). `same(a, b)`.
+export function related(verdicts, ids) {
+  const known = new Set(ids);
   const up = new Map();
   const top = (id) => {
     while (up.has(id)) id = up.get(id);
     return id;
   };
   for (const v of verdicts) {
-    const [a, b] = [top(v.id), top(v.duplicadoDe || v.id)];
+    if (!known.has(v.duplicadoDe)) continue;
+    const [a, b] = [top(v.id), top(v.duplicadoDe)];
     if (a !== b) up.set(a, b);
   }
   return (a, b) => top(a) === top(b);
@@ -350,8 +366,7 @@ export function related(verdicts) {
 // The same when the verifier already looked at every minor: they come merged and with its word (`tocaDiseno` is only
 // there when it spoke), so nobody has to be asked again. One that has to do with something already decided stays out:
 // a person may have said to leave it.
-export function agreedChecked(menores, duplicados, min, { verdicts, decididos }) {
-  const same = related(verdicts);
+export function agreedChecked(menores, duplicados, min, { same, decididos }) {
   return menores
     .filter((h) => h.tocaDiseno === false && 1 + (h.tambien || []).length >= min && !decididos.some((d) => same(d.id, h.id)))
     .map((h) => ({ ...h, juntos: duplicados.filter((d) => d.de === h.id).map((d) => d.id), opcional: true }));
@@ -364,7 +379,7 @@ export function agreedChecked(menores, duplicados, min, { verdicts, decididos })
 // the others. [{ model, items }]
 export function secondOpinionLots(items, seats, second, { verdicts, todos }) {
   if (!second) return [];
-  const same = related(verdicts);
+  const same = related(verdicts, todos.map((h) => h.id));
   const said = saidOnce(verdicts);
   const judged = (h) => Boolean(said.get(h.id));
   const modelOf = new Map(seats.map((s) => [s.id, s.model.model]));

@@ -41,7 +41,7 @@ const MAKERS = {
 export function makerOf(model) {
   const name = String(model || "").toLowerCase().split("/").pop();
   const words = new Set(name.match(/[a-z]+/g) || []);
-  const found = Object.keys(MAKERS).filter((m) => MAKERS[m].some((w) => words.has(w)) || (m === "openai" && /^o\d/.test(name)));
+  const found = Object.keys(MAKERS).filter((m) => MAKERS[m].some((w) => words.has(w)) || (m === "openai" && /(?:^|[^a-z0-9])o\d/.test(name)));
   return found.length === 1 ? found[0] : null;
 }
 

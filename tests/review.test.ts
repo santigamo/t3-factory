@@ -703,6 +703,18 @@ describe("what is kept to compare reviewers", () => {
     expect(r.out.confirmados[0].comprobacion).toContain("la persona aceptó H1");
     expect(r.out.confirmados[1].comprobacion).toBe("m");
     expect(ids(go({ ...o, answer: { decisiones: [{ id: "H1", accion: "arreglar" }] } }))).toEqual([["H2", "H3", "H1"], ["H2", "H3"], []]);
+    // Unless they say to fix it all the same, and how.
+    const both = go({ ...o, answer: { decisiones: [{ id: "H1", accion: "aceptar", nota: "x" }, { id: "H2", accion: "arreglar", nota: "ONLY THIS" }] } });
+    expect([ids(both), both.out.arreglar[0].nota, both.out.confirmados[0].comprobacion]).toEqual([[["H2", "H3"], ["H2", "H3"], ["H1"]], "ONLY THIS", "m"]);
+    // Two that point to nothing, or to one that is not there, have nothing to do with each other.
+    const answer = { decisiones: [{ id: "H1", accion: "aceptar", nota: "x" }] };
+    for (const ref of ["null", "H99", "", "ninguno"]) expect(ids(go({ ...o, answer, verdicts: [verdict("H1", { veredicto: "no_comprobable", duplicadoDe: ref }), verdict("H2", { duplicadoDe: ref }), verdict("H3")] }))[0]).toEqual(["H2", "H3"]);
+    expect(ids(go({ ...o, answer, verdicts: [verdict("H1", { veredicto: "no_comprobable", duplicadoDe: " h2 " }), verdict("H2"), verdict("H3")] }))[0]).toEqual(["H3"]);
+    // Through one nobody judged, too.
+    expect(ids(go({ ...o, answer, uno: [...o.uno, minor("SILENT")], verdicts: [verdict("H1", { veredicto: "no_comprobable", duplicadoDe: "H4" }), verdict("H2", { duplicadoDe: "H4" }), verdict("H3")] }))[0]).toEqual(["H3"]);
+    // "False" and the same as one that does not exist is still not a clear "false"; with "null" it is.
+    const falso = (duplicadoDe: string) => go({ uno: [finding()], verdicts: [verdict("H1", { veredicto: "falso", duplicadoDe })] }).out;
+    expect([falso("H99").sinComprobar.length, falso("null").descartados]).toEqual([1, 1]);
   });
   test("nor does a minor related to it go when somebody has to compare them", () => {
     const s = setup();
@@ -719,6 +731,12 @@ describe("what is kept to compare reviewers", () => {
     expect(three[0].escenario.split(" · También: ").map((s: string) => s.split(" ")[0])).toEqual([SCENARIO.split(" ")[0], "ONE", "TWO"]);
     const kept = go({ uno: [finding(), finding({ severidad: "blocker" })], verdicts: [verdict("H1"), verdict("H2", { severidad: "minor", duplicadoDe: "H1" })] }).out.confirmados;
     expect([kept[0].llegoComo, kept[0].rebajado, kept[0].severidad]).toEqual([undefined, undefined, "major"]);
+  });
+  test("many joined in one are all named, at the cost of its text", () => {
+    const long = Array.from({ length: 12 }, (_, i) => finding({ titulo: `NAME-${i}-${"x".repeat(60)}`, escenario: "e".repeat(690) }));
+    const [one] = go({ uno: long, verdicts: long.map((_, i) => verdict(`H${i + 1}`, { duplicadoDe: i ? "H1" : null })) }).out.confirmados;
+    expect(one.escenario.match(/NAME-/g)).toHaveLength(11);
+    expect(one.escenario.startsWith("e".repeat(290))).toBe(true);
   });
   test("what somebody decided to leave is told to the Taller", () => {
     const h = (id: string, over = {}) => ({ ...finding(), id, asiento: "uno", ...over });
@@ -759,7 +777,7 @@ describe("what is kept to compare reviewers", () => {
     const many = Array.from({ length: 14 }, (_, i) => h(`H${i + 1}`, "a", "major"));
     expect(secondOpinionLots(many, seats, { models: SECOND.models, max: 13 }, clear(many)).map((l: any) => l.items.length)).toEqual([6, 6, 1]);
     expect(secondOpinionLots(items, seats, null, clear(items))).toEqual([]);
-    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder", "mistralai/devstral-small", "mistral-large", "who-knows", "nvidia/llama-3.1-nemotron-70b", "supernova", "deepseek-r1-distill-qwen3", "nemotron-3-nano"].map(makerOf)).toEqual(["zhipu", "deepseek", "anthropic", "openai", "openai", "google", "alibaba", "mistral", "mistral", null, null, null, null, "nvidia"]);
+    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder", "mistralai/devstral-small", "mistral-large", "who-knows", "nvidia/llama-3.1-nemotron-70b", "supernova", "deepseek-r1-distill-qwen3", "nemotron-3-nano", "qwen3-o3-mini", "o3-mini-qwen3", "azure-o3"].map(makerOf)).toEqual(["zhipu", "deepseek", "anthropic", "openai", "openai", "google", "alibaba", "mistral", "mistral", null, null, null, null, "nvidia", null, null, "openai"]);
   });
   test("one on trial counts when it answers and is not missed when it does not", () => {
     const o = { trial: true, uno: [], dos: [finding()], verdicts: [verdict("H1")] };
@@ -904,7 +922,8 @@ describe("the stage with a round back", () => {
     // Nor does it slip into the round with other minors.
     const two = minors({ uno: [finding(), finding(), minor("ONE")], dos: [minor("TWO")], verdicts: [verdict("H1"), verdict("H2", { severidad: "minor", tocaDiseno: true })], groups: same(["H2", "H3", "H4"]) });
     expect(two.asked[0].spec.brief).not.toContain('"H2"');
-    expect(two.out.menoresArreglar).toMatchObject([{ id: "H3", juntos: ["H4"] }]);
+    // Nor the rest of a group that has it: they are the same failure (an answer kept from before it was taken out).
+    expect(two.out.menoresArreglar).toEqual([]);
   });
   test("whoever compares the minors knows what a person decided, and how many saw each", () => {
     const r = minors({

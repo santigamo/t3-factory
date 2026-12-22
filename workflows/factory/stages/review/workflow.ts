@@ -10,7 +10,7 @@ import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
-import { agreedChecked, agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, related, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
+import { agreedChecked, agreedMinors, applyDecisions, batches, cleanRefs, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, related, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildMinorsPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
@@ -171,7 +171,8 @@ export function defineReviewWorkflow(ctx) {
         { concurrency: 3 },
       );
 
-      const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
+      const ids = [...items, ...previos].map((h) => h.id);
+      const verdicts = cleanRefs(checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : [])), ids);
 
       // The same question, word for word, to somebody of another provider. After the verifier only because its word on
       // which are the same says who may judge what; it is not told anything of it. Written down and nothing else: one
@@ -297,14 +298,14 @@ export function defineReviewWorkflow(ctx) {
         if (!Option.isNone(answer)) decisiones = answer.value.decisiones;
       }
       // Something goes back: the minors several reviewers agree on can go with it. Never a reason to go back.
-      const same = related(verdicts);
+      const same = related(verdicts, ids);
       const decidido = applyDecisions(filtrado, decisiones, same);
       const min = plan.agreedMinors ?? 0;
       // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
       const decididos = [...[...decidido.confirmados, ...decidido.sinComprobar].map((h) => ({ ...h, nota: (decidido.arreglar.find((a) => a.id === h.id) || {}).nota })), ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
       const candidatos = decidido.arreglar.length && min && !plan.checkMinors ? nuevo.menores.filter((h) => !h.tocaDiseno && !decididos.some((d) => same(d.id, h.id))).slice(0, MAX_MINORS) : [];
       let grupos = null;
-      let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min, { verdicts, decididos }) : [];
+      let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min, { same, decididos }) : [];
       if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {
         const res = yield* askTwice("agrupar-menores", "reagrupar-menores", {
           project: payload.project,
