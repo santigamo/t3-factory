@@ -9,33 +9,29 @@ import { getRunDir } from "./telemetry.ts";
 const ACTIVE = new Set(["running", "waiting", "paused"]);
 const STAGE = { "pre-check": "Encargo", implementation: "Taller", validation: "Pruebas", review: "Inspección" };
 
-// The waits only a person answers, with what they are asked and how the answer looks (see the skill).
+// The questions only a person answers, by the group in their name (`<group>.<id>`): what to read before asking them
+// and where the skill says how to answer.
 const QUESTIONS = [
-  {
-    re: /^revision-humana$/,
-    files: ["blockers.json", "advice.json", "handoff.json"],
-    items: (root) => (readRunJson(root, "artifacts/blockers.json") || []).map((b) => ({ id: b.id, pregunta: b.pregunta })),
-    id: (root) => `${root}:revision`,
-    skill: "4",
-  },
-  {
-    re: /^ampliar-alcance(?:-\d)?$/,
-    files: ["ampliacion-pendiente.json"],
-    items: (root) => (readRunJson(root, "artifacts/ampliacion-pendiente.json")?.archivos || []).map((a) => ({ id: a.path, pregunta: a.motivo || a.razon })),
-    id: (root, wait, run) => `${root}:${wait}:${run}`,
-    skill: "4b",
-  },
-  {
-    re: /^decidir-hallazgos$/,
-    files: ["hallazgos-pendientes.json"],
-    items: (root) => (readRunJson(root, "artifacts/hallazgos-pendientes.json")?.hallazgos || []).map((h) => ({ id: h.id, pregunta: h.titulo })),
-    id: (root, wait, run) => `${root}:${wait}:${run}`,
-    skill: "4c",
-  },
+  { re: /^revision-humana\./, files: ["blockers.json", "advice.json", "handoff.json"], skill: "4" },
+  { re: /^ampliar-alcance(?:-\d)?\./, files: ["ampliacion-pendiente.json"], skill: "4b" },
+  { re: /^decidir-hallazgos\./, files: ["hallazgos-pendientes.json"], skill: "4c" },
 ];
 
-const openWait = (steps) => steps.findLast((s) => s.kind === "wait" && (s.status === "running" || s.status === "waiting") && QUESTIONS.some((q) => q.re.test(s.name)));
+const openQuestions = (steps) => steps.filter((s) => (s.status === "running" || s.status === "waiting") && QUESTIONS.some((q) => q.re.test(s.name)));
 const ms = (iso) => Date.parse(iso || "") || 0;
+
+// As short as it can be answered: which words T3 takes, and which of them need a reason.
+function doubt(run, name) {
+  const request = (run.questions || []).find((q) => q.name === name)?.request || {};
+  const details = Array.isArray(request.choiceDetails) ? request.choiceDetails : [];
+  return {
+    wait: name,
+    id: request.data?.factory?.id ?? name.slice(name.indexOf(".") + 1),
+    pregunta: request.title || null,
+    opciones: Array.isArray(request.choices) ? request.choices : [],
+    ...(details.some((d) => d.requireReason) ? { conMotivo: details.filter((d) => d.requireReason).map((d) => d.value) } : {}),
+  };
+}
 
 function finalSummary(rootRunId) {
   const f = readRunJson(rootRunId, "artifacts/final.json");
@@ -89,22 +85,23 @@ export function runStatus(rootRunId, show) {
       siguiente: "Mira por qué se paró antes de reanudar (sección 7: «Paused, not stopped»).",
     };
   }
-  const wait = at ? openWait(at.steps) : null;
-  if (wait) {
-    const q = QUESTIONS.find((x) => x.re.test(wait.name));
+  const abiertas = at ? openQuestions(at.steps) : [];
+  if (abiertas.length) {
+    const q = QUESTIONS.find((x) => x.re.test(abiertas[0].name));
+    const grupo = abiertas[0].name.split(".")[0];
     const dir = join(getRunDir(rootRunId), "artifacts");
     return {
       ...where,
-      paso: wait.name,
+      paso: grupo,
       estado: "espera_persona",
       atencion: true,
-      clave: `pregunta:${at.run.runId}:${wait.name}`,
+      // With the ones still open in it: answering only some leaves another moment to attend to.
+      clave: `pregunta:${at.run.runId}:${abiertas.map((s) => s.name).sort().join(",")}`,
       pregunta: {
-        wait: wait.name,
+        grupo,
         run: at.run.runId,
-        signalId: q.id(rootRunId, wait.name, at.run.runId),
-        abiertaDesde: wait.startedAt,
-        dudas: q.items(rootRunId),
+        abiertaDesde: abiertas.map((s) => s.startedAt).sort()[0],
+        dudas: abiertas.map((s) => doubt(at, s.name)),
         archivos: q.files.map((f) => join(dir, f)).filter((p) => existsSync(p)),
       },
       siguiente: `Pregunta a la persona y manda exactamente su respuesta (sección ${q.skill} de la skill).`,

@@ -1,4 +1,5 @@
 // Stage 02 · Taller (`implementation`): isolated worktree (owned by rootRunId) + scoped worker execution.
+import { ASKS } from "../../shared/questions.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { makeScopeExpansionNode } from "./scope-expansion.ts";
 import { makeWorkerNode, workerTimeout } from "./worker.ts";
@@ -16,6 +17,7 @@ export function defineImplementationWorkflow(ctx) {
       version: 1,
       payload: schemas.ImplementationPayloadSchema,
       returns: schemas.ImplementationResultSchema,
+      asks: ASKS.implementation,
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;

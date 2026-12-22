@@ -13,6 +13,7 @@ import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages
 import { makeReviewSchemas } from "../workflows/factory/stages/review/schemas.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { decode, StrictSchema, undeclared } from "./schema-double.ts";
+import { answerTo } from "./ask-double.ts";
 import { buildFinalReport, mergeBlockers } from "../workflows/factory/shared/final.ts";
 import { findStep } from "../apps/factory-ui/src/lib/format.js";
 import { stageTrack } from "../apps/factory-ui/src/lib/runList.js";
@@ -301,6 +302,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
   expect(undeclared(schemas.ReviewPayloadSchema, payload)).toEqual([]);
   const log: { name: string; spec: any }[] = [];
   const limits: any[] = [];
+  const asked: { name: string; spec: any }[] = [];
   const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
   const run = (g: any): any => g[Symbol.iterator]().next().value;
   const Effect = {
@@ -323,7 +325,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     title: () => op(() => null),
     tags: () => op(() => null),
     // Asked and frozen before it waits: `answer` sees what the person would.
-    wait: (name: string, spec: any) => op(() => (steps.push([`wait:${name}`, spec.timeout]), { value: ((v) => (v === null ? null : decode(spec.returns, v, name)))(typeof answer === "function" ? answer() : answer) })),
+    ask: (name: string, spec: any) => op(() => (steps.push([`ask:${name}`, spec.timeout]), asked.push({ name, spec }), answerTo(name, spec, ((v) => (v === null ? null : { value: v }))(typeof answer === "function" ? answer() : answer)) ?? { value: null })),
     agent: { try: (name: string, spec: any) => op(() => {
       log.push({ name, spec });
       const r = reply(name, spec);
@@ -331,7 +333,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     }) },
   };
   const body = defineReviewWorkflow({ T3, Effect, Schema: StrictSchema, Option: { isNone: (x: any) => x.value === null }, schemas }) as any;
-  return { log, limits, out: decode(schemas.ReviewResultSchema, run(body(payload, { id: "child" })), "result") };
+  return { log, limits, asked, out: decode(schemas.ReviewResultSchema, run(body(payload, { id: "child" })), "result") };
 }
 const done = (value: any) => ({ outcome: "done", value });
 const clean = done({ hallazgos: [], sinRevisar: [] });
@@ -756,9 +758,6 @@ describe("what is kept to compare reviewers", () => {
     expect(r.out.confirmados[0].comprobacion).toContain("la persona aceptó H1");
     expect(r.out.confirmados[1].comprobacion).toBe("m");
     expect(ids(go({ ...o, answer: { decisiones: [{ id: "H1", accion: "arreglar" }] } }))).toEqual([["H2", "H3", "H1"], ["H2", "H3"], []]);
-    // Unless they say to fix it all the same, and how.
-    const both = go({ ...o, answer: { decisiones: [{ id: "H1", accion: "aceptar", nota: "x" }, { id: "H2", accion: "arreglar", nota: "ONLY THIS" }] } });
-    expect([ids(both), both.out.arreglar[0].nota, both.out.confirmados[0].comprobacion]).toEqual([[["H2", "H3"], ["H2", "H3"], ["H1"]], "ONLY THIS", "m"]);
     // Two that point to nothing, or to one that is not there, have nothing to do with each other.
     const answer = { decisiones: [{ id: "H1", accion: "aceptar", nota: "x" }] };
     for (const ref of ["null", "H99", "", "ninguno"]) expect(ids(go({ ...o, answer, verdicts: [verdict("H1", { veredicto: "no_comprobable", duplicadoDe: ref }), verdict("H2", { duplicadoDe: ref }), verdict("H3")] }))[0]).toEqual(["H2", "H3"]);
@@ -917,14 +916,14 @@ describe("the stage with a round back", () => {
       return { decisiones: [{ id: "H2", accion: "aceptar", nota: "se queda así" }, { id: "H3", accion: "arreglar", nota: "con un test" }] };
     });
     expect(seen).toMatchObject({ waitRunId: "child", wait: "decidir-hallazgos", hallazgos: [{ id: "H2" }, { id: "H3" }], seArreglanSolos: ["H1"] });
-    expect(r.steps.find(([k]: any) => k === "wait:decidir-hallazgos")[1]).toBe("2 days");
+    expect(r.steps.find(([k]: any) => k === "ask:decidir-hallazgos.H2")[1]).toBe("2 days");
     expect(r.out.arreglar).toEqual([{ id: "H1", nota: "" }, { id: "H3", nota: "con un test" }]);
     expect(r.out.aceptados).toMatchObject([{ id: "H2", nota: "se queda así" }]);
     expect(r.art("review.json").aceptados).toHaveLength(1);
   });
   test("nobody answers in time: those stay open and the rest is fixed", () => {
     const r = start(1, [verdict("H1"), verdict("H2", { tocaDiseno: true })]);
-    expect(r.names).toContain("wait:decidir-hallazgos");
+    expect(r.names).toContain("ask:decidir-hallazgos.H2");
     expect(r.out.arreglar.map((a: any) => a.id)).toEqual(["H1"]);
     expect(r.out.confirmados.map((a: any) => a.id)).toEqual(["H1", "H2"]);
   });
@@ -1057,7 +1056,7 @@ describe("the stage with a round back", () => {
     delete old.menoresArreglar;
     const again: any[] = [];
     const r = drive(s.payload, reply, again, { decisiones: [{ id: "H2", accion: "aceptar", nota: "SO BE IT" }] }, saved);
-    expect(again.map(([n]) => n)).toEqual(["preguntar-hallazgos", "wait:decidir-hallazgos", "aplicar-decisiones"]);
+    expect(again.map(([n]) => n)).toEqual(["preguntar-hallazgos", "ask:decidir-hallazgos.H2", "decidir-hallazgos", "aplicar-decisiones"]);
     expect(r.out).toMatchObject({ arreglar: [{ id: "H1" }], aceptados: [{ id: "H2", nota: "SO BE IT" }], menoresArreglar: [] });
   });
   test("a flood of minors does not flood the verifier", () => {

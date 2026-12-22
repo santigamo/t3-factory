@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { openGroup, scopeAnswers, sendAnswers } from "@/lib/answers.js";
 
 const VIA = { juez: "entra sin preguntar", asesor: "lo decide el asesor", humano: "lo decide una persona", abierta: "entra sin preguntar" };
 
@@ -28,7 +29,8 @@ export default function ScopeForm({ run, wait, onSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const root = run.input?.rootRunId || run.runId;
-  const waitRunId = (run.openWaits || []).find((w) => w.name === wait)?.waitRunId;
+  const open = openGroup(run, wait);
+  const waitRunId = open?.waitRunId;
   const path = "artifacts/ampliacion-pendiente.json";
 
   useEffect(() => {
@@ -52,13 +54,7 @@ export default function ScopeForm({ run, wait, onSubmitted }) {
     setSubmitting(true);
     setError("");
     try {
-      const res = await fetch("/api/signal-raw", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runId: pending.waitRunId, rootRunId: root, wait, value: { accion, nota: pending.admiteNota ? note.trim() : "" } }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || "Error enviando la respuesta");
+      await sendAnswers({ runId: pending.waitRunId, rootRunId: root, group: wait, answers: scopeAnswers(open?.questions, accion, pending.admiteNota ? note : ""), accion });
       onSubmitted(accion);
     } catch (err) {
       setError(err.message);

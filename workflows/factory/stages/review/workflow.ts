@@ -8,6 +8,7 @@ import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
+import { askGroup, ASKS, FINDING_CHOICES, findingQuestion } from "../../shared/questions.ts";
 import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
@@ -81,11 +82,11 @@ function treeIntact({ checkout, publish }) {
 
 export function defineReviewWorkflow(ctx) {
   const { T3, Effect, Option, Schema, schemas } = ctx;
-  const { agent, workflow, step, title, tags, wait } = T3;
+  const { agent, workflow, step, title, tags } = T3;
 
   return workflow(
     "review",
-    { version: 1, payload: schemas.ReviewPayloadSchema, returns: schemas.ReviewResultSchema },
+    { version: 1, payload: schemas.ReviewPayloadSchema, returns: schemas.ReviewResultSchema, asks: ASKS.review },
     Effect.fn(function* (payload, run) {
       const { politica, checkout, publish, segunda = null } = payload;
       const rootRunId = payload.rootRunId || run.id;
@@ -297,9 +298,17 @@ export function defineReviewWorkflow(ctx) {
         );
         // The wait can outlast T3's event log: keep the reviewers' turns first.
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:review`, event: "review.archived" });
-        const answer = yield* wait("decidir-hallazgos", { returns: schemas.FindingDecisionsSchema, timeout: "2 days" });
-        // Nobody answered: those stay open and the rest is fixed all the same. The PR is already there.
-        if (!Option.isNone(answer)) decisiones = answer.value.decisiones;
+        const respuestas = yield* askGroup({ T3, Effect, Option }, { grupo: "decidir-hallazgos", rootRunId, kind: "hallazgo", preguntas: preguntas.map(findingQuestion) });
+        // What nobody answered stays open and the rest is fixed all the same. The PR is already there.
+        const accionDe = (choice) => Object.keys(FINDING_CHOICES).find((k) => FINDING_CHOICES[k] === choice);
+        const dicho = yield* step(
+          "decidir-hallazgos",
+          { returns: schemas.FindingDecisionsSchema },
+          Effect.sync(() => ({
+            decisiones: preguntas.flatMap((h, i) => (respuestas[i] ? [{ id: h.id, accion: accionDe(respuestas[i].choice), nota: respuestas[i].nota, ...(respuestas[i].abre ? { abre: respuestas[i].abre } : {}) }] : [])),
+          })),
+        );
+        decisiones = dicho.decisiones;
       }
       // Something goes back: the minors several reviewers agree on can go with it. Never a reason to go back.
       const same = related(verdicts, ids);

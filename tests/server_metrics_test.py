@@ -589,6 +589,70 @@ class PausedSummary(unittest.TestCase):
             finally:
                 server.FACTORY_RUNS_DIR = old
 
+    def test_the_questions_of_a_group_are_one_wait(self):
+        at = lambda m: f"2026-01-01T00:{m:02d}:00Z"
+        ask = lambda name, start, end=None, result=None: {"name": name, "kind": "ask", "status": "completed" if end else "running", "startedAt": at(start), "endedAt": at(end) if end else None, "durationMs": None, "result": result}
+        step = lambda name, start, result=None: {"name": name, "kind": "step", "status": "completed", "startedAt": at(start), "endedAt": at(start), "durationMs": 0, "result": result}
+        before, after = step("tech-lead", 0), step("next", 40)
+        both = [ask("revision-humana.b1", 1, 9, {"choice": "A"}), ask("revision-humana.b2", 2, 30, {"choice": "B"})]
+        done = server.fold_questions([before, *both, step("revision-humana", 30, {"accion": "implementar"}), after])
+        self.assertEqual([s["name"] for s in done], ["tech-lead", "revision-humana", "next"])
+        self.assertEqual((done[1]["kind"], done[1]["startedAt"], done[1]["durationMs"], done[1]["result"]), ("wait", at(1), 29 * 60000, {"accion": "implementar"}))
+        # One answered and one not: still waiting, since the first was asked.
+        half = server.fold_questions([before, both[0], ask("revision-humana.b2", 2)])
+        self.assertEqual([(s["name"], s["status"], s["startedAt"], s["endedAt"]) for s in half[1:]], [("revision-humana", "running", at(1), None)])
+        # An answer that ended the run leaves nothing put together; nobody answering, not even that.
+        self.assertEqual(server.fold_questions([both[0], ask("revision-humana.b2", 2, 10)])[0]["result"], {"accion": "parar", "decisiones": []})
+        self.assertIsNone(server.fold_questions([ask("ampliar-alcance-2.decision", 2, 10)])[0]["result"])
+        self.assertEqual(server.fold_questions([ask("ampliar-alcance-2.decision", 2, 10)])[0]["name"], "ampliar-alcance-2")
+        # A run from before: its wait as it was. Nor is somebody else's question touched.
+        old = [before, {**step("revision-humana", 3), "kind": "wait"}, ask("approval", 4), {**step("a-b.c", 5), "kind": "agent"}]
+        self.assertEqual(server.fold_questions(old), old)
+
+    def test_open_questions_of_a_group_and_the_ones_left(self):
+        q = lambda name, id, deadline, over={}: {"name": name, "kind": "ask", "title": f"T {id}", "choices": ["A"], "data": {"factory": {"id": id}}, "deadline": deadline, "openedAt": deadline, "raw": {}, **over}
+        plain = {"name": "approval", "kind": "ask", "choices": ["x"]}
+        waits = server.group_waits([q("revision-humana.b-1", "b 1", "2026-01-03"), plain, q("revision-humana.b2", "b2", "2026-01-02"), q("ampliar-alcance.decision", "decision", None, {"data": None})])
+        self.assertEqual([w["name"] for w in waits], ["revision-humana", "approval", "ampliar-alcance"])
+        self.assertEqual([(x["wait"], x["id"], x["title"]) for x in waits[0]["questions"]], [("revision-humana.b-1", "b 1", "T b 1"), ("revision-humana.b2", "b2", "T b2")])
+        self.assertEqual((waits[0]["deadline"], waits[2]["deadline"], waits[2]["questions"][0]["id"]), ("2026-01-02", None, "decision"))
+        blockers = [{"id": "b 1"}, {"id": "b2"}, {"id": "b3"}]
+        self.assertEqual(server.still_asked(blockers, waits[0]["questions"][1:]), [{"id": "b2"}])
+        self.assertEqual(server.still_asked(blockers, None), blockers)
+        self.assertIsNone(server.still_asked(None, []))
+
+    def test_answers_go_one_by_one_and_a_late_one_is_told(self):
+        sent, fed = [], []
+        class Page(server.FactoryUIHandler):
+            def __init__(self, body):
+                self.path, self.headers, self.body, self.said = "/api/answers", {"Content-Type": "application/json"}, body, None
+            def read_json_body(self):
+                return self.body
+            def send_json(self, status, data):
+                self.said = (int(status), data)
+        old = (server.run_t3_cli, server.append_feedback, server.is_local_request)
+        said = {"g-g.late": (0, "Kept until a run waits for it.\n", ""), "g-g.bad": (1, "", "NO")}
+        server.run_t3_cli = lambda args: (sent.append(args), said.get(args[6], (0, "Delivered.\n", "")))[1]
+        server.append_feedback = lambda root, entry: fed.append((root, entry))
+        server.is_local_request = lambda _h: True
+        try:
+            def post(*answers, **over):
+                p = Page({"runId": "c", "rootRunId": "r", "group": "g-g", "accion": "implementar", "decisiones": [{"id": "1"}], "answers": list(answers), **over})
+                p.do_POST()
+                return p.said
+            self.assertEqual(post({"wait": "g-g.1", "choice": "A", "reason": "n"}, {"wait": "g-g.2", "choice": "B", "reason": " "})[0], 200)
+            self.assertEqual([(json.loads(a[2]), a[3:]) for a in sent], [({"choice": "A", "reason": "n"}, ["--run", "c", "--wait", "g-g.1", "--id", "c:g-g.1"]), ({"choice": "B"}, ["--run", "c", "--wait", "g-g.2", "--id", "c:g-g.2"])])
+            self.assertEqual((fed[0][0], fed[0][1]["wait"], fed[0][1]["decisiones"]), ("r", "g-g", [{"id": "1"}]))
+            late = post({"wait": "g-g.1", "choice": "A"}, {"wait": "g-g.late", "choice": "A"}, {"wait": "g-g.3", "choice": "A"})
+            self.assertEqual((late[0], "ya no está abierta" in late[1]["error"], "1 de 3" in late[1]["error"]), (409, True, True))
+            self.assertEqual(post({"wait": "g-g.bad", "choice": "A"}), (502, {"error": "NO"}))
+            self.assertEqual((len(sent), len(fed)), (5, 1))
+            for bad in ([], [{"wait": "other.1", "choice": "A"}], [{"wait": "g-g.1"}], ["x"]):
+                self.assertEqual(post(*bad)[0], 400)
+            self.assertEqual(len(sent), 5)
+        finally:
+            server.run_t3_cli, server.append_feedback, server.is_local_request = old
+
     def test_the_list_counts_only_what_is_asked(self):
         pre = {"veredicto": "implementar", "bloqueantes": [{"id": "b1", "pregunta": "Q", "opciones": ["a"]}]}
         steps = [{"name": "tech-lead", "status": "completed", "result": pre}, {"name": "detectar-conflictos", "status": "completed", "result": {"status": "conflict", "conflicts": [{"number": 1}]}}]

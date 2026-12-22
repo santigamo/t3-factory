@@ -3,6 +3,7 @@ import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
+import { reviewAnswers, sendAnswers } from "@/lib/answers.js";
 import { askedOf, normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
 import { conclusionOf, consensusNote, consensusOf, optionTag, realAdvice, shouldPreselect } from "@/lib/review.js";
@@ -633,57 +634,26 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
     try {
       const targetRunId = waitObj.waitRunId || run.runId;
       if (waitObj.name === "revision-humana") {
-        const res = await fetch("/api/signal-raw", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            runId: targetRunId,
-            rootRunId: run.runId,
-            wait: "revision-humana",
-            value: {
-              accion,
-              enviadaPor: "una persona, desde esta interfaz",
-              decisiones: bloqueantes.map((b) => {
-                const dec = decisions[b.id] || {};
-                const matchedOpt = Array.isArray(b.optionIds)
-                  ? b.optionIds.find((o) => o.label === dec.choice || o.id === dec.optionId)
-                  : null;
-                if (dec.custom) {
-                  return {
-                    id: b.id,
-                    pregunta: b.pregunta,
-                    respuesta: (dec.choice || "").trim(),
-                    personalizada: true,
-                    nota: dec.note || "",
-                    ...(dec.calidad ? { calidad: dec.calidad } : {}),
-                  };
-                }
-                return {
-                  id: b.id,
-                  ...(matchedOpt ? { optionId: matchedOpt.id } : {}),
-                  pregunta: b.pregunta,
-                  respuesta: matchedOpt ? matchedOpt.label : dec.choice || "",
-                  nota: dec.note || "",
-                  ...(dec.calidad ? { calidad: dec.calidad } : {}),
-                };
-              }),
-            },
-            feedback: bloqueantes.map((b) => {
-              const dec = decisions[b.id] || {};
-              const adv = adviceById[b.id];
-              return {
-                id: b.id,
-                tlRecomendada: b.recomendada || null,
-                neonRecomendada: realAdvice(b, adv)?.opcionRecomendada || null,
-                neonVeredicto: realAdvice(b, adv)?.veredicto || null,
-                respuestaFinal: dec.choice || "",
-                calidad: dec.calidad || null,
-              };
-            }),
+        await sendAnswers({
+          runId: targetRunId,
+          rootRunId: run.runId,
+          group: "revision-humana",
+          accion,
+          answers: reviewAnswers(waitObj.questions, accion, decisions),
+          decisiones: accion === "implementar" ? bloqueantes.map((b) => ({ id: b.id, pregunta: b.pregunta, respuesta: (decisions[b.id]?.choice || "").trim(), nota: decisions[b.id]?.note || "", ...(decisions[b.id]?.calidad ? { calidad: decisions[b.id].calidad } : {}) })) : [],
+          feedback: bloqueantes.map((b) => {
+            const dec = decisions[b.id] || {};
+            const adv = adviceById[b.id];
+            return {
+              id: b.id,
+              tlRecomendada: b.recomendada || null,
+              neonRecomendada: realAdvice(b, adv)?.opcionRecomendada || null,
+              neonVeredicto: realAdvice(b, adv)?.veredicto || null,
+              respuestaFinal: dec.choice || "",
+              calidad: dec.calidad || null,
+            };
           }),
         });
-        const d = await res.json();
-        if (!res.ok) throw new Error(d.error || "Error enviando la revisión");
       } else {
         const res = await fetch("/api/signal", {
           method: "POST",

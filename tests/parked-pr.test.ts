@@ -196,13 +196,8 @@ describe("a decision that came with the launch", () => {
     const out = await c.go();
     expect(JSON.parse(fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/artifacts/blockers.json"), "utf8")).map((b: any) => b.id)).toEqual(["b1"]);
     expect(out.revision.decisiones.map((d: any) => [d.id, d.respuesta])).toEqual([["pr-conflict", PARALLEL], ["b1", "No"]]);
-    expect([out.revision.enviadaPor, out.revision.alLanzar]).toEqual(["yo", undefined]);
+    expect([out.revision.enviadaPor, out.revision.alLanzar]).toEqual(["Phone", undefined]);
     expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: out }).senales.revisionHumana).toBe(true);
-  });
-  test("an answer to the same question given now wins", async () => {
-    const wait = PR_CONFLICT_OPTIONS[0];
-    const c = check({ policy: {}, previas, handoff, person: answer([{ id: "pr-conflict", pregunta: "p", respuesta: wait.label, optionId: wait.id, nota: "" }]) });
-    await expect(c.go()).rejects.toThrow(/encolado/);
   });
   test("without a conflict it does nothing; stacking needs a single PR, of this repo", async () => {
     expect((await check({ prs: [], policy: {}, previas }).go()).revision).toBeNull();
@@ -246,10 +241,6 @@ describe("a decision that came with the launch", () => {
     const asked = check({ prs, policy: {}, previas });
     await asked.go();
     expect(asked.ran).toContain("revision-humana");
-  });
-  test("a wrong answer to what was already decided stops the run: it does not erase the decision", async () => {
-    const bad = answer([{ id: "pr-conflict", pregunta: "p", respuesta: "error", nota: "" }]);
-    await expect(check({ policy: {}, previas: [{ ...previas[0], opcion: "enqueue" }], handoff, person: bad }).go()).rejects.toThrow(/inválida para "pr-conflict"/);
   });
 });
 

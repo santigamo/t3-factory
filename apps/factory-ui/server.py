@@ -708,6 +708,75 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
     return out
 
 
+# One question per doubt, `<group>.<id>`, and a step `<group>` with all the answers: the page shows the group, once.
+QUESTION_RE = re.compile(r"^([a-z]+(?:-[a-z]+)+(?:-\d)?)\.([A-Za-z0-9_-]+)$")
+
+
+def fold_questions(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The questions of a group as the single wait they are for whoever reads the run."""
+    groups: dict[str, list[dict[str, Any]]] = {}
+    for s in steps:
+        m = QUESTION_RE.match(s["name"]) if s.get("kind") == "ask" else None
+        if m:
+            groups.setdefault(m[1], []).append(s)
+    if not groups:
+        return steps
+    asked = {id(s) for qs in groups.values() for s in qs}
+    out, placed = [], set()
+    for s in steps:
+        if id(s) not in asked:
+            if s["name"] in groups:
+                continue
+            out.append(s)
+            continue
+        name = QUESTION_RE.match(s["name"])[1]
+        if name in placed:
+            continue
+        placed.add(name)
+        qs = groups[name]
+        said = next((x for x in steps if x["name"] == name), None)
+        started = min(q["startedAt"] or "" for q in qs) or None
+        if said:
+            # From the first question to the last answer, as long as the person took.
+            out.append({**said, "kind": "wait", "startedAt": started, "durationMs": iso_diff_ms(started, said.get("endedAt"))})
+        elif any(q["status"] == "running" for q in qs):
+            out.append({**qs[0], "name": name, "kind": "wait", "status": "running", "startedAt": started, "endedAt": None, "durationMs": None, "result": None})
+        else:
+            # An answer that ended the run, or time ran out: nothing was put together.
+            ended = max(q["endedAt"] or "" for q in qs) or None
+            stopped = any(isinstance(q.get("result"), dict) and q["result"].get("choice") for q in qs)
+            out.append({**qs[0], "name": name, "kind": "wait", "startedAt": started, "endedAt": ended, "durationMs": iso_diff_ms(started, ended), "result": {"accion": "parar", "decisiones": []} if stopped else None})
+    return out
+
+
+def closed_question(out: str) -> bool:
+    """T3 keeps an answer nobody waits for instead of refusing it: whoever sent it must not think it counted."""
+    return out.strip().startswith("Kept until")
+
+
+def group_waits(waits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The open questions of a group as one wait, with each of them in `questions`."""
+    out: list[dict[str, Any]] = []
+    by_name: dict[str, dict[str, Any]] = {}
+    for w in waits:
+        m = QUESTION_RE.match(str(w.get("name") or ""))
+        if not m:
+            out.append(w)
+            continue
+        data = w.get("data") if isinstance(w.get("data"), dict) else {}
+        own = data.get("factory") if isinstance(data.get("factory"), dict) else {}
+        q = {"wait": w["name"], "id": own.get("id") or m[2], "title": w.get("title"), "choices": w.get("choices") or [], "factory": own}
+        group = by_name.get(m[1])
+        if group is None:
+            group = by_name[m[1]] = {**{k: v for k, v in w.items() if k not in ("choices", "data", "raw")}, "name": m[1], "questions": []}
+            out.append(group)
+        group["questions"].append(q)
+        for key in ("deadline", "openedAt"):
+            known = [x for x in (group.get(key), w.get(key)) if x]
+            group[key] = min(known) if known else None
+    return out
+
+
 def load_runs(workflow_filter: str | None = None, root_id: str | None = None, include_metrics: bool = True) -> dict[str, Any]:
     if not DB_PATH.exists():
         return {"runs": [], "projects": [], "error": f"No existe {DB_PATH}"}
@@ -895,7 +964,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
         runs: list[dict[str, Any]] = []
         for r in run_rows:
             rid = r["run_id"]
-            steps = steps_by_run.get(rid, [])
+            steps = fold_questions(steps_by_run.get(rid, []))
             total_in = sum((s["metrics"] or {}).get("inputTokens") or 0 for s in steps)
             total_cached = sum((s["metrics"] or {}).get("cachedInputTokens") or 0 for s in steps)
             total_out = sum((s["metrics"] or {}).get("outputTokens") or 0 for s in steps)
@@ -907,6 +976,8 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
             # Prefer CLI questions (public contract) for ask(), and also expose custom wait() gates (e.g. revision-humana)
             open_waits: list[dict[str, Any]] = []
             seen_wait_names: set[str] = set()
+            # T3 does not say when a question expires: its own table does.
+            deadlines = {w["name"]: w["deadline"] for w in waits_by_run.get(rid, [])}
             if cli_ok:
                 for q in questions_by_run.get(rid, []):
                     req = q.get("request") if isinstance(q.get("request"), dict) else q
@@ -920,7 +991,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
                             "title": req.get("title") or req.get("question") or "Pregunta pendiente",
                             "choices": req.get("choices") or [],
                             "data": req.get("data"),
-                            "deadline": req.get("deadline") or q.get("deadline") or q.get("timeoutAt"),
+                            "deadline": req.get("deadline") or q.get("deadline") or q.get("timeoutAt") or deadlines.get(w_name),
                             "openedAt": q.get("askedAt") or q.get("openedAt"),
                             "raw": q,
                         }
@@ -944,9 +1015,12 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
                         "deadline": w["deadline"],
                         "openedAt": w["openedAt"],
                         "raw": w,
-                        **({"asked": asked_blockers(parse_json(r["input_json"]), rid)} if w["name"] == "revision-humana" else {}),
                     }
                 )
+            open_waits = group_waits(open_waits)
+            for w in open_waits:
+                if w["name"] == "revision-humana":
+                    w["asked"] = still_asked(asked_blockers(parse_json(r["input_json"]), rid), w.get("questions"))
 
             runs.append(
                 {
@@ -1188,6 +1262,14 @@ def asked_blockers(run_input: Any, run_id: str) -> list[dict[str, Any]] | None:
     root = run_input.get("rootRunId") if isinstance(run_input, dict) else None
     data = _own_json(root or run_id, "blockers.json")
     return [b for b in data if isinstance(b, dict) and b.get("id")] if isinstance(data, list) else None
+
+
+def still_asked(blockers: list[dict[str, Any]] | None, questions: list[dict[str, Any]] | None) -> list[dict[str, Any]] | None:
+    """Without the ones already answered, one by one, from somewhere else."""
+    if blockers is None or questions is None:
+        return blockers
+    left = {str(q["id"]) for q in questions}
+    return [b for b in blockers if str(b["id"]) in left]
 
 
 _FROZEN_STEPS_CACHE: dict[str, tuple[float, dict[tuple[Any, Any], dict[str, Any]]]] = {}
@@ -2195,6 +2277,36 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                     HTTPStatus.BAD_GATEWAY, {"error": err or out or "Error enviando señal"}
                 )
             return self.send_json(HTTPStatus.OK, {"ok": True, "output": out})
+
+        if parsed.path == "/api/answers":
+            # The answers to one or more questions of a group, each on its own as T3 takes them.
+            run_id = str(body.get("runId") or "").strip()
+            root_run_id = str(body.get("rootRunId") or run_id).strip()
+            group = str(body.get("group") or "").strip()
+            answers = body.get("answers")
+            ok = lambda a: isinstance(a, dict) and all(isinstance(a.get(k), str) and a[k].strip() for k in ("wait", "choice")) and str(a["wait"]).startswith(f"{group}.")
+            if not run_id or not group or not isinstance(answers, list) or not answers or not all(ok(a) for a in answers):
+                return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Faltan runId, group o answers"})
+            for i, a in enumerate(answers):
+                value = {"choice": a["choice"], **({"reason": a["reason"]} if isinstance(a.get("reason"), str) and a["reason"].strip() else {})}
+                code, out, err = run_t3_cli(["workflow", "signal", json.dumps(value, ensure_ascii=False), "--run", run_id, "--wait", a["wait"], "--id", f"{run_id}:{a['wait']}"])
+                sent = f" (se enviaron {i} de {len(answers)})" if i else ""
+                if code != 0:
+                    return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": f"{err or out or 'Error enviando la respuesta'}{sent}"})
+                if closed_question(out):
+                    return self.send_json(HTTPStatus.CONFLICT, {"error": f"Una de las preguntas ya no está abierta: recarga la página{sent}"})
+            append_feedback(
+                root_run_id,
+                {
+                    "type": "revision",
+                    "waitRunId": run_id,
+                    "wait": group,
+                    "accion": body.get("accion"),
+                    "decisiones": body.get("decisiones") if isinstance(body.get("decisiones"), list) else [],
+                    "meta": body.get("feedback") if isinstance(body.get("feedback"), list) else [],
+                },
+            )
+            return self.send_json(HTTPStatus.OK, {"ok": True})
 
         if parsed.path == "/api/signal-raw":
             run_id = str(body.get("runId") or "").strip()

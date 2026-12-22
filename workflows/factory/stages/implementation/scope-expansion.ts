@@ -15,6 +15,7 @@ import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { changedSince, gitBuf, listUntrackedPaths } from "../../shared/git.ts";
+import { askGroup, SCOPE_CHOICES, scopeQuestion } from "../../shared/questions.ts";
 import { freezeOnce } from "../../shared/archive.ts";
 import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath, opens } from "../../shared/glob.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
@@ -296,7 +297,7 @@ const suffix = (n) => (n === 1 ? "" : `-${n}`);
 
 // Runs after the worker's turn; returns the worker's last result and the plan as it ended.
 export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, defaultModels }) {
-  const { agent, step, stop, wait } = T3;
+  const { agent, step, stop } = T3;
 
   return Effect.fn(function* (payload, run, checkout, first, { rootRunId, iteration, timeout }) {
     let { politica } = payload;
@@ -389,12 +390,14 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
         );
         // The wait can outlast T3's event log: keep the worker's turns first.
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:ampliar${suffix(n)}`, event: "implementation.archived" });
-        const answer = yield* wait(`ampliar-alcance${suffix(n)}`, { returns: schemas.ExpansionReviewSchema, timeout: "2 days" });
-        if (Option.isNone(answer) || answer.value.accion !== "ampliar") {
-          const why = Option.isNone(answer) ? "nadie respondió en 2 días" : `no se aprobó${answer.value.nota ? `: ${answer.value.nota}` : ""}`;
+        const grupo = `ampliar-alcance${suffix(n)}`;
+        const [respuesta] = yield* askGroup({ T3, Effect, Option }, { grupo, rootRunId, kind: "alcance", preguntas: [scopeQuestion(paraHumano, admiteNota(pide, n))] });
+        const decision = respuesta && (yield* step(grupo, { returns: schemas.ExpansionReviewSchema }, Effect.sync(() => ({ accion: respuesta.choice === SCOPE_CHOICES.ampliar ? "ampliar" : "parar", nota: respuesta.nota }))));
+        if (decision?.accion !== "ampliar") {
+          const why = !decision ? "nadie respondió en 2 días" : `no se aprobó${decision.nota ? `: ${decision.nota}` : ""}`;
           return yield* stop(`Worker bloqueado: ampliar el alcance a ${paraHumano.map((it) => it.path).join(", ")} ${why}`);
         }
-        nota = answer.value.nota?.trim() || null;
+        nota = decision.nota || null;
       }
 
       if (items.length) {

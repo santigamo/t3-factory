@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
+import { findingAnswers, openGroup, sendAnswers } from "@/lib/answers.js";
 
 const ACTIONS = [
   { key: "arreglar", label: "Arreglar", hint: "Vuelve al Taller. La nota manda sobre cómo." },
@@ -17,7 +18,8 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
   const root = run.input?.rootRunId || run.runId;
-  const waitRunId = (run.openWaits || []).find((w) => w.name === wait)?.waitRunId;
+  const open = openGroup(run, wait);
+  const waitRunId = open?.waitRunId;
 
   useEffect(() => {
     const ctrl = new AbortController();
@@ -37,7 +39,8 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
   }, [root, wait, waitRunId]);
 
   const set = (id, patch) => setChoice((prev) => ({ ...prev, [id]: { ...prev[id], ...patch } }));
-  const items = pending?.hallazgos || [];
+  // One may have been answered already, from the phone.
+  const items = (pending?.hallazgos || []).filter((h) => !open?.questions || open.questions.some((q) => q.id === h.id));
   const ready = items.length > 0 && items.every((h) => choice[h.id]?.accion && (choice[h.id].accion !== "aceptar" || choice[h.id].nota?.trim()));
 
   const send = async () => {
@@ -45,13 +48,8 @@ export default function FindingsForm({ run, wait, onSubmitted }) {
     setError("");
     try {
       const decisiones = items.map((h) => ({ id: h.id, accion: choice[h.id].accion, nota: choice[h.id].accion === "dejar" ? "" : (choice[h.id].nota || "").trim(), ...(choice[h.id].accion === "arreglar" && lines(choice[h.id].abre).length ? { abre: lines(choice[h.id].abre) } : {}) }));
-      const res = await fetch("/api/signal-raw", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ runId: pending.waitRunId, rootRunId: root, wait, value: { decisiones } }),
-      });
-      const d = await res.json();
-      if (!res.ok) throw new Error(d.error || "Error enviando la respuesta");
+      const answers = findingAnswers(open?.questions, Object.fromEntries(items.map((h) => [h.id, { ...choice[h.id], abre: lines(choice[h.id].abre) }])));
+      await sendAnswers({ runId: pending.waitRunId, rootRunId: root, group: wait, answers, decisiones });
       onSubmitted("hallazgos");
     } catch (err) {
       setError(err.message);

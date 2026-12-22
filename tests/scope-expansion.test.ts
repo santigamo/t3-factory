@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { answerTo } from "./ask-double.ts";
 import { decode, StrictSchema } from "./schema-double.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { readOpened } from "../workflows/factory/shared/glob.ts";
@@ -192,10 +193,12 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
     fn: (g: any) => (...a: any[]) => g(...a),
     sync: (f: any) => ({ run: f, *[Symbol.iterator]() { return f(); } }),
     try: ({ try: t }: any) => ({ run: t }),
-    // Only the freeze before a wait uses `gen`: note it, without running the archiver.
-    gen: () => ({ *[Symbol.iterator]() { log.push("(freeze)"); } }),
+    // The questions are asked together; any other `gen` is the freeze before them: note it, without running the archiver.
+    gen: (body: any) => ({ body, *[Symbol.iterator]() { log.push("(freeze)"); } }),
+    all: (list: any[]) => ({ *[Symbol.iterator](): any { const out = []; for (const x of list) out.push(yield* x.body()); return out; } }),
   };
   const calls: { name: string; spec: any }[] = [];
+  const asked: { name: string; spec: any }[] = [];
   // A turn may return `{ __outcome }` to hand back a whole agent result (a failure, a result without thread).
   const turn = (spec: any) => {
     const v = turns.shift()();
@@ -211,12 +214,12 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
       return op(decode(o.returns, saved.get(name), name));
     },
     stop: (why: string) => ({ *[Symbol.iterator]() { throw new Error(`STOP ${why}`); } }),
-    wait: (name: string) => (log.push(name), op(answer)),
+    ask: (name: string, spec: any) => (log.push(name), asked.push({ name, spec }), op(answerTo(name, spec, answer))),
   };
   const Option = { isNone: (x: any) => x === null };
   const node = makeScopeExpansionNode({ T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: {} });
   const it = node({ project: r.dir, task: "t", politica: r.politica, ...extra }, { id: "run1" }, r.checkout, { outcome: "done", thread: { threadId: "th" }, value: first }, { rootRunId: "root1", iteration: 1, timeout: "25 minutes" });
-  return { log, measured, calls, out: () => it.next().value };
+  return { log, measured, calls, asked, out: () => it.next().value };
 }
 const ask = (...paths: string[]) => ({ estado: "ampliar", resumen: "", bloqueos: [], ampliaciones: paths.map((p) => ({ path: p, motivo: "m", diff: LIST_DIFF })) });
 const DONE = { estado: "implementado", resumen: "ok", bloqueos: [] };
@@ -278,7 +281,7 @@ describe("the round trip", () => {
     const run = (answer: any) => drive(r, { first: ask(LIST), turns: [() => (r.write(LIST, "x\n".repeat(40)), DONE)], advice, answer });
     const yes = run({ value: { accion: "ampliar" } });
     expect(yes.out().politica.scopeExpansions.map((e: any) => e.por)).toEqual(["humano"]);
-    expect(yes.log.slice(3)).toEqual(["juzgar-ampliacion-2", "asesorar-ampliacion-2", "preguntar-ampliacion-2", "(freeze)", "ampliar-alcance-2", "aplicar-ampliacion-2"]);
+    expect(yes.log.slice(3)).toEqual(["juzgar-ampliacion-2", "asesorar-ampliacion-2", "preguntar-ampliacion-2", "(freeze)", "ampliar-alcance-2.decision", "ampliar-alcance-2", "aplicar-ampliacion-2"]);
     r.write(LIST, 'test("ids", () => {\n  expect(ids).toEqual(["a"]);\n});\n');
     expect(() => run({ value: { accion: "parar" } }).out()).toThrow(/STOP Worker bloqueado: ampliar el alcance a packages/);
   });
@@ -567,7 +570,7 @@ describe("what the worker edits outside the plan without asking", () => {
     expect(pending(r).archivos.map((a: any) => [a.path, a.razon.startsWith("ya editado sin pedirlo")])).toEqual([["docs/x.md", false], ["packages/db/one.ts", true], ["packages/db/two.ts", true]]);
     expect(pending(r).archivos[1].diff).toContain("1");
     expect(d.calls.at(-1)!.spec.brief).toContain("También queda aprobado lo que ya editaste en `packages/db/one.ts`, `packages/db/two.ts`");
-    expect(d.log.filter((n) => n.startsWith("ampliar-alcance"))).toEqual(["ampliar-alcance"]);
+    expect(d.log.filter((n) => n.startsWith("ampliar-alcance"))).toEqual(["ampliar-alcance.decision", "ampliar-alcance"]);
     expect(verifyDiff(r.checkout, out.politica).violations.filter((v: string) => /fuera|prohibido/.test(v))).toEqual([]);
     expect(drive(r, { first: DONE, advice: says("dudoso"), answer: { value: { accion: "parar", nota: "no" } } }).out).toThrow(/packages\/db\/one\.ts.* no se aprobó: no/);
   });

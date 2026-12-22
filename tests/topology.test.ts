@@ -43,7 +43,9 @@ describe("topology coherence", () => {
     for (const f of collectTsFiles(path.join(ROOT, "workflows/factory/stages"))) {
       for (const m of fs.readFileSync(f, "utf8").matchAll(/\bwait\(\s*"([^"]+)"/g)) expect([m[1], kinds.get(m[1])]).toEqual([m[1], "human"]);
     }
-    expect(kinds.get("decidir-hallazgos")).toBe("human");
+    const groups = collectTsFiles(path.join(ROOT, "workflows/factory/stages")).flatMap((f) => [...fs.readFileSync(f, "utf8").matchAll(/\bgrupo(?::| =) ["`]([a-z-]+)/g)].map((m) => m[1]));
+    expect(groups.sort()).toEqual(["ampliar-alcance", "decidir-hallazgos", "revision-humana"]);
+    for (const g of groups) expect([g, kinds.get(g)]).toEqual([g, "human"]);
   });
 
   test("the graph has a place for every step of 04, and names no step that is gone", () => {

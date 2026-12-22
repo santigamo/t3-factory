@@ -390,7 +390,7 @@ export function loadRepoPolicy(projectDir, overrides = {}) {
   return { source: "inferred", policy: inferred.policy, inferredReasons: inferred.reasons };
 }
 
-function deriveTaskId(payload) {
+export function deriveTaskId(payload) {
   const raw = String(payload?.task || "");
   const firstLine = raw.split(/\r?\n/, 1)[0] || "";
   if (typeof payload?.label === "string" && /^[a-z0-9][a-z0-9._-]{2,48}$/i.test(payload.label.trim())) {

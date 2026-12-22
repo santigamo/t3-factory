@@ -37,28 +37,37 @@ describe("where a run is", () => {
     }));
     expect(s).toMatchObject({ estado: "en_marcha", atencion: false, clave: null, etapa: "Taller", paso: "implement" });
   });
+  // As `runs.ts` hands it over: the run, its steps and its open questions.
+  const question = (name: string, id: string, over = {}) => ({ runId: "c", name, request: { title: `T ${id}`, choices: ["Yes", "Because"], choiceDetails: [{ value: "Because", requireReason: true }], data: { factory: { id } }, ...over } });
+  const asking = (workflow: string, names: string[], questions: any[] = [], status = "running"): any =>
+    runStatus("root", shower({ root: root("waiting", [workflow, "c"]), c: { run: run("c", workflow, "waiting"), steps: names.map((n) => step(n, status, "ask")), questions } }));
   test.each([
-    ["revision-humana", "pre-check", "blockers.json", [{ id: "b1", pregunta: "Q?" }], { id: "b1", pregunta: "Q?" }, "root:revision", "sección 4 "],
-    ["ampliar-alcance-2", "implementation", "ampliacion-pendiente.json", { archivos: [{ path: "a.ts", motivo: "WHY" }] }, { id: "a.ts", pregunta: "WHY" }, "root:ampliar-alcance-2:c", "sección 4b "],
-    ["decidir-hallazgos", "review", "hallazgos-pendientes.json", { hallazgos: [{ id: "H1", titulo: "BAD" }] }, { id: "H1", pregunta: "BAD" }, "root:decidir-hallazgos:c", "sección 4c "],
-  ])("%s asks a person: what, where to answer and with which file", (wait, workflow, file, content, item, signalId, section) => {
-    writeArtifact("root", file, content as any);
-    const asking = (status: string): any => runStatus("root", shower({ root: root("waiting", [workflow, "c"]), c: { run: run("c", workflow, "waiting"), steps: [step(wait, status, "wait")] } }));
-    const s = asking("running");
-    expect(asking("waiting").estado).toBe("espera_persona");
-    expect(s).toMatchObject({ estado: "espera_persona", atencion: true, clave: `pregunta:c:${wait}`, paso: wait, pregunta: { wait, run: "c", signalId, dudas: [item] } });
+    ["revision-humana", "pre-check", "blockers.json", "sección 4 "],
+    ["ampliar-alcance-2", "implementation", "ampliacion-pendiente.json", "sección 4b "],
+    ["decidir-hallazgos", "review", "hallazgos-pendientes.json", "sección 4c "],
+  ])("%s asks a person: what, with which words, where to answer and with which file", (grupo, workflow, file, section) => {
+    writeArtifact("root", file, [] as any);
+    const wait = `${grupo}.b-1`;
+    const s = asking(workflow, [wait], [question("other", "z"), question(wait, "b 1")]);
+    expect(asking(workflow, [wait], [], "waiting").estado).toBe("espera_persona");
+    expect(s).toMatchObject({ estado: "espera_persona", atencion: true, paso: grupo, pregunta: { grupo, run: "c" } });
+    expect(s.pregunta.dudas).toEqual([{ wait, id: "b 1", pregunta: "T b 1", opciones: ["Yes", "Because"], conMotivo: ["Because"] }]);
     expect(s.pregunta.archivos).toEqual([path.join(home, "factory-runs/root/artifacts", file)]);
     expect(s.siguiente).toContain(section);
   });
-  test("a file it edited without asking has no reason of its own: the question says why it is asked", () => {
-    writeArtifact("root", "ampliacion-pendiente.json", { archivos: [{ path: "a.ts", motivo: "", razon: "ya editado sin pedirlo: R" }] } as any);
-    const s: any = runStatus("root", shower({ root: root("waiting", ["implementation", "c"]), c: { run: run("c", "implementation", "waiting"), steps: [step("ampliar-alcance", "running", "wait")] } }));
-    expect(s.pregunta.dudas).toEqual([{ id: "a.ts", pregunta: "ya editado sin pedirlo: R" }]);
+  test("each one still open is told, and answering only some is another moment", () => {
+    const [a, b] = ["revision-humana.b1", "revision-humana.b2"];
+    const both = asking("pre-check", [b, a], [question(a, "b1", { choiceDetails: undefined }), question(b, "b2")]);
+    expect(both.pregunta.dudas.map((d: any) => [d.id, "conMotivo" in d])).toEqual([["b2", true], ["b1", false]]);
+    expect(both.clave).toBe(asking("pre-check", [a, b]).clave);
+    expect(asking("pre-check", [b]).clave).not.toBe(both.clave);
+    // What it says could not be read: it is still asked, by its name.
+    expect(asking("pre-check", [a]).pregunta.dudas).toEqual([{ wait: a, id: "b1", pregunta: null, opciones: [] }]);
   });
   test("a wait nobody answers by hand is just work", () => {
     const s = runStatus("root", shower({ root: root("waiting", ["validation", "v"]), v: { run: run("v", "validation", "waiting"), steps: [step("wait-ci", "running", "wait")] } }));
     expect(s).toMatchObject({ estado: "en_marcha", paso: "wait-ci" });
-    const answered = runStatus("root", shower({ root: root("waiting", ["pre-check", "p"]), p: { run: run("p", "pre-check", "running"), steps: [step("revision-humana", "completed", "wait"), step("x", "running")] } }));
+    const answered = runStatus("root", shower({ root: root("waiting", ["pre-check", "p"]), p: { run: run("p", "pre-check", "running"), steps: [step("revision-humana.b1", "completed", "ask"), step("x", "running")] } }));
     expect(answered.estado).toBe("en_marcha");
   });
   test("a paused stage: which run to resume and why", () => {
@@ -90,7 +99,7 @@ describe("where a run is", () => {
 
 describe("waiting for something to do", () => {
   const working = { root: root("waiting", ["implementation", "i"]), i: { run: run("i", "implementation", "running"), steps: [step("implement", "running", "agent")] } };
-  const asking = { root: root("waiting", ["pre-check", "p"]), p: { run: run("p", "pre-check", "waiting"), steps: [step("revision-humana", "running", "wait")] } };
+  const asking = { root: root("waiting", ["pre-check", "p"]), p: { run: run("p", "pre-check", "waiting"), steps: [step("revision-humana.b1", "running", "ask")] } };
   const over = { root: { run: run("root", "factory", "completed"), steps: [] } };
   // Each reading of the root sees the next moment; the clock moves only when it sleeps.
   function clock(moments: any[], opts: any = {}) {
@@ -118,7 +127,7 @@ describe("waiting for something to do", () => {
     expect(c.naps).toEqual([30, 30, 30, 10]);
   });
   test("a question already answered can be skipped until it closes", async () => {
-    const res = await clock([asking, asking, working, over], { skip: "pregunta:p:revision-humana" }).go();
+    const res = await clock([asking, asking, working, over], { skip: "pregunta:p:revision-humana.b1" }).go();
     expect(res.estado).toBe("terminado");
     // Skipping one moment does not hide another.
     expect((await clock([asking], { skip: "pregunta:other:revision-humana" }).go()).estado).toBe("espera_persona");
@@ -154,8 +163,52 @@ describe("the command", () => {
     expect([gone.status, gone.stdout]).toEqual([1, ""]);
     expect(gone.stderr).toContain("not found");
   });
+  // A `t3` with one run waiting on two questions; what it is told to send ends up in a file.
+  const fake = (over: any = {}) => {
+    const sent = path.join(home, "sent");
+    const j = (v: any) => JSON.stringify(v).replaceAll("'", "'\\''");
+    const names = ["decidir-hallazgos.H2", "decidir-hallazgos.H3"];
+    const request = { title: "Q", choices: ["Arreglar", "Aceptar así", "Otra respuesta"], choiceDetails: [{ value: "Aceptar así", requireReason: true }], data: { factory: { id: "H2" } } };
+    const show = { root: root("waiting", ["review", "c"]), c: { run: run("c", "review", "waiting"), steps: names.map((n) => step(n, "running", "ask")) } };
+    return {
+      t3: `case "$1 $2 $3" in
+"workflow show root") echo '${j(show.root)}' ;;
+"workflow show c") echo '${j(show.c)}' ;;
+"workflow questions --json") echo '${j([{ runId: "other", name: names[0], request: { title: "NO" } }, ...names.map((name) => ({ runId: "c", name, request }))])}' ;;
+"workflow signal "*) shift 2; printf '%s\n' "$@" > '${sent}'; echo '${over.said || "Delivered."}' ;;
+*) exit 9 ;; esac`,
+      sent: () => (fs.existsSync(sent) ? fs.readFileSync(sent, "utf8").trim().split("\n") : null),
+    };
+  };
+  test("status reads what is asked, which `show` does not say", () => {
+    const f = fake();
+    const r = call(["status", "root"], f.t3);
+    expect(JSON.parse(r.stdout).pregunta.dudas.map((d: any) => [d.wait, d.pregunta])).toEqual([["decidir-hallazgos.H2", "Q"], ["decidir-hallazgos.H3", "Q"]]);
+  });
+  test("an answer goes to its question, in T3's words, and says what is left", () => {
+    const f = fake();
+    const r = call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar", "--note", "keep it", "--open", "packages/db/", "--open", "src/x.ts"], f.t3);
+    expect([r.stderr, r.status]).toEqual(["", 0]);
+    expect(f.sent()).toEqual([JSON.stringify({ choice: "Arreglar", reason: JSON.stringify({ nota: "keep it", abre: ["packages/db/", "src/x.ts"] }) }), "--run", "c", "--wait", "decidir-hallazgos.H2", "--id", "c:decidir-hallazgos.H2"]);
+    expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, quedan: ["decidir-hallazgos.H3"] });
+    call(["answer", "root", "--wait", "decidir-hallazgos.H3", "--own", "MINE"], f.t3);
+    expect(JSON.parse(f.sent()![0])).toEqual({ choice: "Otra respuesta", reason: "MINE" });
+  });
+  test("what T3 would swallow is refused before sending it, or told", () => {
+    const f = fake();
+    const no = (...args: string[]) => {
+      const r = call(["answer", "root", ...args], f.t3);
+      return [r.status, r.stderr];
+    };
+    expect(no("--wait", "decidir-hallazgos.H9", "--choice", "Arreglar")).toEqual([1, expect.stringContaining("no está abierta. Abiertas: decidir-hallazgos.H2")]);
+    expect(no("--wait", "decidir-hallazgos.H2", "--choice", "arreglar")).toEqual([1, expect.stringContaining("no es una de las opciones")]);
+    expect(no("--wait", "decidir-hallazgos.H2", "--choice", "Aceptar así")).toEqual([1, expect.stringContaining("necesita el motivo")]);
+    expect(f.sent()).toBeNull();
+    const late = fake({ said: "Kept until a run waits for it." });
+    expect(call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar"], late.t3).stderr).toContain("se cerró antes");
+  });
   test("a wrong call is told apart from a run that failed", () => {
-    for (const args of [[], ["watch", "root"], ["wait"], ["wait", "a", "b"], ["wait", "a;b"], ["wait", "root", "--timeout", "0"], ["wait", "root", "--every"], ["status", "root", "--timeout", "5"]]) {
+    for (const args of [[], ["watch", "root"], ["wait"], ["wait", "a", "b"], ["wait", "a;b"], ["wait", "root", "--timeout", "0"], ["wait", "root", "--every"], ["status", "root", "--timeout", "5"], ["answer", "root", "--choice", "A"], ["answer", "root", "--wait", "x.y"], ["answer", "root", "--wait", "x.y", "--choice", "A", "--own", "B"], ["answer", "root", "--wait", "x.y", "--wait", "x.z", "--choice", "A"]]) {
       expect(call(args, "echo no >&2; exit 1").status).toBe(2);
     }
   });

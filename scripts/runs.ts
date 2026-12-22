@@ -1,16 +1,20 @@
 #!/usr/bin/env node
-// Where a factory run is and what it needs, for the agent that supervises it (0 tokens, read-only).
+// Where a factory run is and what it needs, for the agent that supervises it (0 tokens). Only `answer` changes anything.
 //
 //   bun run runs status <rootRunId>
 //   bun run runs wait <rootRunId> [--timeout <minutes>] [--every <seconds>] [--skip <clave>]
 //        returns when the run finishes, stops, pauses or asks a person, or when the time is up
+//   bun run runs answer <rootRunId> --wait <pregunta.dudas[].wait> --choice "<one of opciones>" [--note "<words>"]
+//        [--own "<the person's own answer>"] [--open <path>]... [--quality <calidad>]
+//        sends a person's answer to one open question, exactly as they gave it
 //
 // Prints one JSON object. Exit: 0 somebody has to act (or, in `status`, it was read), 3 the time ran out
 // with the run still going, 1 error, 2 wrong usage.
 import { execFileSync } from "node:child_process";
+import { OWN, writeReason } from "../workflows/factory/shared/questions.ts";
 import { runStatus, waitForAttention } from "../workflows/factory/shared/run-status.ts";
 
-const USAGE = "Uso: runs status <rootRunId> | wait <rootRunId> [--timeout <minutos, 1-1440>] [--every <segundos, 5-600>] [--skip <clave>]";
+const USAGE = "Uso: runs status <rootRunId> | wait <rootRunId> [--timeout <minutos, 1-1440>] [--every <segundos, 5-600>] [--skip <clave>] | answer <rootRunId> --wait <pregunta> --choice <opción> [--note <texto>] [--own <respuesta>] [--open <ruta>]... [--quality <calidad>]";
 const [cmd, ...rest] = process.argv.slice(2);
 
 function usage(why) {
@@ -18,7 +22,7 @@ function usage(why) {
   process.exit(2);
 }
 
-const FLAGS = { status: [], wait: ["timeout", "every", "skip"] };
+const FLAGS = { status: [], wait: ["timeout", "every", "skip"], answer: ["wait", "choice", "note", "own", "open", "quality"] };
 const opts = {};
 const ids = [];
 if (!Object.hasOwn(FLAGS, cmd ?? "")) usage(cmd ? `orden desconocida: ${cmd}` : "falta la orden");
@@ -29,7 +33,9 @@ for (let i = 0; i < rest.length; i++) {
     const value = m[2] ?? rest[++i];
     if (!FLAGS[cmd].includes(m[1])) usage(`opción desconocida: --${m[1]}`);
     if (!value || value.startsWith("--")) usage(`--${m[1]} necesita un valor`);
-    opts[m[1]] = value;
+    if (m[1] === "open") (opts.open ??= []).push(value);
+    else if (opts[m[1]] !== undefined) usage(`--${m[1]} está repetida`);
+    else opts[m[1]] = value;
   }
 }
 if (ids.length !== 1 || !/^[A-Za-z0-9._-]+$/.test(ids[0])) usage("hace falta un solo rootRunId");
@@ -51,15 +57,43 @@ function show(runId) {
     const why = String(err?.stderr || err?.message || err).trim().slice(0, 400);
     throw Object.assign(new Error(`t3 workflow show ${runId}: ${why}`), { transient: err?.code !== "ENOENT" && !/not found|no (?:such )?run|unknown run/i.test(why) });
   }
+  let found;
   try {
-    return JSON.parse(out);
+    found = JSON.parse(out);
   } catch {
     throw Object.assign(new Error(`t3 workflow show ${runId} no devolvió JSON`), { transient: true });
   }
+  // `show` leaves out what the open questions say.
+  if ((found.steps || []).some((s) => s.kind === "ask" && s.status === "running")) {
+    try {
+      const all = JSON.parse(execFileSync("t3", ["workflow", "questions", "--json"], { encoding: "utf8", timeout: 30000, maxBuffer: 64 * 1024 * 1024, stdio: ["ignore", "pipe", "pipe"] }));
+      found.questions = all.filter((q) => q.runId === runId);
+    } catch (err) {
+      throw Object.assign(new Error(`t3 workflow questions: ${String(err?.stderr || err?.message || err).trim().slice(0, 400)}`), { transient: err?.code !== "ENOENT" });
+    }
+  }
+  return found;
 }
 
+// One answer to one question, checked against what is open now: T3 would keep one nobody waits for and say nothing.
+function answer(rootRunId) {
+  const asked = runStatus(rootRunId, show).pregunta;
+  const q = asked?.dudas.find((d) => d.wait === opts.wait);
+  if (!q) throw new Error(`"${opts.wait}" no está abierta${asked ? `. Abiertas: ${asked.dudas.map((d) => d.wait).join(", ")}` : ""}`);
+  const choice = opts.own !== undefined ? OWN : opts.choice;
+  if (!q.opciones.includes(choice)) throw new Error(`"${choice}" no es una de las opciones: ${q.opciones.map((o) => `"${o}"`).join(", ")}`);
+  const reason = writeReason({ respuesta: opts.own, nota: opts.note, abre: opts.open, calidad: opts.quality });
+  if (q.conMotivo?.includes(choice) && !reason) throw new Error(`"${choice}" necesita el motivo de la persona: --note`);
+  const said = execFileSync("t3", ["workflow", "signal", JSON.stringify({ choice, ...(reason ? { reason } : {}) }), "--run", asked.run, "--wait", q.wait, "--id", `${asked.run}:${q.wait}`], { encoding: "utf8", timeout: 60000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  if (said.startsWith("Kept until")) throw new Error(`"${q.wait}" se cerró antes de llegar la respuesta`);
+  return { ok: true, wait: q.wait, choice, ...(reason ? { reason } : {}), quedan: asked.dudas.filter((d) => d.wait !== q.wait).map((d) => d.wait) };
+}
+
+if (cmd === "answer" && (!opts.wait || (opts.own === undefined) === (opts.choice === undefined))) usage("answer necesita --wait y una de las dos: --choice o --own");
+
 try {
-  if (cmd === "status") console.log(JSON.stringify(runStatus(ids[0], show), null, 2));
+  if (cmd === "answer") console.log(JSON.stringify(answer(ids[0]), null, 2));
+  else if (cmd === "status") console.log(JSON.stringify(runStatus(ids[0], show), null, 2));
   else {
     const res = await waitForAttention(ids[0], {
       show,

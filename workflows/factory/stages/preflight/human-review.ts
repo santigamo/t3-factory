@@ -1,3 +1,5 @@
+import { askGroup, blockerQuestion, OWN, STOP, VERDICT_CHOICES, verdictQuestion } from "../../shared/questions.ts";
+
 // A decision answers its blocker with one of its options, or (except for the PR-conflict blockers,
 // whose options drive code) with the reviewer's own non-empty answer.
 export function hasFixedOptions(b) {
@@ -14,33 +16,53 @@ export function isValidDecision(b, dec) {
   return b.opciones.includes(dec.respuesta);
 }
 
+const CALIDAD = new Set(["necesario", "resoluble_agente", "incorrecto"]);
+
+// What a person answered to a blocker, as the decision the rest of the run reads.
+export function decisionOf(b, a) {
+  const own = a.choice === OWN && !b.opciones.includes(OWN);
+  const optionId = hasFixedOptions(b) ? b.optionIds.find((o) => o.label === a.choice)?.id : undefined;
+  return {
+    id: b.id,
+    pregunta: b.pregunta,
+    // Plain words are the answer itself; with both, the note is a note.
+    respuesta: own ? a.respuesta || a.nota : a.choice,
+    ...(optionId ? { optionId } : {}),
+    ...(own ? { personalizada: true } : {}),
+    nota: own && !a.respuesta ? "" : a.nota,
+    ...(CALIDAD.has(a.calidad) ? { calidad: a.calidad } : {}),
+  };
+}
+
 // Human review gate: pauses only on real blockers, yaResuelto, or PR conflicts/unknowns.
 export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
-  const { wait, stop } = T3;
-  const { RevisionSchema } = schemas;
+  const { step, stop } = T3;
+  const PARADO = "parado por revisión humana";
 
-  // `resueltos`: settled before asking. Answering one again is allowed, but with a real answer.
-  return Effect.fn(function* (bloqueantes, resueltos = []) {
-    const espera = yield* wait("revision-humana", {
-      returns: RevisionSchema,
-      timeout: "2 days",
+  return Effect.fn(function* (bloqueantes, { rootRunId, veredicto, notas, allowedPaths, asesorias = [] }) {
+    // Whether to go on is a question of its own only when the blockers do not already ask it.
+    const conVeredicto = veredicto === "yaResuelto" || bloqueantes.length === 0;
+    const preguntas = [
+      ...(conVeredicto ? [verdictQuestion({ veredicto, notas, allowedPaths })] : []),
+      ...bloqueantes.map((b) => blockerQuestion(b, asesorias.find((x) => x.blockerId === b.id))),
+    ];
+    const respuestas = yield* askGroup({ T3, Effect, Option }, {
+      grupo: "revision-humana",
+      rootRunId,
+      kind: "plan",
+      preguntas,
+      parar: (choice) => (choice === STOP ? PARADO : choice === VERDICT_CHOICES.cerrar ? "ticket cerrado como ya resuelto" : null),
     });
-    if (Option.isNone(espera) || espera.value.accion === "parar") {
-      return yield* stop("parado por revisión humana");
-    }
-    const revision = espera.value;
-    if (revision.accion === "cerrar") {
-      return yield* stop("ticket cerrado como ya resuelto");
-    }
+    if (respuestas.some((r) => !r)) return yield* stop(PARADO);
+    const quien = [...new Set(respuestas.map((r) => r.quien).filter(Boolean))].join(", ");
+    const deDudas = respuestas.slice(conVeredicto ? 1 : 0);
+    const revision = yield* step(
+      "revision-humana",
+      { returns: schemas.RevisionSchema },
+      Effect.sync(() => ({ accion: "implementar", ...(quien ? { enviadaPor: quien } : {}), decisiones: bloqueantes.map((b, i) => decisionOf(b, deDudas[i])) })),
+    );
     for (const b of bloqueantes) {
-      const dec = revision.decisiones.find((d) => d.id === b.id);
-      if (!isValidDecision(b, dec)) {
-        return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
-      }
-    }
-    for (const b of resueltos) {
-      const dec = revision.decisiones.find((d) => d.id === b.id);
-      if (dec && !isValidDecision(b, dec)) return yield* stop(`Revisión humana inválida para "${b.id}", que ya estaba decidido.`);
+      if (!isValidDecision(b, revision.decisiones.find((d) => d.id === b.id))) return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
     }
     return revision;
   });

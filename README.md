@@ -172,6 +172,8 @@ See [`workflows/factory/policies/example.json`](workflows/factory/policies/examp
 
 ## For AI Agents
 
+Whatever a run asks a person is a T3 question (`ask`), one per doubt or finding: it shows under «Needs you» in T3 Code, on the phone too, and can be answered there, from the factory's page or with `scripts/runs.ts answer`. The run's last step, `resumen-uso`, has its tokens and what they would cost at API prices, and its tags the repo and the task (`repo:…`, `tarea:…`).
+
 See [`skills/t3-factory/SKILL.md`](skills/t3-factory/SKILL.md) for a concise guide to operating the factory directly via the `t3 workflow` CLI (checking/initializing policies, launching runs, inspecting artifacts, and answering `revision-humana`).
 
 ## Build & Run UI

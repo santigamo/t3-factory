@@ -4,6 +4,7 @@ import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "..
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
 import { advisorModels, applyPolicy, hardStayClearOf, loadRepoPolicy } from "./apply-policy.ts";
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
+import { ASKS } from "../../shared/questions.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
 import { missingLenses } from "../review/lenses.ts";
@@ -194,6 +195,7 @@ export function definePreflightWorkflow(ctx) {
       version: 1,
       payload: schemas.FactoryPayloadSchema,
       returns: schemas.PreflightResultSchema,
+      asks: ASKS["pre-check"],
     },
     Effect.fn(function* (payload, run) {
       const rootRunId = payload.rootRunId || run.id;
@@ -437,11 +439,9 @@ export function definePreflightWorkflow(ctx) {
         yield* Effect.sync(() => writeArtifact(rootRunId, "blockers.json", bloqueantes));
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:preflight.archived`, event: "preflight.archived" });
       }
-      const respondida = requiereRevision ? yield* humanReview(bloqueantes, dudas.filter((b) => !bloqueantes.includes(b))) : null;
-      // An answer to the same question given now replaces the one given at launch.
-      const vigentes = previas.filter((p) => !respondida?.decisiones.some((d) => d.id === p.id));
-      const revision = vigentes.length
-        ? { ...(respondida || { accion: "implementar", alLanzar: true }), decisiones: [...vigentes, ...(respondida?.decisiones || [])] }
+      const respondida = requiereRevision ? yield* humanReview(bloqueantes, { rootRunId, veredicto, notas, allowedPaths: politicaInicial.allowedPaths, asesorias }) : null;
+      const revision = previas.length
+        ? { ...(respondida || { accion: "implementar", alLanzar: true }), decisiones: [...previas, ...(respondida?.decisiones || [])] }
         : respondida;
       if (revision) {
         yield* Effect.sync(() => {

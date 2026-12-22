@@ -5,13 +5,16 @@
 // Staging and production belong to whoever supervises the run (reads artifacts/final.json).
 // Note: editing internal modules under ./factory/ requires restarting the T3 server.
 
+import { basename } from "node:path";
 import { makeSchemas } from "./factory/schemas.ts";
 import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
 import { readRunJson, sinSubirTexto, unpublishedWork, wasPublished, writeFinalReport } from "./factory/shared/final.ts";
 import { foldDelivery, initialDelivery } from "./factory/shared/delivery.ts";
 import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
+import { makeUsageSchema, runUsage } from "./factory/shared/usage.ts";
 import { appendEventOnce, initRunTelemetry, scopedArtifactPath } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
+import { deriveTaskId } from "./factory/stages/preflight/apply-policy.ts";
 import { definePreflightWorkflow } from "./factory/stages/preflight/workflow.ts";
 import { checksFixFinding, keepNegativeTest } from "./factory/stages/validation/checks.ts";
 import { reviewFixFinding } from "./factory/stages/review/prompts.ts";
@@ -56,6 +59,10 @@ function archiveAtClose(rootRunId, runId, exit) {
   });
 }
 
+// The last step of every run, however it ends: what it used, where T3 can show it.
+const usoSchema = makeUsageSchema(Schema);
+const leaveUsage = (rootRunId) => T3.step("resumen-uso", { returns: usoSchema }, Effect.tryPromise({ try: () => runUsage(rootRunId), catch: (err) => new Error(String(err?.message || err)) }));
+
 function runStage(name, wf, payload, { rootRunId, runId, stage, label, accept = () => true, formatStop, event = "factory.stopped" }) {
   return Effect.gen(function* () {
     const res = yield* T3.invoke(name, wf, payload);
@@ -82,7 +89,9 @@ T3.workflow(
     const rootRunId = payload.rootRunId || run.id;
     const iteration = payload.iteration ?? 1;
     yield* T3.title(`factory: ${payload.task.slice(0, 74)}`);
-    yield* T3.tags(["factory"]);
+    // What a list needs to put the tries of a task together, and to tell one repo from another.
+    const tarea = deriveTaskId(payload);
+    yield* T3.tags(["factory", `repo:${basename(payload.project)}`, ...(tarea ? [`tarea:${tarea}`] : [])]);
     yield* Effect.sync(() =>
       initRunTelemetry(rootRunId, payload, { defaultModels: DEFAULT_MODELS }),
     );
@@ -121,6 +130,7 @@ T3.workflow(
         // A PR opened before the stop (red CI, timeout) is what the run is about: link it here too.
         if (report.pr?.url && typeof T3.subject === "function") yield* T3.subject(report.pr.url);
         yield* archiveAtClose(rootRunId, run.id, `stopped:${stopStage}`);
+        yield* leaveUsage(rootRunId);
         return yield* T3.stop(sinSubir ? `${reason} (${sinSubirTexto(sinSubir)})` : reason);
       });
     if (!pre.ok) return yield* stopWith("preflight", pre.reason);
@@ -316,6 +326,7 @@ T3.workflow(
       writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta, entrega, sinSubir }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
+    yield* leaveUsage(rootRunId);
 
     // First, because T3's list shows the first thing a result says: the run ends well, but its fix did not get there.
     const aviso = vuelta?.estado === "fallida" ? `la vuelta al Taller no llegó al PR (${vuelta.motivo})${sinSubir ? `; ${sinSubirTexto(sinSubir)}` : ""}` : null;

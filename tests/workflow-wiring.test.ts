@@ -417,14 +417,16 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
   const g: any = globalThis;
   const saved = { T3: g.T3, Effect: g.Effect, Schema: g.Schema, Option: g.Option };
   const registered: Record<string, any> = {};
-  let script: { results: Record<string, any>; calls: { name: string; payload: any }[]; subjects: string[] };
+  let T3log: () => string[] = () => [];
+  let script: { results: Record<string, any>; calls: { name: string; payload: any }[]; subjects: string[]; tags: string[][] };
 
   beforeAll(async () => {
     g.Effect = Effect;
     g.Schema = Schema;
     g.Option = Option;
     // One stable T3: the module keeps it for good, each test only swaps `script`.
-    const { T3 } = makeT3();
+    const { T3, log } = makeT3();
+    T3log = () => log;
     g.T3 = {
       ...T3,
       workflow: (name: string, _o: any, fn: any) => ((registered[name] = fn), { name, fn }),
@@ -434,6 +436,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
         return op(typeof r === "function" ? r(payload) : r);
       },
       subject: (url: string) => (script.subjects.push(url), op(null)),
+      tags: (list: string[]) => (script.tags.push(list), op(null)),
     };
     await import("../workflows/factory.ts");
   });
@@ -460,11 +463,19 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
   async function go(results: any, extra: any = {}) {
     const home = tmp("t3f-home-");
     process.env.T3_HOME = home;
-    script = { results, calls: [], subjects: [] };
+    script = { results, calls: [], subjects: [], tags: [] };
     const out = run(registered.factory({ project: "/p", task: "abc-1: x", ...extra }, { id: "run-root" }));
     return { home, out };
   }
 
+  test("a list can tell the task and the repo apart, and every end leaves what was used", async () => {
+    const before = T3log().length;
+    await go({ "pre-check": pre, implementation: impl(), validation: green }, { project: "/x/my-repo" }).then((r) => r.out);
+    expect(script.tags).toEqual([["factory", "repo:my-repo", "tarea:abc-1"]]);
+    await expect((await go({ "pre-check": { outcome: "stopped", reason: "NO" } }, { task: "Fix it" })).out).rejects.toThrow(/STOP/);
+    expect(script.tags).toEqual([["factory", "repo:p"]]);
+    expect(T3log().slice(before).filter((n) => n === "resumen-uso")).toHaveLength(2);
+  });
   test("the widened plan reaches Pruebas, the fix pass, the second Pruebas and final.json", async () => {
     const seen: string[] = [];
     const { home, out } = await go(

@@ -89,11 +89,11 @@ node --experimental-strip-types scripts/runs.ts status <rootRunId>   # the same 
 ```
 
 Run `wait` in the background if your shell cuts long commands. It prints one JSON. `estado` is `en_marcha`, `espera_persona`, `pausado`, `terminado`, `detenido` or `cancelado`, and `siguiente` says what to do:
-- `espera_persona`: `pregunta` has the `wait`, the `run` to signal, the `signalId` for `--id`, the doubts in short and the files to read before asking the human (sections 4, 4b, 4c).
+- `espera_persona`: `pregunta.dudas` lists each open question (`wait`, `id`, `pregunta`, `opciones`, and `conMotivo`: the options T3 takes only with a reason), with the files to read before asking the human (sections 4, 4b, 4c).
 - `pausado`: `detalle` says why and `reanudar` is the command, once the cause is gone.
 - `terminado` or `detenido`: `final` sums up `final.json` (section 7).
 
-Exit code 3 means the time ran out with the run still going (`agotado: true`): call it again. Right after answering a question, pass its `clave` with `--skip`, or it may come back with the same one.
+Exit code 3 means the time ran out with the run still going (`agotado: true`): call it again. Right after answering, pass the `clave` you answered with `--skip`, or it may come back with the same one; if some of its questions are still open, `clave` is another one and it does come back.
 
 For anything it does not tell:
 
@@ -107,47 +107,40 @@ Redacted run artifacts live under `$T3_HOME/factory-runs/<rootRunId>/` (`manifes
 
 **Warning:** `changes.patch` is redacted for review — **never apply or commit it directly.** Inspect the real git worktree reported in `checkout.json` / `implementation` step output instead.
 
+## How to answer a question
+
+Every doubt is a question of T3's own: the human can also answer it in T3 Code, on the phone too, under «Needs you». So check it is still open before you ask them, and never answer one they are already answering. To send what they told you, one call per question, from the t3-factory checkout:
+
+```bash
+node --experimental-strip-types scripts/runs.ts answer <rootRunId> --wait <dudas[].wait> --choice "<one of opciones, verbatim>" [--note "<their condition or reason>"]
+```
+
+- It refuses a question that is not open and an option that is not there, and says in `quedan` which ones are left.
+- Their own words instead of an option: `--own "<their answer>"` in place of `--choice`, only when «Otra respuesta» is among the options.
+- `--open <path>` (repeatable) only when fixing a finding (4c). `--quality necesario|resoluble_agente|incorrecto`, only when the human says it of a doubt of the plan: it is data for measuring the factory later.
+- With `t3 workflow signal`, the value is `{"choice":"…","reason":"…"}`, `--run` is `pregunta.run` and `reason` is the note in plain words. T3 keeps an answer to a question that is closed, without an error («Kept until a run waits for it»): it did not count.
+- **Never** answer without the human's explicit answer.
+
 ## 4. Relay `revision-humana`
 
 The review opens when the Tech Lead's verdict is not `implementar` (`revisar` or `yaResuelto`) or when there is any blocker: its own (product, data, security or scope decisions it cannot take) or a synthetic PR one (an open PR touches the same files, or `gh` could not check). A plan whose only doubt is another PR on the same files goes on in parallel without asking when the advisor is sure, if the policy allows it: `parkedPrDays` for drafts nobody touches, `activePrConflicts: "advisor"` for live PRs (there the advisor must also see no reason to ask, and `activePrAskPaths` keeps some areas for a person): tell the human afterwards (`decisionesAsesor` in `final.json`). The wait lasts **2 days**; after that the run stops.
 
-1. **Find it.** The waiting run is the `pre-check` child of the factory run: `t3 workflow list --json`, the entry with `workflow == "pre-check"` and `parentRunId == <rootRunId>`.
+1. **Find it** with `runs status`: one question per blocker, `revision-humana.<id>`, and `revision-humana.veredicto` (whether to go on) when the verdict is `yaResuelto` or there are no blockers.
 2. **Read the blockers** in `$T3_HOME/factory-runs/<rootRunId>/artifacts/blockers.json`: the full list the review asks about, PR blockers included (`handoff.json` only has the Tech Lead's, and is written before the PR check). Each has `id`, `pregunta` (a product question), `hoy` (how things are today), `opciones` with their `efectos` (what each changes for the customer or operator), `recomendada` (the Tech Lead's pick; for the PR blockers, the factory's default option, nobody's recommendation), `contexto` (technical detail) and, for PR blockers only, `optionIds`. Read the verdict in `handoff.json` (`veredicto`).
    - `advice.json` has the advisor's pick per blocker (`blockerId`, `opcionRecomendada`, `confianza`, `explicacion`), made without seeing the Tech Lead's. It is a second opinion only when `ok === true` and `sustituida` is not set: otherwise `opcionRecomendada` is the Tech Lead's pick copied in (the advisor failed, or proposed something outside the options, kept in `opcionPropuesta`). Never present that as two agreeing. With `sustituye`, the advisor did not answer and `asesor` took its place (policy `models.advisorFallbacks`): unless `sustituida` is set too, it is a real second opinion: say whose.
-   - `yaResuelto`: the Tech Lead thinks the task is already done, usually with no blockers and no paths. Ask the human whether to close it (`cerrar`) or stop (`parar`); `implementar` with empty `allowedPaths` stops on scope.
+   - `yaResuelto`: the Tech Lead thinks the task is already done, usually with no blockers and no paths. Ask the human whether to close it or stop; going on is only offered when the plan has files to touch.
 3. **Ask the human** in their words: the question, today's situation, each option with its effect, and who recommends what. Do not add a recommendation of your own unless asked, and do not shorten options into jargon.
-4. **Send exactly their answer.** One of the `opciones` verbatim, or their own answer as `"personalizada": true` (not allowed when the blocker has `optionIds`). Put any condition they add in `nota`: the worker treats it as binding, within the plan's paths. If the answer needs paths outside the plan, say so to the human: a note does not widen the plan. Unless the repo's policy has `scopeExpansion` (then the worker can ask for them, see 4b), it is `parar` and a new run.
+4. **Send exactly their answer** to each question. Put any condition they add in `--note`: the worker treats it as binding, within the plan's paths. If the answer needs paths outside the plan, say so to the human: a note does not widen the plan. Unless the repo's policy has `scopeExpansion` (then the worker can ask for them, see 4b), it is «Parar el run» and a new run.
 
-Target the **`pre-check` child run ID** (not the parent `factory` run ID):
-
-```bash
-t3 workflow signal \
-  --run <preCheckChildRunId> \
-  --wait revision-humana \
-  --id "<rootRunId>:revision" \
-  '{"accion":"implementar","enviadaPor":"el supervisor, con la respuesta de la persona","decisiones":[{"id":"b1","pregunta":"<the blocker pregunta>","respuesta":"<exact label from opciones>","nota":""}]}'
-```
-
-- `enviadaPor` (optional) says who sent it; the run page shows it next to the decision.
-- Every decision needs `id`, `pregunta` (copy the blocker's) and `respuesta`, and `nota` (`""` when there is none): without them the signal does not decode.
-- Valid `accion`: `"implementar"`, `"parar"`, or `"cerrar"` (only when `veredicto === "yaResuelto"`). `parar` and `cerrar` still send `"decisiones": []`.
-- Own answer: `{"id":"b1","pregunta":"…","respuesta":"<the human's words>","personalizada":true,"nota":""}`. With `implementar`, every blocker needs a valid decision, or the run stops as an invalid review.
-- Optional `"calidad"` per decision, only when the human says it: `"necesario"`, `"resoluble_agente"` (the Tech Lead could have decided it) or `"incorrecto"`. It is data for measuring the factory later.
-- `--id` makes sending twice the same signal.
-- When a blocker includes `optionIds` (e.g. `pr-conflict` / `pr-conflict-unknown`), include `"optionId": "<id>"` and make sure `"respuesta"` matches that option's exact `label`.
-- **Never** answer a blocker without the human's explicit answer, including PR-conflict blockers.
+The run goes on when all of them are answered. «Parar el run» or «Cerrar como ya resuelto» in any of them ends it there. A doubt about another PR takes only its own options. What was decided at launch (`decisionesPrevias`) is not asked again and cannot be changed here.
 
 ## 4b. Relay `ampliar-alcance`
 
 In repos whose policy sets `scopeExpansion`; in the others, only when a fix touches a protected file inside a zone opened in 4c. The worker needs a file outside the plan and the factory will not add it alone: it brings new risk, the file is protected, the launcher closed it, or the advisor doubts. Files it already edited without asking come here too (`razon` starts with «ya editado sin pedirlo»). Most requests never get here (small test edits and clear consequences go on by themselves). It waits **2 days**, then the run stops.
 
-Read `artifacts/ampliacion-pendiente.json`: `waitRunId` (the `implementation` child to signal), `wait` (`ampliar-alcance`, `-2` or `-3`: use it as is) and `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, `diff`: the real one if the file was already edited, else the proposed one). Ask the human, then send their answer; it covers all the files at once:
+Read `artifacts/ampliacion-pendiente.json`: `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, `diff`: the real one if the file was already edited, else the proposed one). It is a single question for all of them, `ampliar-alcance.decision` (`ampliar-alcance-2.decision`, `-3`): «Ampliar y seguir» or «No ampliar y parar», which stops the run as blocked.
 
-```bash
-t3 workflow signal --run <waitRunId> --wait <wait> --id "<rootRunId>:<wait>:<waitRunId>" '{"accion":"ampliar","nota":""}'
-```
-
-`"parar"` stops the run as blocked. `nota` is binding for the worker, but only when `admiteNota` is `true`: otherwise the files are already edited, the worker has no turns left and nobody would read it, so approve as is or stop.
+`--note` is binding for the worker, but only when `admiteNota` is `true`: otherwise the files are already edited, the worker has no turns left and nobody would read it, so approve as is or stop.
 
 To close paths when launching, add `"stayClearPaths": ["infra/", "…"]` to the input: the Tech Lead cannot plan them and only a person can open them. The Tech Lead's own `stayClearPaths` are softer: a request may override them.
 
@@ -155,16 +148,16 @@ To close paths when launching, add `"stayClearPaths": ["infra/", "…"]` to the 
 
 Only in repos whose policy sets `review.fixRounds: 1`. The PR is open with its CI read, and the review found serious things it will not send to fix alone: they touch the design (`tocaDiseno: true`) or the verifier could not settle them. Minors never ask, whatever they touch: they are in the report. It waits **2 days**; without an answer those stay open, the rest is fixed anyway and the run goes on.
 
-Read `artifacts/hallazgos-pendientes.json`: `waitRunId` (the `review` child to signal), `hallazgos` (`id`, `titulo`, `archivo`, `linea`, `escenario`, `comprobacion`, `arreglo`) and `seArreglanSolos` (ids that go back to the Taller without asking). Explain each one to the human by its consequence, then send one decision per finding:
+Read `artifacts/hallazgos-pendientes.json`: `hallazgos` (`id`, `titulo`, `archivo`, `linea`, `escenario`, `comprobacion`, `arreglo`) and `seArreglanSolos` (ids that go back to the Taller without asking). There is one question per finding, `decidir-hallazgos.<id>`. Explain each one to the human by its consequence, then send their decision:
 
 ```bash
-t3 workflow signal --run <waitRunId> --wait decidir-hallazgos --id "<rootRunId>:decidir-hallazgos:<waitRunId>" '{"decisiones":[{"id":"H2","accion":"arreglar","nota":"keep the public API"},{"id":"H3","accion":"aceptar","nota":"<why, in the words of the human>"}]}'
+node --experimental-strip-types scripts/runs.ts answer <rootRunId> --wait decidir-hallazgos.H2 --choice "Arreglar" --note "keep the public API" --open packages/db/
 ```
 
-- `arreglar`: goes to the Taller; `nota` is binding for it.
-- `abre`, only with `arreglar`: the files or folders outside the plan that the human lets this fix touch, e.g. `"abre": ["packages/db/"]`. The note opens nothing by itself, whatever it says. It works on paths the launcher or the Tech Lead closed; manifests, CI, tool config and agent instructions are still asked for. Send only what the human said, as narrow as they said it. A path that does not start with a name (`**`, `*.ts`, an absolute one) is ignored and told in `avisos`.
-- `aceptar`: stays as it is and stops blocking. `nota` is required (the human's reason): without it the finding stays open.
-- `dejar`, or an id left out: stays open and blocks the merge.
+- «Arreglar»: goes to the Taller; the note is binding for it.
+- `--open`, only with «Arreglar»: the files or folders outside the plan that the human lets this fix touch. The note opens nothing by itself, whatever it says. It works on paths the launcher or the Tech Lead closed; manifests, CI, tool config and agent instructions are still asked for. Send only what the human said, as narrow as they said it. A path that does not start with a name (`**`, `*.ts`, an absolute one) is ignored and told in `avisos`.
+- «Aceptar así»: stays as it is and stops blocking. It needs the human's reason in `--note`.
+- «Dejar abierto»: stays open and blocks the merge. So does a question nobody answers in the 2 days, but the run waits for it: answer them all.
 
 ## 5. Cancel or resume
 

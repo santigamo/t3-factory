@@ -1,5 +1,6 @@
 // T3 and Effect as the workflows use them: generators that finish at once, every step written down and read
 // back through its real schema, and a journal so a test can restart the workflow from any step.
+import { answerTo } from "./ask-double.ts";
 import { decode, StrictSchema, undeclared } from "./schema-double.ts";
 
 const op = (f: () => any) => ({ *[Symbol.iterator](): any { return yield* f(); } }) as any;
@@ -22,6 +23,7 @@ export class Stopped extends Error {}
 export function makeT3({ agent = (_n: string, _s: any): any => { throw new Error("no agent"); }, wait = (_n: string): any => null, journal = new Map<string, any>() } = {}) {
   const defined: Record<string, any> = {};
   const ran: string[] = [];
+  const asked: { name: string; spec: any }[] = [];
   const ask = (name: string, spec: any) => {
     if (journal.has(name)) return now(journal.get(name));
     ran.push(name);
@@ -52,6 +54,15 @@ export function makeT3({ agent = (_n: string, _s: any): any => { throw new Error
       journal.set(name, out);
       return now(out);
     },
+    // `wait` says what the person decided for the whole group.
+    ask: (name: string, spec: any) => {
+      if (journal.has(name)) return now(journal.get(name));
+      ran.push(name);
+      asked.push({ name, spec });
+      const out = answerTo(name, spec, wait(name));
+      journal.set(name, out);
+      return now(out);
+    },
     sleep: () => op(function* () { throw new Stopped("HALT"); } as any),
     agent: Object.assign(ask, { try: ask }),
   };
@@ -71,6 +82,6 @@ export function makeT3({ agent = (_n: string, _s: any): any => { throw new Error
     }
     return decode(returns, r.value, "result");
   }
-  return { T3, ran, journal, run };
+  return { T3, ran, asked, journal, run };
 }
 export { StrictSchema };
