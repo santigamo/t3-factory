@@ -35,7 +35,7 @@ const HANDOFF = {
 const advice = (over = {}) => ({ blockerId: "pr-conflict", veredicto: "sobrebloqueo", opcionRecomendada: PARALLEL, confianza: "alta", explicacion: "WHY", contextoClave: "c", respuestaSugerida: "r", evidencias: [], ...over });
 const PERSON = { value: { accion: "implementar", decisiones: [{ id: "pr-conflict", pregunta: "p", respuesta: PARALLEL, optionId: "parallel", nota: "" }] } };
 
-function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF, previas, person = PERSON, journaled = new Map() }: any = {}) {
+function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF, previas, person = PERSON, journal = new Map() }: any = {}) {
   process.env.T3_HOME = tmp("t3f-home-");
   const dir = tmp("t3f-park-");
   const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
@@ -54,10 +54,11 @@ console.log(JSON.stringify(require(${JSON.stringify(path.join(bin, "prs.json"))}
   process.env.PATH = `${bin}:${OLD.path}`;
   const briefs: Record<string, string> = {};
   const t = makeT3({
-    journaled,
+    journal,
     agent: (name, spec) => {
       briefs[name] = spec.brief;
       if (name === "tech-lead") return { outcome: "done", value: handoff, thread: { threadId: "t" } };
+      if (typeof adv === "function") return adv(spec);
       return adv.outcome ? adv : { outcome: "done", value: adv };
     },
     wait: () => person,
@@ -116,11 +117,43 @@ describe("a live PR on the same files", () => {
     expect(out.politica.hardStayClearPaths).toHaveLength(99);
   });
   test("a policy edited while a person decides changes nothing of what they decided", async () => {
-    const journaled = new Map();
-    const c = check({ ...live, policy: { activePrConflicts: "ask" }, journaled, person: { value: { accion: "parar", decisiones: [] } } });
+    const journal = new Map();
+    const c = check({ ...live, policy: { activePrConflicts: "ask" }, journal, person: { value: { accion: "parar", decisiones: [] } } });
     await expect(c.go()).rejects.toThrow(/parado por revisión humana/);
     fs.writeFileSync(path.join(c.dir, ".t3/factory.policy.json"), JSON.stringify({ allowNoChecks: true, activePrConflicts: "advisor" }));
     await expect(c.go()).rejects.toThrow(/parado por revisión humana/);
+  });
+  describe("a restart with other models named to take the advisor's place", () => {
+    const model = (m: string) => ({ instanceId: "p", model: m });
+    const stop = { value: { accion: "parar", decisiones: [] } };
+    const names = (...list: string[]) => ({ allowNoChecks: true, models: { advisor: model("neon"), advisorFallbacks: list.map(model) } });
+    const edit = (c: any, policy: any) => fs.writeFileSync(path.join(c.dir, ".t3/factory.policy.json"), JSON.stringify(policy));
+    const again = (c: any) => expect(c.go()).rejects.toThrow(/parado por revisión humana/);
+    test("a run that began before they existed, or without them, asks nobody new", async () => {
+      for (const older of [true, false]) {
+        const journal = new Map();
+        const c = check({ ...live, policy: { models: { advisor: model("neon") } }, journal, adv: { outcome: "failed", reason: "quota" }, person: stop });
+        await again(c);
+        if (older) for (const k of ["asesor", "reservas"]) delete journal.get("cargar-politica")[k];
+        edit(c, names("astra", "opus"));
+        // Restarted while the advisor's step was not closed yet.
+        journal.delete("advise-blockers");
+        const before = c.ran.length;
+        await again(c);
+        expect(c.ran.slice(before)).toEqual(["advise-blockers"]);
+        expect(journal.get("advise-blockers")).toMatchObject([{ ok: false }]);
+      }
+    });
+    test("an answer already given keeps the name of who gave it", async () => {
+      const journal = new Map();
+      const c = check({ ...live, policy: names("astra", "opus"), journal, adv: (spec: any) => (spec.model.model === "astra" ? { outcome: "done", value: advice() } : { outcome: "failed", reason: "quota" }), person: stop });
+      await again(c);
+      expect(journal.get("advise-blockers")).toMatchObject([{ ok: true, asesor: "astra", sustituye: "neon" }]);
+      edit(c, names("opus", "astra"));
+      journal.delete("advise-blockers");
+      await again(c);
+      expect(journal.get("advise-blockers")).toMatchObject([{ ok: true, asesor: "astra", sustituye: "neon" }]);
+    });
   });
   test("the policy takes only its two words", () => {
     for (const v of ["ask", "advisor"]) validatePolicy({ activePrConflicts: v as any });

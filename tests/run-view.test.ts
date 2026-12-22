@@ -276,14 +276,22 @@ describe("the steps a person reads", () => {
     expect(text(line("completed", null, { arbolIntacto: false, arreglar: [] }))).toContain("el código cambió después de revisarlo");
   });
 
-  test("a model that took another's place has its row, and the step only failed if nobody answered", () => {
+  test("a model that took another's place has its row, and one that nobody answered does not fail the run", () => {
     const of = (steps: any[], w = "review") => runOf(steps.map((s) => ({ ...s, childRunId: "s" })), [child("s", w)]);
     const run = of([agent("revisor-neon", null, [turn()], { status: "failed" }), agent("reserva-revisor-neon", {}, [turn()]), step("review-panel", { asientos: [{ id: "neon", ok: true }], hallazgos: 0, descartados: [] })]);
     expect(linesOf(run, "review").map((l: any) => [l.label, l.status, l.turns.length])).toEqual([["Revisar el código", "completed", 2]]);
     expect(runStats(run, buildRunTrace(run, topology)).stages[0].rows.map((x: any) => x.label)).toEqual(["Revisar el código, neon", "Revisar el código, neon (reserva)"]);
     expect(["reserva-advise-blocker-1-x", "reserva2-asesorar-ampliacion-2"].map(stepLabel)).toEqual(["Consultar al asesor", "Ampliar el alcance"]);
     const widen = (second: string | null) => linesOf(of([agent("asesorar-ampliacion", null, [turn()], { status: "failed" }), ...(second ? [agent("reserva-asesorar-ampliacion", { decisiones: [] }, [turn()], { status: second })] : []), step("aplicar-ampliacion", { scopeExpansions: [] })], "implementation"), "implementation").find((l: any) => l.label === "Ampliar el alcance")!;
-    expect([widen("completed"), widen("failed"), widen(null)].map((l: any) => [l.status, l.turns.length])).toEqual([["completed", 2], ["failed", 2], ["failed", 1]]);
+    // Nobody answered: a person decided and the run went on. It is not shown as a failure of the step or the stage.
+    expect([widen("completed"), widen("failed"), widen(null)].map((l: any) => [text(l), l.turns.length])).toEqual([2, 2, 1].map((n) => ["Ampliar el alcance · 0 archivos ampliados", n]));
+    const nobody = of([agent("asesorar-ampliacion", null, [turn()], { status: "failed" }), step("aplicar-ampliacion", { scopeExpansions: [] })], "implementation");
+    expect(buildRunTrace(nobody, topology).stages.find((x: any) => x.id === "implementation")!.status).toBe("done");
+    expect(stepSummary("asesorar-ampliacion", { sinRespuesta: true }, "completed")).toContain("decide una persona");
+    // Each one by its number, and with the doubt it was asked about.
+    const doubts = of([agent("advise-blocker-1-x", null, [turn()], { status: "failed" }), ...["reserva", "reserva2", "reserva3"].map((p) => agent(`${p}-advise-blocker-1-x`, {}, [turn()])), step("advise-blockers", [{ blockerId: "x", ok: true, opcionRecomendada: "A" }])], "pre-check");
+    expect(linesOf(doubts, "preflight").map((l: any) => [l.label, l.status, l.turns.length])).toEqual([["Consultar al asesor", "completed", 4]]);
+    expect(runStats(doubts, buildRunTrace(doubts, topology)).stages[0].rows.map((x: any) => x.label)).toEqual(["", " (reserva)", " (reserva 2)", " (reserva 3)"].map((t) => `Consultar al asesor, duda 1${t}`));
   });
 
   test("the words next to a name: the state only when the icon is not enough", () => {

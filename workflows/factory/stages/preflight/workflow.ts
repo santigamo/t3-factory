@@ -2,7 +2,7 @@
 import { freezeOnce } from "../../shared/archive.ts";
 import { appendEventOnce, policyHashOf, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { makeBlockerAdvisorNode } from "./advise-blockers.ts";
-import { applyPolicy, hardStayClearOf, loadRepoPolicy } from "./apply-policy.ts";
+import { advisorModels, applyPolicy, hardStayClearOf, loadRepoPolicy } from "./apply-policy.ts";
 import { detectPrConflicts } from "./detect-pr-conflicts.ts";
 import { makeHumanReviewNode } from "./human-review.ts";
 import { makeTechLeadNode } from "./tech-lead.ts";
@@ -209,6 +209,9 @@ export function definePreflightWorkflow(ctx) {
             forge: ctx.Schema.NullOr(ctx.Schema.String),
             // Journaled so a replay asks for the PR template only if the first run did (optional: older runs).
             prTemplate: ctx.Schema.optional(ctx.Schema.Boolean),
+            // Whom to ask about the doubts, for the same reason.
+            asesor: ctx.Schema.optional(schemas.ModelChoiceSchema),
+            reservas: ctx.Schema.optional(ctx.Schema.Array(schemas.ModelChoiceSchema)),
             hasChecks: ctx.Schema.Boolean,
             allowNoChecks: ctx.Schema.Boolean,
             error: ctx.Schema.NullOr(ctx.Schema.String),
@@ -247,6 +250,7 @@ export function definePreflightWorkflow(ctx) {
               baseBranch: typeof p.baseBranch === "string" ? p.baseBranch : "main",
               forge: p.forge === "none" ? "none" : "github",
               prTemplate: p.prTemplate === true,
+              ...advisorModels(payload, p, ctx.defaultModels),
               hasChecks,
               allowNoChecks,
               error: null,
@@ -407,7 +411,9 @@ export function definePreflightWorkflow(ctx) {
       let bloqueantes = dudas.filter((b) => !previas.some((p) => p.id === b.id));
 
       // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
-      const asesorias = bloqueantes.length > 0 ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy) : [];
+      // A run from before this was kept: its advisor as it was chosen then, and nobody in its place.
+      const asesores = loadedPolicy.asesor ? { asesor: loadedPolicy.asesor, reservas: loadedPolicy.reservas } : { asesor: advisorModels(payload, repoPolicy, ctx.defaultModels).asesor };
+      const asesorias = bloqueantes.length > 0 ? yield* adviseBlockers(payload, bloqueantes, validacion.value, asesores) : [];
       const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, previas: payload.decisionesPrevias });
       if (resuelto) bloqueantes = [];
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;

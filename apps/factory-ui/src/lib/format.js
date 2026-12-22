@@ -119,8 +119,13 @@ function ciStep(steps) {
 }
 
 // "reserva-revisor-neon": another model in the place of one that did not answer.
-export const RESERVE_RE = /^reserva\d*-/;
+export const RESERVE_RE = /^reserva(\d*)-/;
 export const withoutReserve = (name) => String(name || "").replace(RESERVE_RE, "");
+// " (reserva)", " (reserva 2)"… or nothing.
+export const reserveTag = (name) => {
+  const m = RESERVE_RE.exec(name || "");
+  return m ? ` (reserva${m[1] ? ` ${m[1]}` : ""})` : "";
+};
 
 // Steps that close a group of agents: they show the group's state, times and turns.
 const FAN_OUT = {
@@ -130,8 +135,8 @@ const FAN_OUT = {
   "filter-findings": { re: /^(?:(?:re)?verificar-(?:hallazgos|arreglos)|segunda-opinion)-/, label: (n) => `${n.startsWith("segunda") ? "segunda opinión" : n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
   // It and its second try. The run goes on without its answer: that is not a failure of the run.
   "agrupar-menores": { re: /^(?:re)?agrupar-menores$/, label: (n) => `menores${n.startsWith("re") ? " (reintento)" : ""}`, empty: null, optional: true },
-  // The advisor or whoever took its place: it failed only if nobody answered.
-  ...Object.fromEntries(["", "-2", "-3"].map((n) => [`asesorar-ampliacion${n}`, { re: new RegExp(`^asesorar-ampliacion${n}$`), label: () => "asesor", empty: null, any: true }])),
+  // The advisor or whoever took its place. When nobody answers a person decides, and the run goes on.
+  ...Object.fromEntries(["", "-2", "-3"].map((n) => [`asesorar-ampliacion${n}`, { re: new RegExp(`^asesorar-ampliacion${n}$`), label: () => "asesor", empty: null, optional: true }])),
 };
 
 // The turns of a step with an agent. One whose turns nobody kept (T3 drops them, the provider thread is gone)
@@ -142,12 +147,10 @@ export function turnsOf(step) {
   return [{ status: step.status === "running" ? "running" : "completed", usageStatus: "unavailable", inputTokens: null, startedAt: step.startedAt, durationMs: step.durationMs }];
 }
 
-function fanOutStep(steps, stepId, { re, label, empty, optional, any }, over) {
+function fanOutStep(steps, stepId, { re, label, empty, optional }, over) {
   const subs = steps.filter((s) => re.test(withoutReserve(s.name)));
   const failed = (s) => s.status === "failed";
-  const consolidated = any
-    ? subs.findLast((s) => s.status === "completed") || subs.at(-1) || null
-    : optional
+  const consolidated = optional
     ? subs.findLast((s) => s.status === "completed") || (subs.length && subs.every(failed) ? { ...subs.at(-1), status: "completed", result: { sinRespuesta: true } } : subs.findLast((s) => !failed(s)) || null)
     : [...steps].reverse().find((s) => s.name === stepId) || null;
   if (subs.length === 0) return consolidated;
@@ -168,7 +171,7 @@ function fanOutStep(steps, stepId, { re, label, empty, optional, any }, over) {
     endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,
     durationMs,
     result: consolidated?.result || empty,
-    metrics: mergeStepMetrics(subs.map((s) => ({ label: `${label(withoutReserve(s.name))}${RESERVE_RE.test(s.name) ? " (reserva)" : ""}`, metrics: { turnsDetail: turnsOf(s) } }))),
+    metrics: mergeStepMetrics(subs.map((s) => ({ label: `${label(withoutReserve(s.name))}${reserveTag(s.name)}`, metrics: { turnsDetail: turnsOf(s) } }))),
   };
 }
 

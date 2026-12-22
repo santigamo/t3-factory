@@ -18,7 +18,7 @@ import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath } from "../../sh
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
-import { advisorFallbacks, applyPolicy, loadRepoPolicy, resolveModel, scriptsCoveredBy } from "../preflight/apply-policy.ts";
+import { advisorModels, applyPolicy, loadRepoPolicy, scriptsCoveredBy } from "../preflight/apply-policy.ts";
 
 // Turns the worker gets to use a widened scope, per pass of the Taller.
 export const MAX_EXPANSION_TURNS = 2;
@@ -295,8 +295,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
               measure: (p) => measurePath(checkout.path, checkout.baseSha, p, untracked),
             });
             // Journaled with the verdict, so a replay asks the same ones.
-            const asesor = resolveModel("advisor", 2, payload, policy, defaultModels);
-            return { ...round, asesor, reservas: advisorFallbacks(policy, asesor) };
+            return { ...round, ...advisorModels(payload, policy, defaultModels) };
           },
           catch: (err) => new Error(String(err?.message || err)),
         }),

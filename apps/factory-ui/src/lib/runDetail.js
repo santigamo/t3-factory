@@ -1,6 +1,6 @@
 // Pure helpers for the run view (level 2): stages -> steps, each with a status in words
 // and a one-line summary, so the collapsed view already says what happened.
-import { allStepsOf, findStep, liveElapsedMs, modelName, RESERVE_RE, shortModelName, turnsOf, withoutReserve } from "./format.js";
+import { allStepsOf, findStep, liveElapsedMs, modelName, reserveTag, shortModelName, turnsOf, withoutReserve } from "./format.js";
 import { STAGE_LABEL, STEP_GROUPS, stepGroup, stepLabel } from "./runList.js";
 import { costOf, statsOf } from "./cost.js";
 
@@ -207,6 +207,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "asesorar-ampliacion":
     case "asesorar-ampliacion-2":
     case "asesorar-ampliacion-3": {
+      if (r.sinRespuesta) return "sin respuesta: decide una persona";
       const d = r.decisiones || [];
       return `${d.filter((x) => x.veredicto === "consecuencia_directa").length} de ${d.length} aprobados`;
     }
@@ -573,7 +574,7 @@ export function modelLabel(models) {
 }
 
 function rowName(name) {
-  if (RESERVE_RE.test(name)) return `${rowName(withoutReserve(name))} (reserva)`;
+  if (reserveTag(name)) return `${rowName(withoutReserve(name))}${reserveTag(name)}`;
   const label = stepLabel(name);
   const advisor = /^advise-blocker-(\d+)/.exec(name);
   if (advisor) return `${label}, duda ${advisor[1]}`;

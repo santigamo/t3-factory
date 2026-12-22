@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { StrictSchema, undeclared } from "./schema-double.ts";
-import { validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+import { advisorModels, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { buildAdvisorPrompt, makeBlockerAdvisorNode, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
 import { conclusionOf, consensusLine, consensusNote, consensusOf, optionTag, realAdvice, reviewSummary, shouldPreselect } from "../apps/factory-ui/src/lib/review.js";
@@ -39,8 +39,8 @@ describe("when the advisor does not answer", () => {
       // Read back as T3 does: nothing it says may be lost.
       step: (_n: string, o: any, v: any) => op(() => (expect(undeclared(o.returns, v)).toEqual([]), v)),
     };
-    const node = makeBlockerAdvisorNode({ T3, Effect, schemas: makeSchemas(StrictSchema), defaultModels: { advisor: model("default") } }) as any;
-    return { log, out: run(node({ project: "/p", task: "t", ...payload }, [blocker], { notas: [] }, policy))[0] };
+    const node = makeBlockerAdvisorNode({ T3, Effect, schemas: makeSchemas(StrictSchema) }) as any;
+    return { log, out: run(node({ project: "/p", task: "t", ...payload }, [blocker], { notas: [] }, advisorModels(payload, policy, { advisor: model("default") })))[0] };
   }
   test("the next one of the list does, and the record says whose word it is", () => {
     const first = ask("neon");
@@ -58,6 +58,13 @@ describe("when the advisor does not answer", () => {
     expect(ask("nobody", { models: { advisor: model("neon") } }).log).toHaveLength(1);
     // The run was launched with one of the list as its advisor.
     expect(ask("nobody", undefined, { advisorModel: model("astra") }).log.map(([, m]) => m)).toEqual(["astra", "opus"]);
+  });
+  test("one that takes its place and proposes something else is no second opinion either", () => {
+    const r = normalizeAdvice(blocker, { outcome: "done", value: advice({ opcionRecomendada: "Otra" }), model: model("astra"), sustituye: "neon" });
+    expect(r).toMatchObject({ sustituida: true, asesor: "astra", sustituye: "neon", opcionRecomendada: blocker.recomendada });
+    expect(realAdvice(blocker, r)).toBeNull();
+    const good = normalizeAdvice(blocker, { outcome: "done", value: advice(), model: model("astra"), sustituye: "neon" });
+    expect(realAdvice(blocker, good)).toBe(good);
   });
   test("the list is checked with the policy", () => {
     const check = (advisorFallbacks: any, advisor: any = model("neon")) => validatePolicy({ allowNoChecks: true, models: { ...(advisor ? { advisor } : {}), advisorFallbacks } } as any);

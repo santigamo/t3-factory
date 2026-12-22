@@ -1,7 +1,6 @@
 // Parallel blocker advisor (read-only): runs ONLY when pre-check has blockers
 // before presenting `revision-humana` to the reviewer. Never crashes the flow if one advisor fails.
 import { askWithFallbacks } from "../../shared/fallback.ts";
-import { advisorFallbacks, resolveModel } from "./apply-policy.ts";
 
 export function buildAdvisorPrompt(payload, bloqueante, validacion) {
   const notas = (validacion.notas || []).map((n) => `- ${n}`).join("\n") || "- Ninguna.";
@@ -61,13 +60,13 @@ export function normalizeAdvice(b, res) {
   };
 }
 
-export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
+export function makeBlockerAdvisorNode({ T3, Effect, schemas }) {
   const { agent, step } = T3;
   const { BlockerAdviceSchema, BlockerAdviceListSchema } = schemas;
 
-  return Effect.fn(function* (payload, bloqueantes, validacion, policy = {}) {
+  // `asesor` and `reservas` come from a step (advisorModels), never from the policy as it is now.
+  return Effect.fn(function* (payload, bloqueantes, validacion, { asesor, reservas = [] }) {
     if (!Array.isArray(bloqueantes) || bloqueantes.length === 0) return [];
-    const modelToUse = resolveModel("advisor", 2, payload, policy, defaultModels);
 
     // Fan out in parallel — 1 independent read-only check per blocker
     const results = yield* Effect.all(
@@ -76,12 +75,12 @@ export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
           const safeId = `${idx + 1}-${String(b.id || "b").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 22)}`;
           const res = yield* askWithFallbacks(agent, `advise-blocker-${safeId}`, {
             project: payload.project,
-            model: modelToUse,
+            model: asesor,
             title: `Asesor · ${b.id}`,
             timeout: "6 minutes",
             brief: buildAdvisorPrompt(payload, b, validacion),
             returns: BlockerAdviceSchema,
-          }, advisorFallbacks(policy, modelToUse));
+          }, reservas);
           return normalizeAdvice(b, res);
         }),
       ),

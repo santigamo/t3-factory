@@ -127,6 +127,7 @@ describe("the review policy", () => {
     const strange = structuredClone(named) as any;
     strange.levels["1"].seats[0].fallbacks = [odd];
     expect(() => validatePolicy({ review: strange })).toThrow(/no sabe quién fabrica "who-knows-1"/);
+    expect(() => validatePolicy({ review: { ...named, security: { model: model("glm-9"), fallbacks: [odd] } } })).toThrow(/no sabe quién fabrica "who-knows-1"/);
     const fine = structuredClone(named) as any;
     fine.levels["1"].seats.push({ ...seat("dos"), model: model("kimi-9"), trial: true });
     validatePolicy({ review: { ...fine, checkMinors: true, secondOpinion: second({ max: 24 }) } });
@@ -368,6 +369,11 @@ describe("the stage", () => {
   test("the security reviewer can have somebody to take its place too", () => {
     expect(securitySeat({ security: { model: model("a"), fallbacks: [model("b")] } }, { nivel: 2 })!.seat.fallbacks).toEqual([model("b")]);
     expect(securitySeat({ security: { model: model("a") } }, { nivel: 2 })!.seat).not.toHaveProperty("fallbacks");
+    const s = setup();
+    roundPolicy(s, 0, { security: { model: model("a"), level: 0, fallbacks: [model("b")] } });
+    const { log, out } = drive(s.payload, (n) => (n === "revisor-seguridad" ? { outcome: "failed", reason: "quota" } : clean));
+    expect(log.map((l) => l.name)).toContain("reserva-revisor-seguridad");
+    expect(out).toMatchObject({ veredicto: "limpia", asientos: [{}, {}, { id: "seguridad", model: "b", sustituye: "a" }] });
   });
   test("a clean panel needs no verifier; a seat gets one retry and then counts as missing", () => {
     const { payload } = setup();
@@ -826,6 +832,10 @@ describe("what is kept to compare reviewers", () => {
     // Found by Gemini now: it is not Gemini who judges it.
     expect(one.record.segundaOpinion.map((x: any) => x.modelo.model)).toEqual(["gpt-9-astra"]);
     expect(reply("reserva2-revisor-uno").out.asientos[0]).toMatchObject({ model: "glm-9", ok: true, sustituye: "claude-opus-9" });
+    // What it did not read leaves the review with a hole, as with anybody.
+    const s = setup();
+    roundPolicy(s, 0, { ...JUDGE, ...o.more });
+    expect(drive(s.payload, (n) => (n === "revisor-uno" ? { outcome: "failed", reason: "quota" } : n === "reserva-revisor-uno" ? done({ hallazgos: [], sinRevisar: ["src/a.ts"] }) : clean)).out.veredicto).toBe("incompleta");
     const none = reply("nobody");
     expect(none.log.map((l) => l.name)).toEqual(["revisor-uno", "reserva-revisor-uno", "reserva2-revisor-uno", "revisor-dos"]);
     expect(none.out).toMatchObject({ veredicto: "incompleta", asientos: [{ model: "claude-opus-9", ok: false, error: "claude-opus-9: quota; gemini-9-neon: quota; glm-9: quota" }, {}] });

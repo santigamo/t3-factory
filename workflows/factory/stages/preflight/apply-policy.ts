@@ -357,9 +357,11 @@ export function resolveModel(role, risk = 1, overrides = {}, policy = {}, defaul
   return map[key] || DEFAULT_WORKERS[key] || DEFAULT_WORKERS["2"];
 }
 
-// Who takes the advisor's place when it does not answer, in order. Not the advisor itself, whoever it is in this run.
-export function advisorFallbacks(policy, advisor) {
-  return (policy?.models?.advisorFallbacks || []).filter((m) => m.model !== advisor.model);
+// The advisor of this run and who takes its place when it does not answer, in order (never itself). To be kept in a
+// step: a replay with another policy must neither ask somebody new nor sign an old answer with another name.
+export function advisorModels(payload, policy, defaultModels) {
+  const asesor = resolveModel("advisor", 2, payload, policy, defaultModels);
+  return { asesor, reservas: (policy?.models?.advisorFallbacks || []).filter((m) => m.model !== asesor.model) };
 }
 
 export function loadRepoPolicy(projectDir, overrides = {}) {
