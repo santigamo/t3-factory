@@ -424,6 +424,19 @@ describe("the stage", () => {
     expect(p).toContain("H9: OTHER");
     expect(p).not.toContain("SECRET");
   });
+  test("whoever checks reads the design as it was before the change, and where the data comes from", () => {
+    const { payload } = setup();
+    const { log } = drive(payload, (name) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [] }) : clean));
+    const brief = log.find((l) => l.name === "verificar-hallazgos-1")!.spec.brief;
+    const rule = (start: string) => brief.split("\n").find((l: string) => l.startsWith(`- ${start}`)) ?? "";
+    // The change could have written its own excuse: the design is read from the base commit.
+    expect(rule("El diseño:")).toContain(`show ${payload.checkout.baseSha}:<archivo>`);
+    expect(rule("El diseño:")).toContain("copia la frase en `motivo`");
+    expect(rule("El diseño:")).toContain("No sirven para eso un texto que este cambio añade o modifica");
+    expect(rule("El diseño:")).toContain("daño de `blocker`, es `confirmado` con `tocaDiseno: true`");
+    expect(rule("Los datos:")).toContain("Que sea raro o que hoy no pase no lo hace falso");
+    expect(rule("`falso`")).toContain("El diseño");
+  });
 });
 
 describe("what goes back to the Taller", () => {
