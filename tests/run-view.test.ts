@@ -294,6 +294,31 @@ describe("the steps a person reads", () => {
     expect(runStats(doubts, buildRunTrace(doubts, topology)).stages[0].rows.map((x: any) => x.label)).toEqual(["", " (reserva)", " (reserva 2)", " (reserva 3)"].map((t) => `Consultar al asesor, duda 1${t}`));
   });
 
+  test("nobody answered yet is not «nobody answered»: the run may ask another, or was cut there", () => {
+    const at = (stage: string, name: string, status: string, next: any[] = [], more: string[] = []) => {
+      const steps = [name, ...more].map((n) => agent(n, null, [turn()], { status: "failed" })).concat(next).map((s) => ({ ...s, childRunId: "s" }));
+      const lines = linesOf(runOf(steps, [child("s", stage, { status })], { status }), stage);
+      return lines.flatMap((l: any) => l.members).find((m: any) => m.id === name)!;
+    };
+    const both: [string, string, any][] = [
+      ["implementation", "asesorar-ampliacion", step("preguntar-ampliacion", true)],
+      ["review", "agrupar-menores", step("aplicar-decisiones", { arreglar: [] })],
+    ];
+    for (const [stage, name, next] of both) {
+      for (const status of ["running", "cancelled", "failed"]) {
+        const m = at(stage, name, status);
+        expect([name, m.status]).toEqual([name, status]);
+        expect(m.summary || "").not.toContain("sin respuesta");
+        // Once it went on, that is what happened, however the run ended.
+        const after = at(stage, name, status, [next]);
+        expect([after.status, after.summary]).toEqual(["completed", expect.stringContaining("sin respuesta")]);
+      }
+    }
+    expect(at("implementation", "asesorar-ampliacion", "cancelled", [], ["reserva-asesorar-ampliacion"]).status).toBe("cancelled");
+    // The question of another round says nothing of this one.
+    expect(at("implementation", "asesorar-ampliacion-2", "cancelled", [step("preguntar-ampliacion", true)]).status).toBe("cancelled");
+  });
+
   test("the words next to a name: the state only when the icon is not enough", () => {
     expect(stepOutcome({ status: "waiting", summary: "x" })).toBe("te espera");
     expect(stepOutcome({ status: "failed", summary: "falló bun test" })).toBe("falló bun test");

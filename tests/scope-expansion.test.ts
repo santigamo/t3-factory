@@ -3,6 +3,8 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { decode, StrictSchema } from "./schema-double.ts";
+import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { applyPolicy, hardStayClearOf, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { applyConflictDecisions } from "../workflows/factory/stages/preflight/workflow.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
@@ -181,7 +183,7 @@ describe("the widened plan", () => {
 });
 
 // Drives the real node with fakes: agents and waits answer from a script, steps run for real.
-function drive(r: any, { first, turns = [], advice = null, answer = null, extra = {} }: any) {
+function drive(r: any, { first, turns = [], advice = null, answer = null, extra = {}, saved = new Map() }: any) {
   const log: string[] = [];
   const op = (v: any) => ({ *[Symbol.iterator]() { return v; } }) as any;
   const Effect = {
@@ -200,12 +202,16 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
   const agent = { try: (name: string, spec: any) => (log.push(name), calls.push({ name, spec }), op(/asesorar/.test(name) ? (typeof advice === "function" ? advice(spec) : advice) : turn(spec))) };
   const T3 = {
     agent,
-    step: (name: string, _o: any, eff: any) => (log.push(name), op(JSON.parse(JSON.stringify(eff.run())))),
+    // Kept and read back through its schema, as T3 does; one already in `saved` is not run again.
+    step: (name: string, o: any, eff: any) => {
+      if (!saved.has(name)) log.push(name), saved.set(name, JSON.parse(JSON.stringify(eff.run())));
+      return op(decode(o.returns, saved.get(name), name));
+    },
     stop: (why: string) => ({ *[Symbol.iterator]() { throw new Error(`STOP ${why}`); } }),
     wait: (name: string) => (log.push(name), op(answer)),
   };
   const Option = { isNone: (x: any) => x === null };
-  const node = makeScopeExpansionNode({ T3, Effect, Option, Schema: {}, schemas: {}, defaultModels: {} });
+  const node = makeScopeExpansionNode({ T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: {} });
   const it = node({ project: r.dir, task: "t", politica: r.politica, ...extra }, { id: "run1" }, r.checkout, { outcome: "done", thread: { threadId: "th" }, value: first }, { rootRunId: "root1", iteration: 1, timeout: "25 minutes" });
   return { log, calls, out: () => it.next().value };
 }
@@ -236,8 +242,8 @@ describe("the round trip", () => {
     const model = (m: string) => ({ instanceId: "p", model: m });
     const policy = JSON.parse(fs.readFileSync(path.join(r.dir, ".t3/factory.policy.json"), "utf8"));
     r.write(".t3/factory.policy.json", JSON.stringify({ ...policy, models: { advisor: model("neon"), advisorFallbacks: [model("astra")] } }));
-    const run = (alive: string) => {
-      const d = drive(r, { first: ask("src/other.ts"), turns: [() => DONE], advice: (spec: any) => (spec.model.model === alive ? { outcome: "done", value: { decisiones: [{ path: "src/other.ts", veredicto: "consecuencia_directa", explicacion: "e" }] } } : { outcome: "failed", reason: "quota" }) });
+    const run = (alive: string, saved = new Map()) => {
+      const d = drive(r, { saved, first: ask("src/other.ts"), turns: [() => DONE], advice: (spec: any) => (spec.model.model === alive ? { outcome: "done", value: { decisiones: [{ path: "src/other.ts", veredicto: "consecuencia_directa", explicacion: "e" }] } } : { outcome: "failed", reason: "quota" }) });
       return { d, out: () => d.out(), names: () => d.calls.filter((c) => c.name.includes("asesorar")).map((c) => [c.name, c.spec.model.model]) };
     };
     const ok = run("astra");
@@ -247,6 +253,19 @@ describe("the round trip", () => {
     const none = run("nobody");
     expect(none.out).toThrow(/nadie respondió/);
     expect(none.names()).toHaveLength(2);
+    // A restart asks whom the run kept, whatever the policy says now; one from before they existed, only its advisor.
+    const saved = new Map();
+    run("astra", saved).out();
+    const kept = saved.get("juzgar-ampliacion");
+    r.write(".t3/factory.policy.json", JSON.stringify({ ...policy, models: { advisor: model("glm"), advisorFallbacks: [model("opus")] } }));
+    const again = run("astra", new Map([["juzgar-ampliacion", kept]]));
+    again.out();
+    expect(again.names().map(([, m]) => m)).toEqual(["neon", "astra"]);
+    const { reservas, ...older } = kept;
+    expect(reservas).toHaveLength(1);
+    const old = run("astra", new Map([["juzgar-ampliacion", older]]));
+    expect(old.out).toThrow(/nadie respondió/);
+    expect(old.names().map(([, m]) => m)).toEqual(["neon"]);
   });
   test("an automatic approval that outgrew its limits goes up after the edit", () => {
     const r = repo();

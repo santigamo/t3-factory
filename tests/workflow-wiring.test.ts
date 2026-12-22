@@ -140,6 +140,7 @@ describe("schemas declare the scope-widening fields", () => {
     const j = fields(s.ExpansionJudgementSchema);
     expect(Object.keys(fields(arg(j.items)))).toEqual(expect.arrayContaining(["diff", "motivo", "medida", "path", "razon", "via"]));
     expect(Object.keys(j)).toEqual(expect.arrayContaining(["asesor", "invalidas", "items"]));
+    optional(j.reservas);
     expect(Object.keys(fields(arg(fields(s.ExpansionAdviceSchema).decisiones)))).toEqual(expect.arrayContaining(["explicacion", "path", "veredicto"]));
     const review = fields(s.ExpansionReviewSchema);
     expect(review.accion.args[0]).toEqual(["ampliar", "parar"]);

@@ -127,16 +127,17 @@ export const reserveTag = (name) => {
   return m ? ` (reserva${m[1] ? ` ${m[1]}` : ""})` : "";
 };
 
-// Steps that close a group of agents: they show the group's state, times and turns.
+// Steps that close a group of agents: they show the group's state, times and turns. The run goes on without an
+// answer to an `optional` one, but only the step that comes `after` tells that it did.
 const FAN_OUT = {
   // One advisor per blocker: each turn is marked with its blocker.
   "advise-blockers": { re: /^advise-blocker-/, label: (n) => advisorLabel(n), empty: [] },
   "review-panel": { re: /^(?:revisor|reintento)-/, label: (n) => n.replace(/^revisor-/, "").replace(/^reintento-(.*)$/, "$1 (reintento)"), empty: null },
   "filter-findings": { re: /^(?:(?:re)?verificar-(?:hallazgos|arreglos)|segunda-opinion)-/, label: (n) => `${n.startsWith("segunda") ? "segunda opinión" : n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
   // It and its second try. The run goes on without its answer: that is not a failure of the run.
-  "agrupar-menores": { re: /^(?:re)?agrupar-menores$/, label: (n) => `menores${n.startsWith("re") ? " (reintento)" : ""}`, empty: null, optional: true },
+  "agrupar-menores": { re: /^(?:re)?agrupar-menores$/, label: (n) => `menores${n.startsWith("re") ? " (reintento)" : ""}`, empty: null, optional: true, after: /^aplicar-decisiones$/ },
   // The advisor or whoever took its place. When nobody answers a person decides, and the run goes on.
-  ...Object.fromEntries(["", "-2", "-3"].map((n) => [`asesorar-ampliacion${n}`, { re: new RegExp(`^asesorar-ampliacion${n}$`), label: () => "asesor", empty: null, optional: true }])),
+  ...Object.fromEntries(["", "-2", "-3"].map((n) => [`asesorar-ampliacion${n}`, { re: new RegExp(`^asesorar-ampliacion${n}$`), label: () => "asesor", empty: null, optional: true, after: new RegExp(`^(?:preguntar|aplicar)-ampliacion${n}$`) }])),
 };
 
 // The turns of a step with an agent. One whose turns nobody kept (T3 drops them, the provider thread is gone)
@@ -147,17 +148,18 @@ export function turnsOf(step) {
   return [{ status: step.status === "running" ? "running" : "completed", usageStatus: "unavailable", inputTokens: null, startedAt: step.startedAt, durationMs: step.durationMs }];
 }
 
-function fanOutStep(steps, stepId, { re, label, empty, optional }, over) {
+function fanOutStep(steps, stepId, { re, label, empty, optional, after }, over) {
   const subs = steps.filter((s) => re.test(withoutReserve(s.name)));
   const failed = (s) => s.status === "failed";
+  const allFailed = subs.length > 0 && subs.every(failed);
+  const wentOn = optional && steps.some((s) => after.test(s.name));
   const consolidated = optional
-    ? subs.findLast((s) => s.status === "completed") || (subs.length && subs.every(failed) ? { ...subs.at(-1), status: "completed", result: { sinRespuesta: true } } : subs.findLast((s) => !failed(s)) || null)
+    ? subs.findLast((s) => s.status === "completed") || (allFailed && wentOn ? { ...subs.at(-1), status: "completed", result: { sinRespuesta: true } } : subs.findLast((s) => !failed(s)) || null)
     : [...steps].reverse().find((s) => s.name === stepId) || null;
   if (subs.length === 0) return consolidated;
   const anyRunning = subs.some((s) => s.status === "running");
-  const allFailed = subs.every(failed);
-  // The run ended before the group closed: it was left open, whatever some of them did.
-  const status = anyRunning || (!consolidated && over) ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
+  // The run ended before the group closed, or somebody else may still be asked: it is open, whatever some of them did.
+  const status = anyRunning || (!consolidated && (over || optional)) ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
   const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
   const startMs = startTimes.length > 0 ? Math.min(...startTimes) : NaN;
   const endTimes = subs.map((s) => Date.parse(s.endedAt)).filter((n) => !Number.isNaN(n));
