@@ -675,11 +675,11 @@ describe("the stage with a round back", () => {
       uno: [finding(), finding({ titulo: "ACCEPTED" }), finding({ titulo: "LEFT" }), finding(), finding({ titulo: "DOWN" })],
       dos: [finding(), minor("X")],
       verdicts: [verdict("H1"), verdict("H2", { tocaDiseno: true }), verdict("H3", { tocaDiseno: true }), verdict("H4", { severidad: "minor" }), verdict("H5", { severidad: "minor", tocaDiseno: true }), verdict("H6", { severidad: "minor", duplicadoDe: "H4" })],
-      answer: { decisiones: [{ id: "H2", accion: "aceptar", nota: "SO BE IT" }, { id: "H3", accion: "dejar" }] },
+      answer: { decisiones: [{ id: "H2", accion: "aceptar", nota: "SO BE IT" }, { id: "H3", accion: "arreglar", nota: "KEEP THE API" }] },
       groups: same(["H4"]),
     });
     const [decided, asked] = r.asked[0].spec.brief.split("\nHALLAZGOS:");
-    for (const t of ["- H1: ", "- H2: ACCEPTED", "Decisión de la persona: SO BE IT", "- H3: LEFT", "- H5: DOWN"]) expect(decided).toContain(t);
+    for (const t of ["- H1: ", "- H2: ACCEPTED", "Decisión de la persona: SO BE IT", "- H3: LEFT", "Decisión de la persona: KEEP THE API", "- H5: DOWN"]) expect(decided).toContain(t);
     expect(decided).toContain("uno con 2 o más forma grupo");
     expect(JSON.parse(asked.split("\n\nDevuelve")[0]).map((h: any) => [h.id, h.revisores])).toEqual([["H7", 1], ["H4", 2]]);
     // Two saw it as serious and it came down to a local minor: it is already agreed on.
@@ -690,6 +690,7 @@ describe("the stage with a round back", () => {
     const dirty = minors({ ...over, onGroup: (s: any) => s.write("src/a.ts", "touched\n") });
     expect(dirty.out).toMatchObject({ veredicto: "incompleta", arbolIntacto: false, arreglar: [], menoresArreglar: [], confirmados: [{ id: "H1" }] });
     expect(dirty.art()).toMatchObject({ veredicto: "incompleta", arbolIntacto: false, arreglar: [] });
+    expect(minors({ ...over, onGroup: (s: any) => s.write("src/new.ts", "x\n") }).out.arreglar).toEqual([]);
     const moved = minors({ ...over, onGroup: (s: any) => execFileSync("git", ["commit", "-q", "--allow-empty", "-m", "x"], { cwd: s.dir }) });
     expect(moved.out.arreglar).toEqual([]);
     // With nothing to send, what a person decided stands: the reviewers had already read.

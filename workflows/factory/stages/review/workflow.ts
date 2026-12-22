@@ -267,7 +267,8 @@ export function defineReviewWorkflow(ctx) {
       let menoresArreglar = [];
       if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {
         // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
-        const decididos = [...decidido.confirmados, ...decidido.sinComprobar, ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
+        const notas = new Map(decidido.arreglar.map((a) => [a.id, a.nota]));
+        const decididos = [...[...decidido.confirmados, ...decidido.sinComprobar].map((h) => ({ ...h, nota: notas.get(h.id) })), ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
         const res = yield* askTwice("agrupar-menores", "reagrupar-menores", {
           project: payload.project,
           model: plan.verifier,
