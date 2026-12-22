@@ -241,8 +241,10 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "detectar-conflictos":
       if (!r) return null;
       if (!r.conflicts?.length) return r.error ? <p className="text-muted-foreground">{r.error}</p> : null;
+      const before = (((run.children || []).find((c) => c.workflow === "pre-check") || run).result?.revision?.decisiones || []).find((d) => d.id === "pr-conflict" && d.alLanzar);
       return (
         <ul className="flex flex-col gap-1.5">
+          {before && <li className="text-foreground">Decidido al lanzar: {before.respuesta}{before.nota ? `. ${before.nota}` : ""}</li>}
           {r.conflicts.map((c) => (
             <li key={c.number}>
               <span className="text-foreground">PR #{c.number} · {c.title}</span>
@@ -269,7 +271,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
               {a.ok !== false && !a.sustituida && <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>}
               {a.sustituida && a.opcionPropuesta && <div>Propuso: «{a.opcionPropuesta}»</div>}
               {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
-              {settled.some((d) => d.id === a.blockerId) && <div className="text-foreground">Se siguió esa opción sin preguntarte: el otro PR está aparcado.</div>}
+              {settled.some((d) => d.id === a.blockerId) && <div className="text-foreground">Se siguió esa opción sin preguntarte.</div>}
             </li>
           ))}
         </ul>
@@ -304,6 +306,12 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
       return (
         <div className="flex flex-col gap-3">
           {r.resumen && <p className="leading-relaxed text-foreground/90">{r.resumen}</p>}
+          {r.desvios?.length > 0 && (
+            <div>
+              <Label>En qué se apartó del plan</Label>
+              <Lines items={r.desvios.map((d) => `${d.plan ? `${d.plan} → ` : ""}${d.hecho}${d.motivo ? `. ${d.motivo}` : ""}`)} />
+            </div>
+          )}
           {r.pruebasEjecutadas?.length > 0 && (
             <div>
               <Label>Pruebas que ejecutó</Label>

@@ -26,6 +26,8 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, urlparse
 
+from prices import Prices
+
 HOST = os.environ.get("FACTORY_UI_HOST", "127.0.0.1")
 PORT = int(os.environ.get("FACTORY_UI_PORT", "4319"))
 # This server, plus the Vite dev server that proxies /api during `bun run dev`.
@@ -88,6 +90,7 @@ def preview_policy(project: str) -> dict[str, Any]:
         return {"ok": False, "error": str(exc)}
 TOPOLOGY_PATH = T3_HOME / "workflows" / "factory" / "topology.json"
 FACTORY_RUNS_DIR = T3_HOME / "factory-runs"
+PRICES = Prices(FACTORY_RUNS_DIR / "prices.json")
 try:
     # Lets the UI build `t3-thread://v2/<environmentId>/<threadId>` links to agent threads.
     ENVIRONMENT_ID = (T3_HOME / "userdata" / "environment-id").read_text("utf-8").strip() or None
@@ -1976,6 +1979,9 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
             except Exception as exc:
                 return self.send_json(HTTPStatus.INTERNAL_SERVER_ERROR, {"error": str(exc)})
 
+        if parsed.path == "/api/prices":
+            return self.send_json(HTTPStatus.OK, PRICES.get())
+
         if parsed.path == "/api/policy-preview":
             qs = parse_qs(parsed.query)
             project = (qs.get("project") or [""])[0].strip()
@@ -2238,6 +2244,7 @@ def freeze_after_cancel(run_id: str) -> dict[str, Any]:
 
 def main() -> None:
     server = ThreadingHTTPServer((HOST, PORT), FactoryUIHandler)
+    PRICES.refresh_if_old()
     print(f"Factory UI escuchando en http://{HOST}:{PORT}")
     print(f"SQLite (solo lectura): {DB_PATH}")
     print(f"T3 CLI: {T3_BIN}")

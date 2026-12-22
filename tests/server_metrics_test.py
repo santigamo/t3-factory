@@ -5,9 +5,11 @@ import importlib.util
 import json
 import pathlib
 import sqlite3
+import sys
 import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT / "apps/factory-ui"))
 spec = importlib.util.spec_from_file_location("factory_server", ROOT / "apps/factory-ui/server.py")
 server = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(server)

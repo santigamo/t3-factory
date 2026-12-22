@@ -2,7 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { costOf, fmtCost, priceOf, statsOf, turnCost } from "../apps/factory-ui/src/lib/cost.js";
+import { costOf, fmtCost, priceOf, setPrices, statsOf, turnCost } from "../apps/factory-ui/src/lib/cost.js";
 import { modelName } from "../apps/factory-ui/src/lib/format.js";
 import { buildRunTrace, displaySteps, modelLabel, runStats, stepElapsedMs, stepOutcome, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
 import { STEP_GROUPS, stepGroup, stepLabel } from "../apps/factory-ui/src/lib/runList.js";
@@ -10,6 +10,19 @@ import { STEP_GROUPS, stepGroup, stepLabel } from "../apps/factory-ui/src/lib/ru
 const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
 const at = (s: number) => new Date(Date.UTC(2026, 11, 20, 10, 0, s)).toISOString();
 const turn = (o: any = {}) => ({ model: "claude-opus-5-5", provider: "claudeAgent", status: "completed", usageStatus: "complete", startedAt: at(0), durationMs: 100_000, toolMs: 20_000, toolCalls: 3, errors: 1, inputTokens: 1_000_000, cachedInputTokens: 800_000, cacheCreationTokens: 150_000, outputTokens: 10_000, reasoningTokens: 4_000, contextUsed: 90_000, contextMax: 1_000_000, ...o });
+
+// As the server gives them (prices.py), under OpenRouter's names.
+const PRICES = {
+  "claude-opus-5.5": [{ fresh: 4, read: 0.2, write: 5, write1h: 8, output: 20 }],
+  "claude-opus-5": [{ fresh: 5, read: 0.5, write: 6.25, write1h: 10, output: 25 }],
+  "claude-sonnet-5.5": [{ fresh: 2, read: 0.1, write: 2.5, write1h: 4, output: 10 }],
+  "claude-haiku-4.5": [{ fresh: 1, read: 0.1, write: 1.25, write1h: 2, output: 5 }],
+  "gemini-4-neon": [{ fresh: 3, read: 0.15, output: 15 }, { fresh: 3, read: 0.15, output: 15, write: 3.75, from: "2027-01-12" }],
+  "gpt-6.3-astra": [{ fresh: 8, read: 0.4, write: 10, output: 40, longFrom: 272000 }],
+  "deepseek-v4.1-flash": [{ fresh: 0.13, read: 0.002, output: 0.59 }],
+  "by-the-hour": [{ fresh: 1, output: 2, varies: true }],
+};
+setPrices(PRICES);
 
 describe("what a turn costs", () => {
   test("new input, cache writes, cache reads and output, each at its own price", () => {
@@ -23,11 +36,18 @@ describe("what a turn costs", () => {
     for (const m of ["claude-opus-5-5", "claude-opus-5-5-high", "anthropic/claude-opus-5-5", "claude-opus-5-5[1m]"]) expect(priceOf(m)!.output).toBe(20);
     expect(priceOf("claude-haiku-4-5-20251001")!.output).toBe(5);
     expect(priceOf("claude-opus-5")!.output).toBe(25);
-    for (const m of ["claude-opus-6", "gemini-4", "opencode-go/deepseek-v4.1-flash", "", null]) expect(priceOf(m as any)).toBeNull();
+    expect(priceOf("opencode-go/deepseek-v4.1-flash")!.output).toBe(0.59);
+    for (const m of ["claude-opus-6", "gemini-4", "opencode-go/deepseek-v4.1-flash-fast", "", null]) expect(priceOf(m as any)).toBeNull();
   });
   test("a price that starts on a date leaves earlier runs alone", () => {
     expect(priceOf("gemini-4-neon-high", "2027-01-11T23:00:00Z")!.write).toBeUndefined();
     expect(priceOf("gemini-4-neon-high", "2027-01-12T00:00:00Z")!.write).toBe(3.75);
+  });
+  test("reading the cache is charged as input when it has no price of its own; no prices, no cost", () => {
+    expect(priceOf("by-the-hour")!.read).toBe(1);
+    setPrices(null);
+    expect(fmtCost(costOf([turn()]))).toBe("sin dato");
+    setPrices(PRICES);
   });
   test("nothing known is no cost, never zero", () => {
     for (const o of [{ inputTokens: null, usageStatus: "unavailable" }, { model: "who-knows" }, { modelOptions: "effort high, speed fast" }]) {
@@ -51,6 +71,7 @@ describe("what a turn costs", () => {
       // It charges for writing to the cache and the provider reported none.
       [turn({ cacheCreationTokens: 0 })],
       [turn({ model: "gpt-6.3-astra", cacheCreationTokens: 10, contextUsed: 300_000 })],
+      [turn({ model: "by-the-hour" })],
     ];
     for (const turns of floors) expect(fmtCost(costOf(turns))).toStartWith("≥ ");
     for (const t of [turn(), turn({ model: "gpt-6.3-astra", cacheCreationTokens: 10 }), turn({ model: "gemini-4-neon-high", cacheCreationTokens: 0 })]) expect(costOf([t])!.floor).toBe(false);

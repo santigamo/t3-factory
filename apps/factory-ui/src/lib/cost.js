@@ -1,50 +1,29 @@
 // What an agent turn would cost at API prices. With a subscription nobody pays this: it is a way to compare
-// steps and models. A turn without recorded usage, or a model without a price here, has no cost: never 0.
+// steps and models. A turn without recorded usage, or a model without a price, has no cost: never 0.
 //
-// USD per million tokens, read on 2026-12-22 from each provider's own page:
-//   Claude  https://platform.claude.com/docs/en/about-claude/pricing
-//   Gemini  https://aistudio.google.com/docs/pricing
-//   GPT     https://developers.openai.com/api/docs/pricing
-// `fresh` is input the cache did not have. `write` is storing it: Claude's agents keep it for an hour, which
-// costs twice the input (T3 does not say which kind it was). `from`: a price that starts on a date, so that
-// older runs keep theirs. `longFrom`: requests over that many tokens cost more, and only the turn is known.
-// Thinking is already inside `output` for the three.
-const p = (fresh, read, output, extra = {}) => ({ fresh, read, output, ...extra });
-const PRICES = {
-  "claude-fable-5-2": [p(8, 0.2, 40, { write: 16 })],
-  "claude-fable-5-1": [p(10, 0.25, 50, { write: 20 })],
-  "claude-opus-5-6": [p(4, 0.2, 20, { write: 8 })],
-  "claude-opus-5-5": [p(4, 0.2, 20, { write: 8 })],
-  "claude-opus-5": [p(5, 0.5, 25, { write: 10 })],
-  "claude-sonnet-5-6": [p(2, 0.1, 10, { write: 4 })],
-  "claude-sonnet-5-5": [p(2, 0.1, 10, { write: 4 })],
-  "claude-sonnet-5": [p(2, 0.2, 10, { write: 4 })],
-  "claude-haiku-5-5": [p(0.1, 0.01, 0.5, { write: 0.2, longFrom: 100_000 })],
-  "claude-haiku-4-5": [p(1, 0.1, 5, { write: 2 })],
-  "gemini-4-carbon": [p(4, 0.2, 20), p(4, 0.2, 20, { write: 5, from: "2027-01-12" })],
-  "gemini-4-neon": [p(3, 0.15, 15), p(3, 0.15, 15, { write: 3.75, from: "2027-01-12" })],
-  "gemini-helium": [p(1.5, 0.075, 7.5), p(1.5, 0.075, 7.5, { write: 1.875, from: "2027-01-12" })],
-  "gemini-4-hydrogen": [p(1.5, 0.075, 7.5), p(1.5, 0.075, 7.5, { write: 1.875, from: "2027-01-12" })],
-  "gpt-6.3-astra": [p(8, 0.4, 40, { write: 10, longFrom: 272_000 })],
-  "gpt-6.2-astra": [p(8, 0.4, 40, { write: 10, longFrom: 272_000 })],
-  "gpt-6-astra": [p(10, 1, 50, { write: 12.5, longFrom: 272_000 })],
-  "gpt-6.2-sol": [p(2, 0.1, 10, { write: 2.5, longFrom: 272_000 })],
-  "gpt-6.1-sol": [p(2, 0.1, 10, { write: 2.5, longFrom: 272_000 })],
-  "gpt-6-sol": [p(2, 0.2, 10, { write: 2.5, longFrom: 272_000 })],
-  "gpt-6.1-terra": [p(1, 0.05, 5, { write: 1.25, longFrom: 272_000 })],
-  "gpt-6-luna": [p(0.1, 0.01, 0.5, { write: 0.125, longFrom: 272_000 })],
-};
+// The prices are OpenRouter's, in USD per million tokens, with the day each one starts (server: prices.py).
+// `fresh` is input the cache did not have, `write` storing it. Claude's agents keep it for an hour, which costs
+// more than the five minutes of `write` (T3 does not say which it was). Thinking is already inside `output`.
+let prices = {};
+const key = (name) => name.toLowerCase().replaceAll(".", "-");
 
-// Some providers add the effort to the name (`gemini-4-neon-high`).
+export function setPrices(models) {
+  prices = Object.fromEntries(Object.entries(models || {}).map(([name, list]) => [key(name), list]));
+}
+
+// Some providers add the effort to the name (`gemini-4-neon-high`), a date or a mode.
 const EFFORT_RE = /-(?:minimal|low|medium|high|xhigh|max)$/;
 const VERSION_RE = /(?:-\d{8})?(?:\[[^\]]*\])?$/;
 
 export function priceOf(model, at = null) {
   const name = String(model || "").split("/").pop().replace(VERSION_RE, "");
-  const list = PRICES[name] || PRICES[name.replace(EFFORT_RE, "")];
+  if (!name) return null;
+  const list = prices[key(name)] || prices[key(name.replace(EFFORT_RE, ""))];
   if (!list) return null;
   const day = String(at || new Date().toISOString()).slice(0, 10);
-  return list.findLast((x) => !x.from || x.from <= day) || null;
+  const p = list.findLast((x) => !x.from || x.from <= day);
+  // Cache reads without a price of their own are charged as any other input.
+  return p ? { fresh: p.fresh, read: p.read ?? p.fresh, output: p.output, write: p.write1h ?? p.write, longFrom: p.longFrom, varies: p.varies } : null;
 }
 
 const isLive = (t) => t.usageStatus === "pending" || t.status === "running";
@@ -71,6 +50,8 @@ export function turnCost(t) {
     t.hasSubagents === true ||
     // It charges for filling the cache and the provider does not say how much it filled.
     (Boolean(price.write) && !tokens.write && tokens.fresh > 0) ||
+    // Long requests, or some hours, cost more: only the turn is known.
+    Boolean(price.varies) ||
     (Boolean(price.longFrom) && (t.contextUsed || 0) > price.longFrom);
   return { usd: KINDS.reduce((a, k) => a + parts[k], 0), floor, parts, price };
 }

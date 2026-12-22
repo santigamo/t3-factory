@@ -8,6 +8,7 @@
 import { makeSchemas } from "./factory/schemas.ts";
 import { archiveRun, freezeOnce } from "./factory/shared/archive.ts";
 import { wasPublished, writeFinalReport } from "./factory/shared/final.ts";
+import { foldDelivery, initialDelivery } from "./factory/shared/delivery.ts";
 import { formatFueraDeAlcance } from "./factory/shared/out-of-scope.ts";
 import { appendEventOnce, initRunTelemetry } from "./factory/shared/telemetry.ts";
 import { defineImplementationWorkflow } from "./factory/stages/implementation/workflow.ts";
@@ -114,9 +115,12 @@ T3.workflow(
 
     // 02 · Taller and 03 · Pruebas. The first round and the fix round after 04 go through here: `sfx`
     // keeps their stages apart in T3's journal. `politica` is the plan in force: the Taller may widen it.
-    const tallerYPruebas = ({ it, sfx = "", politica: plan, implExtra = {}, valExtra = {}, previa = null }) =>
+    const tallerYPruebas = ({ it, sfx = "", politica: plan, implExtra = {}, valExtra = {}, previa = null, entrega: antes = initialDelivery(pre.value.validacion?.pr) }) =>
       Effect.gen(function* () {
         let politica = plan;
+        // The PR's text in force: every pass of the Taller reads the last one and may correct it.
+        let entrega = antes;
+        const conTexto = () => ({ ...pre.value.validacion, ...(entrega.pr ? { pr: entrega.pr } : {}) });
         const event = sfx ? "factory.rework_failed" : "factory.stopped";
         const at = (stage, label) => ({ rootRunId, runId: run.id, stage: `${stage}${sfx}`, label, event });
         const implPayload = {
@@ -124,13 +128,14 @@ T3.workflow(
           task: payload.task,
           rootRunId,
           iteration: it,
-          validacion: pre.value.validacion,
+          validacion: conTexto(),
           revision: pre.value.revision,
           ...(payload.advisorModel ? { advisorModel: payload.advisorModel } : {}),
           ...implExtra,
         };
         let impl = yield* runStage(`implementation${sfx}`, implementation, { resumeWorktree: it > 1, ...implPayload, politica }, at("implementation", "Taller"));
-        if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica };
+        if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica, entrega };
+        entrega = foldDelivery(entrega, impl.value.worker);
         politica = impl.value.politica || politica;
         // The negative test of an earlier round is still in the worktree: keep it if this one forgot it.
         if (previa) impl = { ...impl, value: keepNegativeTest(impl.value, previa) };
@@ -145,12 +150,13 @@ T3.workflow(
           iteration: it,
           politica,
           implementation: implValue,
-          ...(pre.value.validacion?.pr ? { pr: pre.value.validacion.pr } : {}),
+          ...(entrega.pr ? { pr: entrega.pr } : {}),
+          ...(entrega.desvios.length || entrega.pruebas.length ? { entrega: { desvios: entrega.desvios, pruebas: entrega.pruebas } } : {}),
           ...(attempt > 1 ? { attempt } : {}),
           ...valExtra,
         });
         let val = yield* runStage(`validation${sfx}`, validation, valPayload(impl.value, 1), at("validation", "Pruebas"));
-        if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, checkout: impl.value.checkout };
+        if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, entrega, checkout: impl.value.checkout };
 
         // A check failed twice: back to the Taller once, in the same worktree, with the check's log, and
         // Pruebas again. Nothing was published yet (checks run before draft-pr).
@@ -165,10 +171,11 @@ T3.workflow(
           impl = yield* runStage(
             `implementation-fix${sfx}`,
             implementation,
-            { ...implPayload, politica, resumeWorktree: true, attempt: 2, findings: [...(implExtra.findings || []), checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })] },
+            { ...implPayload, validacion: conTexto(), politica, resumeWorktree: true, attempt: 2, findings: [...(implExtra.findings || []), checksFixFinding(val.value.arreglar, { ampliar: Boolean(politica.scopeExpansion) })] },
             at("implementation", "Taller (arreglo de checks)"),
           );
-          if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica, checkout: first.checkout, arregloChecks };
+          if (!impl.ok) return { ok: false, stage: "implementation", reason: impl.reason, politica, entrega, checkout: first.checkout, arregloChecks };
+          entrega = foldDelivery(entrega, impl.value.worker);
           politica = impl.value.politica || politica;
           impl = { ...impl, value: keepNegativeTest(impl.value, first) };
           yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:archived:implementation-fix${sfx}`, event: "implementation.archived" });
@@ -178,11 +185,11 @@ T3.workflow(
           if (ajeno) arregloChecks = { ...arregloChecks, ajeno: true };
           const ajenoPayload = ajeno ? { ajeno: { command: arregloChecks.command, fingerprint: firstFingerprint } } : {};
           val = yield* runStage(`validation-fix${sfx}`, validation, { ...valPayload(impl.value, 2), ...ajenoPayload }, at("validation", "Pruebas (tras el arreglo)"));
-          if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, checkout: impl.value.checkout, arregloChecks };
+          if (!val.ok) return { ok: false, stage: "validation", reason: val.reason, politica, entrega, checkout: impl.value.checkout, arregloChecks };
           // Said "not my doing" but changed the worktree anyway: the report says what happened, not what it claimed.
           if (ajeno && val.value.fingerprintAfter !== firstFingerprint) arregloChecks = { ...arregloChecks, ajeno: false, tocoWorktree: true };
         }
-        return { ok: true, impl: impl.value, val: val.value, politica, arregloChecks };
+        return { ok: true, impl: impl.value, val: val.value, politica, entrega, arregloChecks };
       });
 
     // 04 · Inspección: reads what was published and changes nothing. Open findings block the merge.
@@ -216,6 +223,7 @@ T3.workflow(
       checkout: r.impl?.checkout || r.checkout,
       ...(r.val ? { validation: r.val } : {}),
       arregloChecks: r.arregloChecks || null,
+      entrega: r.entrega || null,
     });
 
     let ronda = yield* tallerYPruebas({ it: iteration, politica: pre.value.politica });
@@ -242,6 +250,7 @@ T3.workflow(
           sfx: "-r2",
           politica: ronda.politica,
           previa: ronda.impl,
+          entrega: ronda.entrega,
           implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha)] },
           valExtra: { diffBase: ronda.impl.checkout.baseSha, expectedHead: anterior.commitSha, prPrevio: { number: anterior.prNumber, url: anterior.prUrl, ...(anterior.bodySha ? { bodySha: anterior.bodySha } : {}) } },
         });
@@ -271,7 +280,7 @@ T3.workflow(
         }
       }
     }
-    const { impl, val, politica, arregloChecks } = ronda;
+    const { impl, val, politica, entrega, arregloChecks } = ronda;
     // The run is about its PR: link it so T3 shows it on the run.
     if (val.publish?.prUrl && typeof T3.subject === "function") yield* T3.subject(val.publish.prUrl);
 
@@ -285,7 +294,7 @@ T3.workflow(
       }),
     );
     const final = yield* Effect.sync(() =>
-      writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta }),
+      writeFinalReport({ rootRunId, iteration: it, estado: val.status, preflight: { ...pre.value, politica }, checkout: impl.checkout, validation: val, arregloChecks, inspeccion, vuelta, entrega }),
     );
     yield* archiveAtClose(rootRunId, run.id, "completed");
 

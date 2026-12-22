@@ -62,6 +62,13 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     prPrevio: Schema.optional(Schema.Struct({ number: Schema.NullOr(Schema.Number), url: Schema.optional(Schema.NullOr(Schema.String)), bodySha: Schema.optional(Schema.String) })),
     // Tech Lead's PR title and summary (absent in runs from before draft-pr).
     pr: Schema.optional(shared.PrTextSchema),
+    // Where the Taller left the plan and what it ran, for the PR's body.
+    entrega: Schema.optional(
+      Schema.Struct({
+        desvios: Schema.Array(Schema.Struct({ plan: Schema.String, hecho: Schema.String, motivo: Schema.String })),
+        pruebas: Schema.Array(Schema.String),
+      }),
+    ),
     // 2 for the run of Pruebas after the Taller fixed a failed check (artifacts of the first stay).
     attempt: Schema.optional(Schema.Number),
     // The Taller judged this failed check not its change's doing, on this worktree: if the same check

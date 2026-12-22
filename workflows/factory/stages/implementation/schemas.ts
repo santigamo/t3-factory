@@ -16,6 +16,14 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
     // On a fix pass: the failed check is not this change's doing (nothing was changed; why is in resumen).
     checkAjeno: Schema.optional(Schema.Boolean),
     ampliaciones: Schema.optional(Schema.Array(Schema.Struct({ path: Schema.String, motivo: Schema.String, diff: Schema.String }))),
+    // Where the work left the plan, and the parts of the PR text that stopped being true, rewritten.
+    desvios: Schema.optional(Schema.Array(Schema.Struct({ plan: Schema.String, hecho: Schema.String, motivo: Schema.String }))),
+    pr: Schema.optional(
+      Schema.Struct({
+        resumen: Schema.optional(Schema.String),
+        secciones: Schema.optional(Schema.Array(Schema.Struct({ titulo: Schema.String, texto: Schema.String }))),
+      }),
+    ),
   });
 
   const ViaSchema = Schema.Literals(["juez", "asesor", "humano"]);

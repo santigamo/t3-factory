@@ -1,6 +1,6 @@
 // Deterministic lint of the Tech Lead handoff (0 tokens).
 import { MAX_PARTES, MOTIVO_IDS } from "../../shared/out-of-scope.ts";
-import { PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS, visibleLines } from "../../shared/pr-template.ts";
+import { hasHeading, PR_SECTION_MAX_CHARS, PR_SECTIONS_MAX_CHARS, PR_SUMMARY_MAX_CHARS } from "../../shared/pr-template.ts";
 import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -238,7 +238,7 @@ export function verifyPr(validacion, policy = {}) {
     }
   }
   if (!resumen) errores.push("pr.resumen vacío.");
-  else if (resumen.length > 600) errores.push(`pr.resumen demasiado largo (${resumen.length} > 600 caracteres).`);
+  else if (resumen.length > PR_SUMMARY_MAX_CHARS) errores.push(`pr.resumen demasiado largo (${resumen.length} > ${PR_SUMMARY_MAX_CHARS} caracteres).`);
   const leaks = [...textFindings(titulo, "pr.titulo", { prose: true }), ...textFindings(resumen, "pr.resumen", { prose: true })];
   const spec = policy?.prTemplateSpec;
   if (spec) errores.push(...verifyPrSections(pr, spec, leaks));
@@ -264,7 +264,7 @@ export function verifyPrSections(pr, spec, leaks = []) {
     total += texto.length;
     if (!texto) errores.push(`pr.secciones "${titulo}": texto vacío.`);
     else if (texto.length > PR_SECTION_MAX_CHARS + 100) errores.push(`pr.secciones "${titulo}": demasiado largo (${texto.length} > ${PR_SECTION_MAX_CHARS} caracteres).`);
-    if (visibleLines(texto).some((l) => /^ {0,3}#{1,2}\s/.test(l))) errores.push(`pr.secciones "${titulo}": no puede llevar encabezados \`#\` ni \`##\` dentro.`);
+    if (hasHeading(texto)) errores.push(`pr.secciones "${titulo}": no puede llevar encabezados \`#\` ni \`##\` dentro.`);
     leaks.push(...textFindings(texto, `pr.secciones "${titulo}"`, { prose: true }));
   }
   if (total > PR_SECTIONS_MAX_CHARS + 200) errores.push(`pr.secciones demasiado largas en total (${total} > ${PR_SECTIONS_MAX_CHARS} caracteres).`);

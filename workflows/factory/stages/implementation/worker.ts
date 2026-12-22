@@ -1,4 +1,19 @@
 // Stage 02 worker agent: executes the approved task inside the isolated worktree.
+import { PR_SECTION_MAX_CHARS, PR_SUMMARY_MAX_CHARS } from "../../shared/pr-template.ts";
+
+// The PR text was written with the plan, before the work: only who does the work knows if it is still true.
+function prBlock(pr) {
+  if (!pr?.resumen) return "";
+  const { resumen, secciones } = pr;
+  return (
+    "DESCRIPCIÓN DEL PR (se escribió con el plan, antes de implementar):\n" +
+    `${JSON.stringify({ resumen, ...(secciones?.length ? { secciones } : {}) }, null, 1)}\n` +
+    "Al terminar, compárala con lo que has hecho de verdad:\n" +
+    `- Si algo ya no es cierto (un enfoque que cambiaste, una cifra, cuántas veces probaste algo), devuelve en \`pr\` solo lo que hay que corregir, entero y en su mismo idioma: \`resumen\` (máximo ${PR_SUMMARY_MAX_CHARS} caracteres)${secciones?.length ? ` y \`secciones\`, cada una con su \`titulo\` exacto y su \`texto\` (máximo ${PR_SECTION_MAX_CHARS} caracteres, sin encabezados)` : ""}. Si todo sigue siendo cierto, no devuelvas \`pr\`.\n` +
+    "- En `desvios`, cada punto en que te apartaste del plan, de un default o de una nota del Tech Lead: `plan` (qué decía), `hecho` (qué hiciste) y `motivo`, una frase cada uno y en ese mismo idioma. Sin desvíos, `[]`.\n" +
+    "- Se publica tal cual: nada de rutas de esta máquina, secretos ni datos de clientes.\n\n"
+  );
+}
 export function buildWorkerPrompt(payload, checkout) {
   const { task, politica, validacion, revision } = payload;
   const decLines = revision?.decisiones?.length
@@ -55,6 +70,7 @@ export function buildWorkerPrompt(payload, checkout) {
     `DECISIONES HUMANAS:\n${decLines}\n\n` +
     `DEFAULTS CONFIRMABLES:\n${confLines}\n\n` +
     `NOTAS DEL TECH LEAD:\n${notaLines}${hintLines}${findingsBlock}\n\n` +
+    prBlock(validacion.pr) +
     "Devuelve únicamente el objeto JSON estructurado solicitado."
   );
 }

@@ -75,15 +75,18 @@ export function prepareWorktree(projectDir, politica, ownerKey, options = {}) {
     };
   }
 
-  if (refExists(projectDir, `refs/heads/${branch}`)) {
-    throw new Error(`La rama "${branch}" ya existe en local; abortando para no sobrescribir trabajo previo.`);
+  // The same task may have run as `feat/` and come back as `fix/` (or the other way): still the same work.
+  const names = [branch];
+  const twin = branch.replace(/^(feat|fix)\//, (_, p) => (p === "feat" ? "fix/" : "feat/"));
+  if (politica.kind !== "review-fixes" && twin !== branch) names.push(twin);
+  for (const name of names) {
+    if (refExists(projectDir, `refs/heads/${name}`)) throw new Error(`La rama "${name}" ya existe en local; abortando para no sobrescribir trabajo previo.`);
   }
   // The run ends pushing this branch: fail now, not after the whole Taller, if origin already has it.
   if ((politica.forge || "github") === "github" && politica.kind !== "review-fixes") {
-    const remote = gitTry(projectDir, ["ls-remote", "origin", `refs/heads/${branch}`], 20000);
-    if (remote.ok && remote.stdout.trim()) {
-      throw new Error(`La rama "${branch}" ya existe en origin; abortando para no publicar encima de otro trabajo.`);
-    }
+    const remote = gitTry(projectDir, ["ls-remote", "origin", ...names.map((n) => `refs/heads/${n}`)], 20000);
+    const there = remote.ok && names.find((n) => remote.stdout.includes(`refs/heads/${n}`));
+    if (there) throw new Error(`La rama "${there}" ya existe en origin; abortando para no publicar encima de otro trabajo.`);
   }
 
   const baseSha =

@@ -69,7 +69,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null, entrega = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -78,6 +78,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     respuesta: d.respuesta,
     propia: Boolean(d.personalizada),
     nota: d.nota || null,
+    ...(d.alLanzar ? { alLanzar: true } : {}),
   }));
   const publish = validation?.publish || pr;
   const ciResult = validation?.ci || ci;
@@ -139,7 +140,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     senales: {
       // null, not false, for runs from before the field existed.
       planCorregido: typeof preflight?.planCorregido === "boolean" ? preflight.planCorregido : null,
-      revisionHumana: preflight ? Boolean(preflight.revision) : null,
+      // Somebody was interrupted: a decision that came with the launch interrupts nobody.
+      revisionHumana: preflight ? Boolean(preflight.revision && !preflight.revision.alLanzar) : null,
       bloqueantes: preflight ? (preflight.validacion?.bloqueantes || []).length : null,
       respuestasPropias: decisiones.filter((d) => d.propia).length,
       checksLocalesOk: checksOk,
@@ -179,11 +181,13 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,
-    // What the advisor settled without asking anyone: a parked PR on the same files.
+    // Where the work left the plan, as the Taller tells it (null: it stopped before, or an older run).
+    desvios: entrega?.desvios ?? null,
+    // What the advisor settled without asking anyone: another PR on the same files.
     decisionesAsesor: preflight?.decisionesAsesor || [],
     // The cleanup before the checks (null: the policy has none or the run stopped before it).
     limpieza: limpieza ? { estado: limpieza.estado, motivo: limpieza.motivo ?? null, archivos: limpieza.archivos || [], resumen: limpieza.resumen ?? null } : null,
-    avisos: validation?.avisos || [],
+    avisos: [...(validation?.avisos || []), ...(entrega?.avisos || [])],
   };
 }
 

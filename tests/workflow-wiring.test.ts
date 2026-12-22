@@ -471,6 +471,45 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(finalOf(home).ampliaciones.map((e: any) => e.path)).toEqual([LIST, "src/other.ts"]);
     expect(finalOf(home).senales.ampliaciones).toBe(2);
   });
+  test("the PR text follows the work: each pass corrects the last one, and the report says what changed", async () => {
+    const pr = { titulo: "fix: a", resumen: "PLAN", secciones: [{ titulo: "Why", texto: "W" }, { titulo: "Decision", texto: "200 ms" }], seccionChecks: "Why" };
+    const withPr = { ...pre, value: { ...pre.value, validacion: { veredicto: "implementar", bloqueantes: [], confirmables: [], notas: [], fuentesConsultadas: [], pr } } };
+    const says = (worker: any) => ({ outcome: "completed", value: { ...impl().value, worker: { ...DONE, pruebasEjecutadas: [], ...worker } } });
+    const first = { desvios: [{ plan: "200 ms", hecho: "wait for the event", motivo: "1 in 3 failed" }], pruebasEjecutadas: ["bun test a (5 times)"], pr: { secciones: [{ titulo: "Decision", texto: "waits for the event" }] } };
+    const { home, out } = await go({
+      "pre-check": withPr, implementation: says(first), validation: checksFailed,
+      "implementation-fix": says({ pruebasEjecutadas: ["bun test b"], pr: { resumen: "DONE", secciones: [{ titulo: "Nope", texto: "x" }] } }), "validation-fix": green,
+    });
+    await out;
+    expect(payloadOf("implementation").validacion.pr).toEqual(pr);
+    const v1 = payloadOf("validation");
+    expect(v1.pr).toEqual({ ...pr, secciones: [pr.secciones[0], { titulo: "Decision", texto: "waits for the event" }] });
+    expect(v1.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)"] });
+    expect(payloadOf("implementation-fix").validacion.pr).toEqual(v1.pr);
+    const v2 = payloadOf("validation-fix");
+    expect(v2.pr).toEqual({ ...v1.pr, resumen: "DONE" });
+    expect(v2.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)", "bun test b"] });
+    expect(undeclared((makeSchemas(StrictSchema) as any).ValidationPayloadSchema, v2)).toEqual([]);
+    expect(finalOf(home).desvios).toEqual(first.desvios);
+    expect(finalOf(home).avisos.join()).toMatch(/Nope.*esa sección no existe/);
+  });
+  test("the round back starts from the text the first one left, and keeps what it changed", async () => {
+    const pr = { titulo: "t", resumen: "PLAN" };
+    const says = (worker: any) => ({ outcome: "completed", value: { ...impl().value, worker: { ...DONE, pruebasEjecutadas: [], ...worker } } });
+    const d = (hecho: string) => ({ plan: "p", hecho, motivo: "m" });
+    const withPr = { ...pre, value: { ...pre.value, politica: { ...P0, inspeccion: true }, validacion: { pr } } };
+    const { home, out } = await go({ ...upTo04, "pre-check": withPr, implementation: says({ pr: { resumen: "ONE" }, desvios: [d("1")] }), "implementation-r2": says({ desvios: [d("2")] }), "validation-r2": green2, "review-r2": clean2 });
+    await out;
+    expect(payloadOf("implementation-r2").validacion.pr.resumen).toBe("ONE");
+    expect(payloadOf("validation-r2")).toMatchObject({ pr: { resumen: "ONE" }, entrega: { desvios: [d("1"), d("2")] } });
+    expect(finalOf(home).desvios).toEqual([d("1"), d("2")]);
+  });
+  test("a run stopped in Pruebas still tells where it left the plan", async () => {
+    const d = [{ plan: "a", hecho: "b", motivo: "c" }];
+    const { home, out } = await go({ "pre-check": pre, implementation: { outcome: "completed", value: { ...impl().value, worker: { ...DONE, desvios: d } } }, validation: { outcome: "failed", reason: "x" } });
+    await expect(out).rejects.toThrow();
+    expect(finalOf(home).desvios).toEqual(d);
+  });
   test("a stage that did not widen leaves the plan as it was", async () => {
     const { out } = await go({ "pre-check": pre, implementation: impl(), validation: green });
     await out;
@@ -571,6 +610,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(i2).toMatchObject({ iteration: 2, resumeWorktree: true, politica: PI, advisorModel: ADVISOR });
     for (const s of ["ESC-H1", "ESC-H3", "NOTA", C1]) expect(i2.findings[0]).toContain(s);
     expect(i2.findings[0]).not.toContain("ESC-H2");
+    expect(payloadOf("validation-r2").pr).toEqual(payloadOf("validation").pr);
     expect(payloadOf("validation-r2")).toMatchObject({ iteration: 2, diffBase: checkout.baseSha, expectedHead: C1, prPrevio: { number: 5, url: "https://github.com/o/r/pull/5", bodySha: "hash1" }, politica: widen(PI, LIST) });
     const r2 = payloadOf("review-r2");
     expect(r2).toMatchObject({ iteration: 2, publish: { commitSha: C2 }, segunda: { commitAnterior: C1, nivel: 1, confirmados: [{ id: "H2" }], sinComprobar: [], aceptados: [{ id: "H4" }] } });

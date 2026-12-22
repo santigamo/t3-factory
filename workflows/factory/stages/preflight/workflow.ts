@@ -115,14 +115,36 @@ export function reviewBlockers(techLeadBlockers, conflictosPr) {
   return bloqueantes;
 }
 
-// A parked PR on the same files is not worth interrupting anyone when it is the only doubt and the advisor
-// is sure that both can go on. Anything less than that is asked. null: ask.
-export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias }) {
+// What the person launching the run already decided about the PRs on the same files. It holds only for the PRs
+// they named: one more, and it is asked. [] when there is nothing to apply.
+export function decidedAtLaunch(previas, conflictosPr) {
+  const prs = conflictosPr.status === "conflict" ? conflictosPr.conflicts.map((c) => c.number) : [];
+  const d = (previas || []).findLast((p) => p.id === "pr-conflict" && prs.length > 0 && prs.every((n) => p.prs.includes(n)));
+  // Stacking is on one branch.
+  if (!d || (d.opcion === "stack" && prs.length > 1)) return [];
+  return [
+    {
+      id: d.id,
+      pregunta: `Otros PR abiertos cambian los mismos archivos (${prs.map((n) => `#${n}`).join(", ")}). ¿Cómo seguimos?`,
+      respuesta: PR_CONFLICT_OPTIONS.find((o) => o.id === d.opcion).label,
+      optionId: d.opcion,
+      nota: d.nota || "",
+      alLanzar: true,
+    },
+  ];
+}
+
+// A PR on the same files is not worth interrupting anyone when it is the only doubt and the advisor is sure
+// that both can go on: a parked one, or any other if the policy says so (`activePrConflicts: "advisor"`) and
+// the advisor also sees no reason to ask. Anything less than that is asked. null: ask.
+export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, activos = false }) {
   if (veredicto !== "implementar" || bloqueantes.length !== 1 || bloqueantes[0].id !== "pr-conflict") return null;
-  if (!conflictosPr.conflicts.length || !conflictosPr.conflicts.every((c) => c.parked === true)) return null;
+  const parked = conflictosPr.conflicts.every((c) => c.parked === true);
+  if (!conflictosPr.conflicts.length || (!parked && !activos)) return null;
   const a = asesorias.find((x) => x.blockerId === "pr-conflict");
   const parallel = PR_CONFLICT_OPTIONS.find((o) => o.id === "parallel");
   if (!a || a.ok !== true || a.sustituida || a.confianza !== "alta" || a.opcionRecomendada !== parallel.label) return null;
+  if (!parked && a.veredicto !== "sobrebloqueo") return null;
   return { id: "pr-conflict", optionId: parallel.id, respuesta: parallel.label, explicacion: a.explicacion, prs: conflictosPr.conflicts.map((c) => c.number) };
 }
 
@@ -355,11 +377,12 @@ export function definePreflightWorkflow(ctx) {
       );
 
       const { veredicto, confirmables, notas, fuentesConsultadas } = validacion.value;
-      let bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr);
+      const previas = decidedAtLaunch(payload.decisionesPrevias, conflictosPr);
+      let bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr).filter((b) => !previas.some((p) => p.id === b.id));
 
       // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
       const asesorias = bloqueantes.length > 0 ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy) : [];
-      const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias });
+      const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, activos: repoPolicy.activePrConflicts === "advisor" });
       if (resuelto) bloqueantes = [];
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
       yield* Effect.sync(() => {
@@ -382,7 +405,12 @@ export function definePreflightWorkflow(ctx) {
         yield* Effect.sync(() => writeArtifact(rootRunId, "blockers.json", bloqueantes));
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:preflight.archived`, event: "preflight.archived" });
       }
-      const revision = requiereRevision ? yield* humanReview(bloqueantes) : null;
+      const respondida = requiereRevision ? yield* humanReview(bloqueantes) : null;
+      // An answer to the same question given now replaces the one given at launch.
+      const vigentes = previas.filter((p) => !respondida?.decisiones.some((d) => d.id === p.id));
+      const revision = vigentes.length
+        ? { ...(respondida || { accion: "implementar", alLanzar: true }), decisiones: [...vigentes, ...(respondida?.decisiones || [])] }
+        : respondida;
       if (revision) {
         yield* Effect.sync(() => {
           writeArtifact(rootRunId, "revision.json", revision);
@@ -431,7 +459,7 @@ export function definePreflightWorkflow(ctx) {
           bloqueantes,
           confirmables,
           notas: resuelto
-            ? [...notas, ...conflictosPr.conflicts.map((c) => `El PR #${c.number}, un borrador aparcado, también cambia ${c.overlappingPaths.join(", ")}. Los dos siguen en paralelo: toca ahí solo lo que pide la tarea.`)]
+            ? [...notas, ...conflictosPr.conflicts.map((c) => `El PR #${c.number}, ${c.parked ? "un borrador aparcado" : "abierto y en marcha"}, también cambia ${c.overlappingPaths.join(", ")}. Los dos siguen en paralelo: toca ahí solo lo que pide la tarea.`)]
             : notas,
           fuentesConsultadas,
           ...(validacion.value.pr ? { pr: prForPublish(validacion.value.pr, Boolean(repoPolicy.prTemplateSpec)) } : {}),

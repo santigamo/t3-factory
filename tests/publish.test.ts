@@ -265,6 +265,11 @@ describe("prepare-worktree", () => {
     git("push", "-q", "--no-verify", "origin", "main:refs/heads/feat/taken");
     const wtRoot = tmp("t3f-wt-");
     expect(() => prepareWorktree(repo, { branch: "feat/taken", baseBranch: "main" }, "run-9", { worktreesRoot: wtRoot, skipInstall: true })).toThrow(/ya existe en origin/);
+    // The same task under the other prefix is the same work, unless it is meant to fix that PR.
+    const twin = (over = {}) => prepareWorktree(repo, { branch: "fix/taken", baseBranch: "main", ...over }, "run-8", { worktreesRoot: wtRoot, skipInstall: true });
+    expect(() => twin()).toThrow(/"feat\/taken" ya existe en origin/);
+    execFileSync("git", ["branch", "feat/taken"], { cwd: repo });
+    expect(() => twin({ kind: "review-fixes" })).not.toThrow();
     expect(() => prepareWorktree(repo, { branch: "feat/free", baseBranch: "main" }, "run-9", { worktreesRoot: wtRoot, skipInstall: true })).not.toThrow();
   });
 });

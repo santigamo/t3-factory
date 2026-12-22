@@ -354,6 +354,7 @@ export function defineValidationWorkflow(ctx) {
               secciones: prText.secciones || null,
               seccionChecks: prText.seccionChecks || null,
               ampliaciones: politica.scopeExpansions || [],
+              entrega: payload.entrega || null,
             });
             const onTop = expectedHead || diffBase;
             const previo = payload.prPrevio?.number || null;

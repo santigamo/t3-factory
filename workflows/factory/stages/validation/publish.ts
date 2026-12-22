@@ -4,6 +4,7 @@
 // are reused. Repo hooks never run here: the repo's own checks already ran in `checks`, and hooks
 // (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
 import { execFileSync } from "node:child_process";
+import { deliveryBlocks } from "../../shared/delivery.ts";
 import { buildTemplateBody } from "../../shared/pr-template.ts";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -233,7 +234,7 @@ export function ensureDraftPr({ branch, base, commitSha, title, body, gh, remote
 
 // What the PR says. The repo may be public: no task text, tracker ids, decisions or notes, only the
 // Tech Lead's public summary, the files and what was checked.
-export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration, secciones = null, seccionChecks = null, ampliaciones = [] }) {
+export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus, riskLevel, rootRunId, iteration, secciones = null, seccionChecks = null, ampliaciones = [], entrega = null }) {
   const files = changedPaths.slice(0, 60).map((p) => `- \`${p}\``);
   if (changedPaths.length > 60) files.push(`- … ${changedPaths.length - 60} more`);
   const checkLines = (checks?.results || []).map(
@@ -253,7 +254,8 @@ export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus,
   const widenedBlock = widened.length ? `**Added to the plan during the work**\n\n${widened.join("\n")}` : "";
   // The repo's own template (policy `prTemplate: true`): its sections as the Tech Lead filled them.
   if (Array.isArray(secciones) && secciones.length > 0) {
-    return buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer: [widenedBlock, footer].filter(Boolean).join("\n\n") });
+    const { desvios, pruebas } = deliveryBlocks(entrega || {});
+    return buildTemplateBody({ secciones, seccionChecks, checkLines, negative, tests: pruebas, footer: [desvios, widenedBlock, footer].filter(Boolean).join("\n\n") });
   }
   return [
     String(summary || "").trim(),

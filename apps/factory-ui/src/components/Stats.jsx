@@ -1,7 +1,7 @@
-import React from "react";
+import React, { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { fmtContext, fmtNum, fmtPct, turnRows } from "@/lib/format.js";
-import { fmtCost, fmtUsd } from "@/lib/cost.js";
+import { fmtCost, fmtUsd, setPrices } from "@/lib/cost.js";
 import { fmtDuration } from "@/lib/runList.js";
 import { modelLabel } from "@/lib/runDetail.js";
 
@@ -138,7 +138,7 @@ function cells(s) {
 }
 
 // Where the run's time and money went, a row per step with an agent.
-export function RunStats({ stats, stageMs }) {
+export function RunStats({ stats, stageMs, note }) {
   const { stages, total } = stats;
   if (!stages.length) return <p className="text-sm text-muted-foreground">Aún no ha trabajado ningún agente.</p>;
   const top = Math.max(0, ...stages.flatMap((s) => s.rows.map((r) => r.stats?.cost?.usd || 0)));
@@ -216,7 +216,7 @@ export function RunStats({ stats, stageMs }) {
         </table>
       </div>
       <p>
-        {COST_NOTE}
+        {note}
         {total?.incomplete && " Algún proveedor no registró todos los tokens."}
         {total?.cost?.floor && " «≥»: costó al menos eso."}
         {" Los pasos en paralelo suman más tiempo que su etapa."}
@@ -225,4 +225,33 @@ export function RunStats({ stats, stageMs }) {
   );
 }
 
-export const COST_NOTE = "Coste a precio de API: con suscripción no se paga aparte.";
+// Prices come once from the server, which keeps them a day. `version` changes when they do, for who memoizes.
+export function usePrices() {
+  const [state, setState] = useState({ version: 0, at: null });
+  useEffect(() => {
+    let alive = true;
+    let timer = null;
+    const load = (triesLeft) =>
+      fetch("/api/prices")
+        .then((r) => (r.ok ? r.json() : null))
+        .then((d) => {
+          if (!alive || !d) return;
+          setPrices(d.models);
+          setState((s) => ({ version: s.version + 1, at: d.fetchedAt }));
+          // The first ones are on their way.
+          if (d.pending && triesLeft > 0) timer = setTimeout(() => load(triesLeft - 1), 3000);
+        })
+        .catch(() => {});
+    load(5);
+    return () => {
+      alive = false;
+      clearTimeout(timer);
+    };
+  }, []);
+  return state;
+}
+
+export function costNote(at) {
+  const day = at ? new Date(at).toLocaleDateString("es-ES", { day: "numeric", month: "short" }) : null;
+  return `Coste a precio de API${day ? ` (OpenRouter, ${day})` : ""}: con suscripción no se paga aparte.`;
+}

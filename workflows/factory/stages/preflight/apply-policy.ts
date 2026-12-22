@@ -105,6 +105,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "ciTimeout",
   "ciRequiredChecks",
   "parkedPrDays",
+  "activePrConflicts",
   "cleanup",
 ]);
 
@@ -239,6 +240,9 @@ export function validatePolicy(policy, source = "inline") {
   if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
   if (policy.review !== undefined) validateReview(policy.review, source, isValidModelChoice);
   if (policy.cleanup !== undefined) validateCleanup(policy.cleanup, source, isValidModelChoice);
+  if (policy.activePrConflicts !== undefined && !["ask", "advisor"].includes(policy.activePrConflicts)) {
+    throw new Error(`Política inválida en ${source}: activePrConflicts debe ser "ask" o "advisor".`);
+  }
   if (policy.parkedPrDays !== undefined && (!Number.isInteger(policy.parkedPrDays) || policy.parkedPrDays < 1 || policy.parkedPrDays > 365)) {
     throw new Error(`Política inválida en ${source}: parkedPrDays debe ser un entero entre 1 y 365 (días sin actividad de un PR en borrador).`);
   }
@@ -394,13 +398,13 @@ function deriveTaskId(payload) {
   return null;
 }
 
-function deriveBranch(taskId, kind, fallbackSeed = "") {
+function deriveBranch(taskId, kind, fallbackSeed = "", tipo = null) {
   const seedHash = createHash("sha256").update(String(fallbackSeed || "task")).digest("hex").slice(0, 8);
   const base = (taskId || `task-${seedHash}`)
     .replace(/[^a-z0-9]+/gi, "-")
     .replace(/^-|-$/g, "")
     .toLowerCase();
-  return kind === "review-fixes" ? `fix/${base}` : `feat/${base}`;
+  return kind === "review-fixes" || tipo === "fix" ? `fix/${base}` : `feat/${base}`;
 }
 
 const RUN_SCRIPT_RE = /^(?:bun|pnpm|npm|yarn)\s+run\s+([\w:.-]+)$/;
@@ -550,7 +554,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     policySource: source,
     kind,
     ...(taskId ? { taskId } : {}),
-    branch: deriveBranch(taskId, kind, fallbackSeed),
+    branch: deriveBranch(taskId, kind, fallbackSeed, validacion.ficha?.tipo),
     prNumber,
     baseBranch: typeof policy.baseBranch === "string" ? policy.baseBranch : "main",
     baseShaOverride,

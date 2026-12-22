@@ -45,6 +45,17 @@ export function makeSharedSchemas(Schema) {
     launchedBy: Schema.optional(Schema.String),
     // Paths or globs whoever launches the run closes: only a person can open one during the run.
     stayClearPaths: Schema.optional(Schema.Array(Schema.String)),
+    // What a person already decided about open PRs that touch the same files: asked only if another one does.
+    decisionesPrevias: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          id: Schema.Literals(["pr-conflict"]),
+          prs: Schema.Array(Schema.Number),
+          opcion: Schema.Literals(["enqueue", "stack", "parallel"]),
+          nota: Schema.optional(Schema.String),
+        }),
+      ),
+    ),
   });
 
   const DecisionOptionSchema = Schema.Struct({

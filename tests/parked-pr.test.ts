@@ -8,7 +8,7 @@ import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 import { validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { isParked } from "../workflows/factory/stages/preflight/detect-pr-conflicts.ts";
-import { definePreflightWorkflow, PR_CONFLICT_OPTIONS, settledByAdvisor } from "../workflows/factory/stages/preflight/workflow.ts";
+import { decidedAtLaunch, definePreflightWorkflow, PR_CONFLICT_OPTIONS, settledByAdvisor } from "../workflows/factory/stages/preflight/workflow.ts";
 import { buildWorkerPrompt } from "../workflows/factory/stages/implementation/worker.ts";
 import { Effect, makeT3, Option, StrictSchema } from "./t3-double.ts";
 
@@ -35,7 +35,7 @@ const HANDOFF = {
 const advice = (over = {}) => ({ blockerId: "pr-conflict", veredicto: "sobrebloqueo", opcionRecomendada: PARALLEL, confianza: "alta", explicacion: "WHY", contextoClave: "c", respuestaSugerida: "r", evidencias: [], ...over });
 const PERSON = { value: { accion: "implementar", decisiones: [{ id: "pr-conflict", pregunta: "p", respuesta: PARALLEL, optionId: "parallel", nota: "" }] } };
 
-function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF }: any = {}) {
+function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF, previas, person = PERSON }: any = {}) {
   process.env.T3_HOME = tmp("t3f-home-");
   const dir = tmp("t3f-park-");
   const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
@@ -59,12 +59,90 @@ console.log(JSON.stringify(require(${JSON.stringify(path.join(bin, "prs.json"))}
       if (name === "tech-lead") return { outcome: "done", value: handoff, thread: { threadId: "t" } };
       return adv.outcome ? adv : { outcome: "done", value: adv };
     },
-    wait: () => PERSON,
+    wait: () => person,
   });
   // The Tech Lead's node returns the agent's answer itself.
   definePreflightWorkflow({ T3: t.T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: { techLead: { instanceId: "p", model: "m" }, advisor: { instanceId: "p", model: "m" } } });
-  return { ...t, briefs, go: () => t.run("pre-check", { project: dir, task: "x", rootRunId: "root1" }) };
+  return { ...t, briefs, go: () => t.run("pre-check", { project: dir, task: "x", rootRunId: "root1", ...(previas ? { decisionesPrevias: previas } : {}) }) };
 }
+
+describe("a live PR on the same files", () => {
+  const live = { prs: [pr({ isDraft: false, updatedAt: ago(0) })] };
+  test("with the policy, the advisor settles it, and its other files stay closed", async () => {
+    const c = check({ ...live, policy: { activePrConflicts: "advisor" } });
+    const out = await c.go();
+    expect(c.ran).not.toContain("revision-humana");
+    expect(out.decisionesAsesor).toMatchObject([{ prs: [198], respuesta: PARALLEL }]);
+    expect(out.validacion.notas.join()).toContain("El PR #198, abierto y en marcha, también cambia src/a.ts");
+    expect(out.politica.hardStayClearPaths).toEqual(["src/shared.ts"]);
+  });
+  test.each([
+    ["the policy says to ask", { policy: { activePrConflicts: "ask", parkedPrDays: 3 } }],
+    ["the advisor thinks it was right to ask", { adv: advice({ veredicto: "bloqueante_real" }) }],
+    ["the advisor doubts", { adv: advice({ confianza: "media" }) }],
+    ["the advisor would wait", { adv: advice({ opcionRecomendada: PR_CONFLICT_OPTIONS[0].label }) }],
+    ["the Tech Lead thinks it is already done", { handoff: { ...HANDOFF, veredicto: "yaResuelto" } }],
+  ])("a person is asked when %s", async (_n, over) => {
+    const c = check({ ...live, policy: { activePrConflicts: "advisor" }, ...over });
+    await c.go();
+    expect(c.ran).toContain("revision-humana");
+  });
+  test("the policy takes only its two words", () => {
+    for (const v of ["ask", "advisor"]) validatePolicy({ activePrConflicts: v as any });
+    for (const v of ["always", true, null]) expect(() => validatePolicy({ activePrConflicts: v as any })).toThrow(/activePrConflicts/);
+  });
+});
+
+describe("a decision that came with the launch", () => {
+  const previas = [{ id: "pr-conflict", prs: [198], opcion: "parallel", nota: "NOTA" }];
+  const doubt = { id: "b1", pregunta: "Q?", consecuenciaSiFalla: "c", opciones: ["Sí", "No"], recomendada: "Sí", contexto: "x", hoy: "h", efectos: ["a", "b"] };
+  const handoff = { ...HANDOFF, veredicto: "revisar", bloqueantes: [doubt] };
+  const answer = (extra: any[] = []) => ({ value: { accion: "implementar", enviadaPor: "yo", decisiones: [{ id: "b1", pregunta: "Q?", respuesta: "No", nota: "" }, ...extra] } });
+
+  test("nobody is asked again, no advisor runs, and it counts as the person's", async () => {
+    const c = check({ prs: [pr({ isDraft: false })], policy: {}, previas });
+    const out = await c.go();
+    expect(c.ran).not.toContain("revision-humana");
+    expect(Object.keys(c.briefs)).toEqual(["tech-lead"]);
+    expect(out.revision).toMatchObject({ accion: "implementar", alLanzar: true, decisiones: [{ id: "pr-conflict", respuesta: PARALLEL, optionId: "parallel", nota: "NOTA", alLanzar: true }] });
+    expect(out.revision.decisiones[0].pregunta).toContain("#198");
+    expect(out.politica.hardStayClearPaths).toEqual(["src/shared.ts"]);
+    const brief = buildWorkerPrompt({ task: "x", politica: out.politica, validacion: out.validacion, revision: out.revision }, { path: "/wt", branch: "b", baseBranch: "main", baseSha: "a".repeat(40) });
+    expect(brief).toContain(`**${PARALLEL}** (nota: NOTA)`);
+    const f = buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: out });
+    expect(f.decisiones).toMatchObject([{ id: "pr-conflict", respuesta: PARALLEL, alLanzar: true }]);
+    expect([f.senales.revisionHumana, f.decisionesAsesor]).toEqual([false, []]);
+  });
+  test("another PR nobody spoke about is asked, with the first one", async () => {
+    const c = check({ prs: [pr(), pr({ number: 7 })], policy: {}, previas });
+    const out = await c.go();
+    expect(c.ran).toContain("revision-humana");
+    expect(out.revision.alLanzar).toBeUndefined();
+    // Named both: settled.
+    expect((await check({ prs: [pr(), pr({ number: 7 })], policy: {}, previas: [{ ...previas[0], prs: [7, 198, 300] }] }).go()).revision.alLanzar).toBe(true);
+  });
+  test("the plan's own doubts are still asked, and both answers go on together", async () => {
+    const c = check({ policy: {}, previas, handoff, person: answer() });
+    const out = await c.go();
+    expect(JSON.parse(fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/artifacts/blockers.json"), "utf8")).map((b: any) => b.id)).toEqual(["b1"]);
+    expect(out.revision.decisiones.map((d: any) => [d.id, d.respuesta])).toEqual([["pr-conflict", PARALLEL], ["b1", "No"]]);
+    expect([out.revision.enviadaPor, out.revision.alLanzar]).toEqual(["yo", undefined]);
+    expect(buildFinalReport({ rootRunId: "r", estado: "stopped", preflight: out }).senales.revisionHumana).toBe(true);
+  });
+  test("an answer to the same question given now wins", async () => {
+    const wait = PR_CONFLICT_OPTIONS[0];
+    const c = check({ policy: {}, previas, handoff, person: answer([{ id: "pr-conflict", pregunta: "p", respuesta: wait.label, optionId: wait.id, nota: "" }]) });
+    await expect(c.go()).rejects.toThrow(/encolado/);
+  });
+  test("without a conflict it does nothing; stacking needs a single PR", async () => {
+    expect((await check({ prs: [], policy: {}, previas }).go()).revision).toBeNull();
+    const both = { status: "conflict", conflicts: [{ number: 1 }, { number: 2 }] };
+    const stack = [{ id: "pr-conflict", prs: [1, 2], opcion: "stack" }];
+    expect(decidedAtLaunch(stack, both)).toEqual([]);
+    expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1 }] })).toMatchObject([{ optionId: "stack", nota: "" }]);
+    expect(decidedAtLaunch(undefined, both)).toEqual([]);
+  });
+});
 
 describe("a parked PR on the same files", () => {
   test("the run goes on in parallel without asking when the advisor is sure", async () => {

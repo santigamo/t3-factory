@@ -60,7 +60,7 @@ import {
   reworkReason,
 } from "@/lib/runDetail.js";
 import { StateIcon } from "./RunList.jsx";
-import { COST_NOTE, RunStats } from "./Stats.jsx";
+import { costNote, RunStats, usePrices } from "./Stats.jsx";
 import StepBody, { ArtifactSheet } from "./StepBody.jsx";
 
 // The graph (and React Flow) only loads when its tab is opened.
@@ -354,7 +354,10 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
   const [tab, setTab] = useState("pasos");
   const [artifacts, setArtifacts] = useState([]);
   const [artifactPath, setArtifactPath] = useState(null);
-  const trace = useMemo(() => buildRunTrace(run, topology), [run, topology]);
+  const { version, at: pricesAt } = usePrices();
+  // `version`: the costs inside change with the prices.
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const trace = useMemo(() => buildRunTrace(run, topology), [run, topology, version]);
   const numbers = useMemo(() => runStats(run, trace), [run, trace]);
   const total = fmtCost(numbers.total?.cost);
   const state = summaryState(run);
@@ -482,7 +485,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
           />
           {(runLevelArtifacts(artifacts).length > 0 || total) && (
             <div className="mt-6 flex flex-wrap items-center justify-between gap-2 border-t pt-3 text-xs text-muted-foreground">
-              {total && <span>{COST_NOTE}</span>}
+              {total && <span>{costNote(pricesAt)}</span>}
               <span className="flex flex-wrap gap-2">
                 {runLevelArtifacts(artifacts).map((p) => (
                   <Button key={p} size="xs" variant="ghost" onClick={() => setArtifactPath(p)}>
@@ -494,7 +497,7 @@ export default function RunDetail({ run, topology, nowMs, initialStep, onBack, o
           )}
         </TabsContent>
         <TabsContent value="estadisticas" className="pt-4">
-          <RunStats stats={numbers} stageMs={(stage) => (stage?.startedAt ? stageElapsedMs(stage, nowMs) : null)} />
+          <RunStats stats={numbers} note={costNote(pricesAt)} stageMs={(stage) => (stage?.startedAt ? stageElapsedMs(stage, nowMs) : null)} />
         </TabsContent>
         <TabsContent value="grafo" className="pt-4">
           <div className="graph-legacy">

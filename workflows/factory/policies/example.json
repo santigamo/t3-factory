@@ -62,6 +62,7 @@
     "minLines": 30
   },
   "parkedPrDays": 7,
+  "activePrConflicts": "ask",
   "riskRules": [
     {
       "match": [

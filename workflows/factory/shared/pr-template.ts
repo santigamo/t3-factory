@@ -19,6 +19,7 @@ export const PR_TEMPLATE_MAX_CHARS = 4000;
 // The Tech Lead's whole JSON must stay under 6800 bytes (verify-handoff): the sections get ~1.9 KB.
 export const PR_SECTION_MAX_CHARS = 450;
 export const PR_SECTIONS_MAX_CHARS = 1800;
+export const PR_SUMMARY_MAX_CHARS = 600;
 
 // `##` headings outside fenced code, in order, without trailing `#`s.
 // Lines outside fenced code (``` or ~~~) and HTML comments, which GitHub does not render.
@@ -37,6 +38,9 @@ export function visibleLines(text) {
   }
   return out;
 }
+
+// A section or a summary cannot open one of its own: it would break the body in two.
+export const hasHeading = (text) => visibleLines(text).some((l) => /^ {0,3}#{1,2}\s/.test(l));
 
 // `##` headings in order; a closing run of `#` counts only after a space (so "## C#" stays "C#").
 // `###` never matches: after `##` comes `#`, not a space.
@@ -76,13 +80,13 @@ export function readPrTemplate(projectDir, baseBranch = "main", { run = gitTry }
 }
 
 // The PR body from the Tech Lead's sections, with the checks the factory ran under `seccionChecks`.
-export function buildTemplateBody({ secciones, seccionChecks, checkLines, negative, footer }) {
+export function buildTemplateBody({ secciones, seccionChecks, checkLines, negative, tests = "", footer }) {
   const target = String(seccionChecks || "").trim();
   const blocks = secciones.map(({ titulo: raw, texto }) => {
     const titulo = String(raw || "").trim();
     let body = String(texto || "").trim();
     if (titulo === target) {
-      body = `${body}\n\nChecked locally by the factory:\n\n${checkLines.join("\n") || "- (no checks)"}${negative}`.trim();
+      body = `${body}\n\nChecked locally by the factory:\n\n${checkLines.join("\n") || "- (no checks)"}${negative}${tests ? `\n\n${tests}` : ""}`.trim();
     }
     return `## ${titulo}\n\n${body}`;
   });

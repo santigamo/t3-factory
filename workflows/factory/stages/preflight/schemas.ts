@@ -137,6 +137,8 @@ export function makePreflightSchemas(Schema, shared) {
     accion: AccionRevisionSchema,
     // Who sent it, for the record: the person themselves or whoever relays their answer.
     enviadaPor: Schema.optional(Schema.String),
+    // Nobody was asked: every decision came with the launch.
+    alLanzar: Schema.optional(Schema.Boolean),
     decisiones: Schema.Array(
       Schema.Struct({
         id: Schema.String,
@@ -147,6 +149,7 @@ export function makePreflightSchemas(Schema, shared) {
         personalizada: Schema.optional(Schema.Boolean),
         nota: Schema.String,
         calidad: Schema.optional(BlockerCalidadSchema),
+        alLanzar: Schema.optional(Schema.Boolean),
       }),
     ),
   });
