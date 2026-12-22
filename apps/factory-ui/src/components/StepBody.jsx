@@ -52,7 +52,7 @@ function Findings({ title, items }) {
           <li key={h.id} className="min-w-0">
             <div className="text-foreground">{h.titulo}</div>
             <div className="font-mono text-[11px] break-all text-muted-foreground">
-              {h.archivo}:{h.linea} · {h.severidad}{h.tocaDiseno ? " · toca el diseño" : ""}{h.enVuelta ? ` · ${EN_VUELTA[h.enVuelta]}` : ""} · {[h.asiento, ...(h.tambien || [])].join(", ")}
+              {h.archivo}:{h.linea} · {h.severidad}{h.llegoComo ? ` (llegó como ${h.llegoComo})` : ""}{h.tipo ? ` · ${h.tipo}` : ""}{h.tocaDiseno ? " · toca el diseño" : ""}{h.enVuelta ? ` · ${EN_VUELTA[h.enVuelta]}` : ""} · {[h.asiento, ...(h.tambien || [])].join(", ")}
             </div>
             <p className="mt-0.5 text-foreground/90">{h.escenario}</p>
             {h.comprobacion && <p className="text-muted-foreground">Comprobación: {h.comprobacion}</p>}
@@ -345,8 +345,8 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
         <div className="flex flex-col gap-3">
           {r.arbolIntacto === false && <p className="text-destructive">El worktree cambió mientras se revisaba: la inspección no vale.</p>}
           {(r.asientos || []).filter((a) => !a.ok || a.sinRevisar?.length).map((a) => (
-            <p key={a.id} className="text-destructive">
-              {a.id}: {a.ok ? `no leyó ${a.sinRevisar.join(", ")}` : `no respondió (${a.error})`}
+            <p key={a.id} className={a.aPrueba ? "text-muted-foreground" : "text-destructive"}>
+              {a.id}{a.aPrueba ? " (a prueba)" : ""}: {a.ok ? `no leyó ${a.sinRevisar.join(", ")}` : `no respondió (${a.error})`}
             </p>
           ))}
           <Findings title="Arreglados" items={r.resueltos} />
@@ -357,7 +357,8 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
             <>
               <Findings title="Rebajados a menor" items={r.menores.filter((h) => h.rebajado && !h.opcional)} />
               <Findings title="Menores que la vuelta no arregló" items={r.menores.filter((h) => h.opcional)} />
-              <Findings title="Menores (sin comprobar)" items={r.menores.filter((h) => !h.rebajado && !h.opcional)} />
+              <Findings title="Menores comprobados" items={r.menores.filter((h) => !h.rebajado && !h.opcional && h.tocaDiseno !== undefined)} />
+              <Findings title="Menores (sin comprobar)" items={r.menores.filter((h) => !h.rebajado && !h.opcional && h.tocaDiseno === undefined)} />
             </>
           ) : (
             r.menores > 0 && <p className="text-muted-foreground">Menores: {r.menores}. Están en el JSON.</p>

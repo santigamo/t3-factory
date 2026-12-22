@@ -41,7 +41,7 @@ export function stepGroup(name) {
   if (name.startsWith("advise-blocker")) return GROUP_OF.get("advise-blockers");
   if (CI_STEP_RE.test(name)) return GROUP_OF.get("wait-ci");
   if (/^(?:revisor|reintento)-/.test(name)) return GROUP_OF.get("review-panel");
-  if (/^(?:re)?verificar-(?:hallazgos|arreglos)-/.test(name)) return GROUP_OF.get("filter-findings");
+  if (/^(?:(?:re)?verificar-(?:hallazgos|arreglos)|segunda-opinion)-/.test(name)) return GROUP_OF.get("filter-findings");
   if (name === "reagrupar-menores") return GROUP_OF.get("agrupar-menores");
   return GROUP_OF.get(name) || null;
 }

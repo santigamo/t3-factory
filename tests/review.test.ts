@@ -5,8 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
-import { chooseLevel, securitySeat } from "../workflows/factory/stages/review/config.ts";
-import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, joinPrevious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
+import { chooseLevel, modelFamily, securitySeat } from "../workflows/factory/stages/review/config.ts";
+import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, joinPrevious, mergeFixes, mergeVerdicts, numberFindings, PROBLEM_TYPES, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
@@ -100,6 +100,16 @@ describe("the review policy", () => {
     for (const n of [0, 1]) validatePolicy({ review: { ...REVIEW, fixRounds: n } });
     for (const n of [0, 1, 9, 2.5, true, "2"]) bad((r) => (r.agreedMinors = n));
     validatePolicy({ review: { ...REVIEW, agreedMinors: 2 } });
+    for (const v of [1, "true", null]) bad((r) => (r.checkMinors = v));
+    for (const v of [1, "yes"]) bad((r) => (r.levels["1"].seats[0].trial = v));
+    bad((r) => r.levels["1"].seats.forEach((s: any) => (s.trial = true)));
+    const second = (o: any) => ({ models: [model("gpt-9")], ...o });
+    const judged = { ...REVIEW, verifier: model("claude-opus-9") };
+    for (const s of [[], {}, second({ models: [] }), second({ models: [{}] }), second({ models: Array(5).fill(model("gpt-9")) }), second({ max: 0 }), second({ max: 25 }), second({ max: 1.5 }), second({ other: 1 }), second({ models: [model("gpt-9"), model("vertex/claude-sonnet-9")] })])
+      expect(() => validatePolicy({ review: { ...judged, secondOpinion: s } as any })).toThrow(/secondOpinion/);
+    const fine = structuredClone(judged) as any;
+    fine.levels["1"].seats[0].trial = true;
+    validatePolicy({ review: { ...fine, checkMinors: true, secondOpinion: second({ max: 24 }) } });
   });
   test("the level only goes up from what the Tech Lead proposed", () => {
     const lvl = (o: any) => chooseLevel(REVIEW, o).nivel;
@@ -552,6 +562,143 @@ describe("the negative test a level asks for", () => {
   });
 });
 
+describe("what is kept to compare reviewers", () => {
+  const verdict = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m", ...over });
+  const minor = (titulo: string, over: any = {}) => finding({ severidad: "minor", titulo, ...over });
+  // Real names: who made each model is read from them.
+  const SEATS = [{ ...seat("uno"), model: model("claude-opus-9") }, { ...seat("dos"), model: model("gpt-9-astra") }];
+  const JUDGE = { verifier: model("claude-opus-9"), levels: { ...REVIEW.levels, "1": { seats: SEATS } } };
+  const SECOND = { models: [model("gemini-9-neon"), model("gpt-9-astra")], max: 6 };
+  function go({ more = {}, trial = false, fixRounds = 0, verdicts = [], second = [], uno = [], dos = [], fail = [] as string[], change = {} as any }: any) {
+    const s = setup();
+    const levels = trial ? { ...JUDGE.levels, "1": { seats: [SEATS[0], { ...SEATS[1], trial: true }] } } : JUDGE.levels;
+    roundPolicy(s, fixRounds, { ...JUDGE, levels, ...more });
+    const steps: any[] = [];
+    const { log, out } = drive({ ...s.payload, ...change }, (n) =>
+      fail.some((f) => n.startsWith(f)) ? { outcome: "failed", reason: "quota" }
+      : n.endsWith("-uno") ? done({ hallazgos: uno, sinRevisar: [] })
+      : n.endsWith("-dos") ? done({ hallazgos: dos, sinRevisar: [] })
+      : done({ veredictos: n.startsWith("segunda") ? second : verdicts }), steps);
+    const read = (f: string) => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts", f), "utf8"));
+    return { log, out, steps, names: log.map((l) => l.name), brief: (n: string) => log.find((l) => l.name === n)!.spec.brief, record: read("revisores.json"), art: read("review.json"), s };
+  }
+  test("minors are only checked when the policy says so, and then with no hint of how serious each one said it was", () => {
+    const off = go({ uno: [minor("ONE")] });
+    expect(off.names).toEqual(["revisor-uno", "revisor-dos"]);
+    expect(off.record.hallazgos).toMatchObject([{ id: "H1", llegoComo: "minor", veredicto: "sin_comprobar", segunda: null }]);
+    const plain = go({ uno: [finding()], verdicts: [verdict("H1")] });
+    expect(plain.brief("verificar-hallazgos-1").split("HALLAZGOS:")[1]).toContain('"severidad"');
+    const on = go({ more: { checkMinors: true }, uno: [minor("ONE")], dos: [finding({ titulo: "BIG" })], verdicts: [verdict("H1", { severidad: "minor" }), verdict("H2")] });
+    const asked = on.brief("verificar-hallazgos-1").split("HALLAZGOS:")[1];
+    expect(asked).not.toContain('"severidad"');
+    expect(asked.indexOf("BIG")).toBeLessThan(asked.indexOf("ONE"));
+    // A flood of them does not become a flood of agents: 40 at most.
+    const flood = go({ more: { checkMinors: true }, uno: Array.from({ length: 45 }, () => minor("X")) });
+    expect(flood.names.filter((n) => n.startsWith("verificar"))).toHaveLength(7);
+    expect(flood.out.menores).toBe(45);
+    // Checked and still a minor: not one that was brought down.
+    expect(on.art.menores).toMatchObject([{ id: "H1", comprobacion: "m", tocaDiseno: false }]);
+    expect(on.out.rebajados).toEqual([]);
+  });
+  test("a checked minor goes if it is false, counts if it is serious, and stays a minor without a clear word", () => {
+    const r = go({ more: { checkMinors: true }, uno: ["A", "B", "C", "D", "E"].map((t) => minor(t)), verdicts: [verdict("H1", { veredicto: "falso", motivo: "no pasa" }), verdict("H2"), verdict("H3", { veredicto: "no_comprobable" }), verdict("H4", { veredicto: "falso", duplicadoDe: "H1" })] });
+    expect(r.art.descartados).toMatchObject([{ id: "H1", motivo: "no pasa" }]);
+    expect(r.out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "H2", severidad: "major", llegoComo: "minor" }], sinComprobar: [] });
+    expect(r.art.menores.map((h: any) => h.id)).toEqual(["H3", "H4", "H5"]);
+    expect(go({ more: { checkMinors: true }, uno: [minor("A")], fail: ["verificar", "reverificar"] }).out).toMatchObject({ veredicto: "limpia", menores: 1 });
+    // One that came as serious keeps saying so when it joins another.
+    const both = go({ more: { checkMinors: true }, uno: [minor("A")], dos: [finding()], verdicts: [verdict("H1", { severidad: "minor" }), verdict("H2", { severidad: "minor", duplicadoDe: "H1" })] });
+    expect(both.out.rebajados).toMatchObject([{ id: "H1", rebajado: true, llegoComo: "major", tambien: ["dos"] }]);
+  });
+  test("the kind of failure comes from a fixed list; a word out of it costs nothing else", () => {
+    const r = go({ uno: [finding(), finding()], verdicts: [verdict("H1", { tipo: " Datos " }), verdict("H2", { tipo: "constructor" })] });
+    expect(r.out.confirmados.map((h: any) => h.tipo)).toEqual(["datos", undefined]);
+    expect(r.record.hallazgos.map((h: any) => h.tipo)).toEqual(["datos", null]);
+    for (const t of Object.keys(PROBLEM_TYPES)) expect(r.brief("verificar-hallazgos-1")).toContain(`\`${t}\``);
+  });
+  test("checked minors that several saw go with a round without asking anybody else", () => {
+    const more = { checkMinors: true, agreedMinors: 2 };
+    const low = (id: string, over = {}) => verdict(id, { severidad: "minor", ...over });
+    const base = { fixRounds: 1, uno: [finding(), minor("ONE"), minor("ALONE"), minor("DESIGN")], dos: [minor("TWO"), minor("DESIGN2")] };
+    const verdicts = [verdict("H1"), low("H2"), low("H3"), low("H4", { tocaDiseno: true }), low("H5", { duplicadoDe: "H2" }), low("H6", { duplicadoDe: "H4" })];
+    const r = go({ ...base, more, verdicts });
+    expect(r.names.filter((n) => n.includes("agrupar"))).toEqual([]);
+    expect(r.out.menoresArreglar).toMatchObject([{ id: "H2", tambien: ["dos"], juntos: ["H5"], opcional: true }]);
+    expect(r.out.menoresArreglar).toHaveLength(1);
+    expect(go({ ...base, more: { checkMinors: true }, verdicts }).out.menoresArreglar).toEqual([]);
+    // Nothing goes back: neither do they.
+    expect(go({ ...base, more, verdicts: [verdict("H1", { veredicto: "falso" }), ...verdicts.slice(1)] }).out.menoresArreglar).toEqual([]);
+    // A serious one waits for a person who did not answer: still nothing goes back.
+    const waiting = go({ ...base, more, verdicts: [verdict("H1", { tocaDiseno: true }), ...verdicts.slice(1)] }).out;
+    expect([waiting.veredicto, waiting.arreglar, waiting.menoresArreglar]).toEqual(["con_hallazgos", [], []]);
+  });
+  test("a second opinion is somebody else's, blind, and changes nothing", () => {
+    const o = { uno: [finding({ titulo: "BY OPUS" })], dos: [finding({ titulo: "BY ASTRA" }), finding()], verdicts: [verdict("H1"), verdict("H2", { severidad: "minor" }), verdict("H3", { veredicto: "falso" })] };
+    const second = [verdict("H1", { severidad: "blocker" }), verdict("H2"), verdict("H3", { veredicto: "no_comprobable" })];
+    const alone = go(o);
+    const r = go({ ...o, more: { secondOpinion: SECOND }, second });
+    expect(r.out).toEqual({ ...alone.out, commitSha: r.out.commitSha });
+    const asked = r.log.filter((l) => l.name.startsWith("segunda-opinion"));
+    expect(asked.map((l) => [l.name, l.spec.model.model, l.spec.timeout])).toEqual([["segunda-opinion-1", "gemini-9-neon", "10 minutes"]]);
+    // The same words the verifier got: neither knows what the other said.
+    expect(asked[0].spec.brief).toBe(r.brief("verificar-hallazgos-1"));
+    expect(r.record.hallazgos.map((h: any) => [h.id, h.severidad, h.segunda.severidad, h.segunda.coincide])).toEqual([["H1", "major", "blocker", true], ["H2", "minor", "major", false], ["H3", null, null, null]]);
+    expect(r.record.hallazgos[1]).toMatchObject({ asiento: "dos", llegoComo: "major", veredicto: "confirmado", segunda: { modelo: "gemini-9-neon", veredicto: "confirmado" } });
+    expect(r.record).toMatchObject({ version: 1, nivel: 1, verificador: { model: "claude-opus-9" }, asientos: [{ id: "uno", ok: true, modelo: { model: "claude-opus-9" }, lentes: ["datos"] }, { id: "dos" }], segundaOpinion: [{ modelo: "gemini-9-neon", ids: ["H1", "H2", "H3"], ok: true }] });
+    // It fails: one try, and it is written down.
+    const gone = go({ ...o, more: { secondOpinion: SECOND }, fail: ["segunda"] });
+    expect(gone.names.filter((n) => n.includes("segunda"))).toHaveLength(1);
+    expect(gone.out.veredicto).toBe("con_hallazgos");
+    expect(gone.record.segundaOpinion).toMatchObject([{ ok: false, error: "quota" }]);
+    expect(gone.record.hallazgos[0].segunda).toBeNull();
+    // A short policy timeout is shorter for it too.
+    expect(go({ ...o, more: { secondOpinion: SECOND, timeout: "4 minutes" } }).log.find((l) => l.name.startsWith("segunda"))!.spec.timeout).toBe("4 minutes");
+  });
+  test("both saying it is false agree, and an id answered twice is no answer", () => {
+    const r = go({ uno: [finding(), finding(), finding()], more: { secondOpinion: SECOND }, verdicts: [verdict("H1", { veredicto: "falso" }), verdict("H2", { veredicto: "falso" }), verdict("H3")], second: [verdict("H1", { veredicto: "falso" }), verdict("H2"), verdict("H3"), verdict("H3", { veredicto: "falso" }), verdict("H9")] });
+    expect(r.record.hallazgos.map((h: any) => h.segunda.coincide)).toEqual([true, false, null]);
+  });
+  test("the sample: never by who found it, serious first, and every reviewer in turn", () => {
+    const h = (id: string, asiento: string, severidad = "minor") => ({ id, asiento, severidad });
+    const seats = [{ id: "a", model: model("opencode-go/glm-9") }, { id: "b", model: model("gemini-9-neon") }, { id: "c", model: model("o9-mini") }];
+    const items = [h("H1", "a"), h("H2", "a"), h("H3", "a"), h("H4", "b"), h("H5", "c", "major")];
+    const pick = (max: number, models = SECOND.models) => secondOpinionLots(items, seats, { models, max }).map((l: any) => [l.model.model, l.items.map((x: any) => x.id)]);
+    expect(pick(3)).toEqual([["gemini-9-neon", ["H5", "H1"]], ["gpt-9-astra", ["H4"]]]);
+    expect(pick(1)).toEqual([["gemini-9-neon", ["H5"]]]);
+    // Nobody else in the list for that one: it is left out and takes nobody's place.
+    expect(pick(4, [model("google/gemini-9-pro")])).toEqual([["google/gemini-9-pro", ["H5", "H1", "H2", "H3"]]]);
+    const many = Array.from({ length: 14 }, (_, i) => h(`H${i + 1}`, "a", "major"));
+    expect(secondOpinionLots(many, seats, { models: SECOND.models, max: 13 }).map((l: any) => l.items.length)).toEqual([6, 6, 1]);
+    expect(secondOpinionLots(items, seats, null)).toEqual([]);
+    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder"].map(modelFamily)).toEqual(["glm", "deepseek", "anthropic", "openai", "openai", "google", "qwen"]);
+  });
+  test("one on trial counts when it answers and is not missed when it does not", () => {
+    const o = { trial: true, uno: [], dos: [finding()], verdicts: [verdict("H1")] };
+    expect(go(o).out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "H1", asiento: "dos" }], asientos: [{ id: "uno" }, { id: "dos", aPrueba: true }] });
+    const gone = go({ ...o, fail: ["revisor-dos", "reintento-dos"] });
+    expect(gone.names).toEqual(["revisor-uno", "revisor-dos"]);
+    expect(gone.out).toMatchObject({ veredicto: "limpia", asientos: [{}, { ok: false, aPrueba: true }] });
+    expect(gone.record.asientos[1]).toMatchObject({ ok: false, error: "quota", aPrueba: true });
+    expect(go({ ...o, fail: ["revisor-uno", "reintento-uno"] }).out.veredicto).toBe("incompleta");
+  });
+  test("one on trial never looks at a fix, not even at what it found; and the second pass keeps no record", () => {
+    const s = setup();
+    roundPolicy(s, 1, { ...JUDGE, levels: { ...JUDGE.levels, "1": { seats: [SEATS[0], { ...SEATS[1], trial: true }] } }, checkMinors: true, agreedMinors: 2, secondOpinion: SECOND });
+    const h1 = { ...finding(), id: "H1", asiento: "dos", comprobacion: "c" };
+    const segunda = { commitAnterior: s.payload.checkout.baseSha, nivel: 1, arreglados: [h1], confirmados: [], sinComprobar: [], aceptados: [] };
+    const { log, out } = drive({ ...s.payload, iteration: 2, segunda }, (n) => (n === "revisor-uno" ? done({ hallazgos: [minor("NOT ASKED"), finding()], sinRevisar: [] }) : n === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S2", { veredicto: "falso" })] }) : done({ arreglos: [{ id: "H1", estado: "resuelto", motivo: "m" }] })));
+    expect(log.map((l) => l.name)).toEqual(["revisor-uno", "verificar-hallazgos-1", "verificar-arreglos-1"]);
+    expect(log[1].spec.brief).not.toContain("NOT ASKED");
+    expect(out).toMatchObject({ veredicto: "limpia", menores: 1 });
+    expect(fs.existsSync(path.join(s.home, "factory-runs/root1/artifacts/iter-2/revisores.json"))).toBe(false);
+  });
+  test("the record has what was dropped before anybody judged it, and who said the same", () => {
+    const r = go({ uno: [finding({ cita: "const other = 1;" }), finding()], dos: [finding()], verdicts: [verdict("H2"), verdict("H3", { duplicadoDe: "H2" })] });
+    expect(r.record.hallazgos.map((h: any) => [h.id, h.veredicto, h.mismoQue])).toEqual([["H1", "descartado", null], ["H2", "confirmado", null], ["H3", "confirmado", "H2"]]);
+    expect(r.record.hallazgos[0].motivo).toMatch(/cita no está/);
+  });
+});
+
 describe("the stage with a round back", () => {
   const verdict = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "m", ...over });
   function start(fixRounds: number, veredictos: any[], n = veredictos.length, answer: any = null) {
@@ -915,6 +1062,9 @@ describe("what it means for the merge", () => {
     // Fail-closed: anything but an explicit clean verdict of a known commit.
     expect(blockers({ ...ok, veredicto: undefined })).toHaveLength(1);
     expect(blockers({ ...ok, veredicto: "con_hallazgos" })).toHaveLength(1);
+    // The one on trial that failed is not named as a reason, even when another one is.
+    const tried = blockers({ ...ok, veredicto: "incompleta", asientos: [{ id: "uno", ok: false, sinRevisar: [] }, { id: "glm", ok: false, sinRevisar: [], aPrueba: true }, { id: "two", ok: true, sinRevisar: ["x.ts"], aPrueba: true }] }).join();
+    expect([tried.includes("uno"), tried.includes("glm"), tried.includes("two")]).toEqual([true, false, false]);
     expect(mergeBlockers({ estado: "pr_ready", approvals: [], politica: { inspeccion: true }, pr: null, inspeccion: { ...ok, commitSha: undefined } }).join()).toContain("no es del commit");
     expect(blockers({ ...ok, confirmados: [finding()] })).toHaveLength(1);
     expect(blockers({ ...ok, sinComprobar: [finding()] })).toHaveLength(1);
@@ -976,7 +1126,7 @@ describe("what it means for the merge", () => {
     expect(m.ReviewResultSchema.f.rebajados.f).toHaveProperty("rebajado");
     for (const k of Object.keys(out.asientos[0])) expect(m.ReviewResultSchema.f.asientos.f).toHaveProperty(k);
     for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
-    for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
+    for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "tipo", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
     expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "segunda"].sort());
     expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "rebajados", "sinComprobar"]);
     expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");

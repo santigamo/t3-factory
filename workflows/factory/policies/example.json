@@ -54,6 +54,8 @@
     "timeout": "20 minutes",
     "fixRounds": 1,
     "agreedMinors": 2,
+    "checkMinors": true,
+    "secondOpinion": { "models": [{"instanceId": "opencode", "model": "opencode-go/deepseek-v4.1-flash"}], "max": 6 },
     "security": {
       "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}
     }

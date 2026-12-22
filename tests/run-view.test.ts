@@ -255,6 +255,10 @@ describe("the steps a person reads", () => {
     expect(line.stats!.cost!.usd).toBeGreaterThan(0);
     expect(runStats(run, buildRunTrace(run, topology)).stages[0].rows.map((r: any) => r.label)).toEqual(["Decidir qué se arregla, menores"]);
     expect(stepLabel("reagrupar-menores")).toBe("Decidir qué se arregla");
+    // The second opinion costs too: it has its row and counts in the step that checks.
+    const twice = runOf([agent("verificar-hallazgos-1", {}, [turn()]), agent("segunda-opinion-1", {}, [turn()]), step("filter-findings", { veredicto: "limpia" })].map((s) => ({ ...s, childRunId: "s" })), [child("s", "review")]);
+    expect(linesOf(twice, "review").map((l: any) => [l.label, l.turns.length])).toEqual([["Comprobar los hallazgos", 2]]);
+    expect(runStats(twice, buildRunTrace(twice, topology)).stages[0].rows.map((r: any) => r.label)).toEqual(["Comprobar los hallazgos 1", "Comprobar los hallazgos, segunda opinión 1"]);
   });
   test("a first try that failed, or no answer at all, is not a failure of the run", () => {
     const line = (first: string, again: string | null, decided: any = { arreglar: [{ id: "H1", nota: "" }] }) => {

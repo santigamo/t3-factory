@@ -2,9 +2,11 @@
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { BUILTIN_LENSES, isLensFile } from "./lenses.ts";
 
-const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "agreedMinors", "security"]);
+const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "agreedMinors", "checkMinors", "secondOpinion", "security"]);
 const LEVEL_KEYS = new Set(["match", "maxLines", "seats", "negativeTest"]);
-const SEAT_KEYS = new Set(["id", "model", "lenses"]);
+const SEAT_KEYS = new Set(["id", "model", "lenses", "trial"]);
+const SECOND_KEYS = new Set(["models", "max"]);
+export const DEFAULT_SECOND_MAX = 6;
 const SECURITY_KEYS = new Set(["model", "match", "level", "lenses"]);
 // The seat `security` adds to the panel, and who signs what the factory itself finds missing.
 export const SECURITY_SEAT = "seguridad";
@@ -15,6 +17,15 @@ export const SECURITY_MATCH = [
   "**/*webhook*", "**/middleware*", "**/middleware/**", "**/*upload*", "**/migrations/**", "**/*.sql", ".github/workflows/**", "**/Dockerfile*", "**/*.tf",
 ];
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
+
+// Who makes a model, whatever app serves it: "opencode-go/glm-5.3" -> "glm".
+export function modelFamily(model) {
+  const name = String(model || "").toLowerCase().split("/").pop();
+  if (/claude|opus|sonnet|haiku|fable/.test(name)) return "anthropic";
+  if (/gpt|codex|^o\d/.test(name)) return "openai";
+  if (/gemini|gemma/.test(name)) return "google";
+  return name.split(/[-:.\d]/)[0] || name;
+}
 
 export function validateReview(review, source, isValidModelChoice) {
   const bad = (why) => new Error(`Política inválida en ${source}: review ${why}.`);
@@ -28,6 +39,15 @@ export function validateReview(review, source, isValidModelChoice) {
   if (review.timeout !== undefined && !/^[1-9]\d? minutes$/.test(review.timeout)) throw bad('timeout debe ser como "20 minutes" (máximo 99)');
   if (review.fixRounds !== undefined && review.fixRounds !== 0 && review.fixRounds !== 1) throw bad("fixRounds debe ser 0 (solo informa) o 1 (una vuelta al Taller)");
   if (review.agreedMinors !== undefined && (!Number.isInteger(review.agreedMinors) || review.agreedMinors < 2 || review.agreedMinors > 8)) throw bad("agreedMinors debe ser un entero entre 2 y 8: cuántos revisores deben coincidir en un menor");
+  if (review.checkMinors !== undefined && typeof review.checkMinors !== "boolean") throw bad("checkMinors debe ser true o false");
+  if (review.secondOpinion !== undefined) {
+    const s = review.secondOpinion;
+    if (!plain(s)) throw bad("secondOpinion debe ser un objeto");
+    keys(s, SECOND_KEYS, "secondOpinion");
+    if (!Array.isArray(s.models) || !s.models.length || s.models.length > 4 || !s.models.every(isValidModelChoice)) throw bad("secondOpinion.models necesita entre 1 y 4 modelos (instanceId y model)");
+    if (s.models.some((m) => modelFamily(m.model) === modelFamily(review.verifier.model))) throw bad("secondOpinion.models no puede tener un modelo del mismo proveedor que verifier");
+    if (s.max !== undefined && (!Number.isInteger(s.max) || s.max < 1 || s.max > 24)) throw bad("secondOpinion.max debe ser un entero entre 1 y 24: hallazgos por run");
+  }
   const lensOk = (l) => typeof l === "string" && (Object.hasOwn(BUILTIN_LENSES, l) || (isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/")));
   const patterns = (list) => Array.isArray(list) && list.every((g) => typeof g === "string" && normalizeRelPath(g).ok);
   if (review.security !== undefined) {
@@ -60,11 +80,13 @@ export function validateReview(review, source, isValidModelChoice) {
       if (seat.id === FACTORY_SEAT || (review.security && seat.id === SECURITY_SEAT)) throw bad(`${where}: el id "${seat.id}" está reservado`);
       ids.add(seat.id);
       if (!isValidModelChoice(seat.model)) throw bad(`${where}: el seat "${seat.id}" necesita model (instanceId y model)`);
+      if (seat.trial !== undefined && typeof seat.trial !== "boolean") throw bad(`${where}: trial del seat "${seat.id}" debe ser true o false`);
       if (!Array.isArray(seat.lenses) || seat.lenses.length === 0) throw bad(`${where}: el seat "${seat.id}" necesita lenses`);
       for (const l of seat.lenses) {
         if (!lensOk(l)) throw bad(`${where}: lente desconocida "${l}" (${Object.keys(BUILTIN_LENSES).join(", ")}, o la ruta de un archivo)`);
       }
     }
+    if (level.seats.every((s) => s.trial === true)) throw bad(`${where} necesita algún seat que no esté a prueba (trial)`);
   }
 }
 

@@ -53,8 +53,10 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
       const before = out.length;
       if (!inspeccion.commitSha || inspeccion.commitSha !== pr?.commitSha) out.push("la inspección no es del commit publicado");
       if (inspeccion.veredicto === "incompleta") {
-        const fallidos = inspeccion.asientos.filter((a) => !a.ok).map((a) => a.id);
-        out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", ...inspeccion.asientos.filter((a) => a.sinRevisar?.length).map((a) => `${a.id} no leyó ${a.sinRevisar.slice(0, 3).join(", ")}`), inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
+        // One on trial never leaves it incomplete.
+        const cuentan = inspeccion.asientos.filter((a) => !a.aPrueba);
+        const fallidos = cuentan.filter((a) => !a.ok).map((a) => a.id);
+        out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", ...cuentan.filter((a) => a.sinRevisar?.length).map((a) => `${a.id} no leyó ${a.sinRevisar.slice(0, 3).join(", ")}`), inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
       }
       if (inspeccion.confirmados.length) out.push(`inspección: ${inspeccion.confirmados.length} hallazgos graves confirmados${deVuelta(inspeccion.confirmados)}`);
       if (inspeccion.sinComprobar.length) out.push(`inspección: ${inspeccion.sinComprobar.length} hallazgos graves sin comprobar${deVuelta(inspeccion.sinComprobar)}`);

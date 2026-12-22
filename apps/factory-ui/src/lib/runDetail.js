@@ -579,6 +579,8 @@ function rowName(name) {
   const seat = /^(revisor|reintento)-(.+)$/.exec(name);
   if (seat) return `${label}, ${seat[2]}${seat[1] === "reintento" ? " (reintento)" : ""}`;
   if (/^(re)?agrupar-menores$/.test(name)) return `${label}, menores${name.startsWith("re") ? " (reintento)" : ""}`;
+  const second = /^segunda-opinion-(\d+)/.exec(name);
+  if (second) return `${label}, segunda opinión ${second[1]}`;
   const verifier = /^(re)?verificar-(hallazgos|arreglos)-(\d+)/.exec(name);
   if (verifier) return `${label}${verifier[2] === "arreglos" ? ", arreglos" : ""} ${verifier[3]}${verifier[1] ? " (reintento)" : ""}`;
   return label;

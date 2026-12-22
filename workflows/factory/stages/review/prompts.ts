@@ -1,3 +1,5 @@
+import { PROBLEM_TYPES } from "./findings.ts";
+
 // Briefs of Stage 04. Reviewers are blind: they never see each other's findings, the implementer's
 // report or anybody's opinion of the change, only the task, the decisions and the diff.
 
@@ -81,8 +83,6 @@ export function buildFixCheckPrompt(plan, hallazgos, commitAnterior, change) {
   );
 }
 
-export const MAX_MINORS = 40;
-
 export function buildMinorsPrompt(plan, menores, decididos, change) {
   const show = (h) => ({ id: h.id, revisores: 1 + (h.tambien || []).length, titulo: h.titulo, archivo: h.archivo, linea: h.linea, cita: h.cita, escenario: h.escenario, arreglo: h.arreglo });
   return (
@@ -103,9 +103,10 @@ export function buildMinorsPrompt(plan, menores, decididos, change) {
 }
 
 export function buildVerifierPrompt(plan, batch, others, change, previos = []) {
-  const show = (h) => ({ id: h.id, severidad: h.severidad, titulo: h.titulo, archivo: h.archivo, linea: h.linea, cita: h.cita, escenario: h.escenario, arreglo: h.arreglo });
+  // With the minors among them, the severity each reviewer gave is left out: it would weigh on the answer.
+  const show = (h) => ({ id: h.id, ...(plan.checkMinors ? {} : { severidad: h.severidad }), titulo: h.titulo, archivo: h.archivo, linea: h.linea, cita: h.cita, escenario: h.escenario, arreglo: h.arreglo });
   return (
-    "Eres el verificador de una revisión. Otros revisores han señalado estos fallos graves y tú decides cuáles son ciertos, abriendo el código. Intenta refutar cada uno.\n\n" +
+    "Eres el verificador de una revisión. Otros revisores han señalado estos fallos" + (plan.checkMinors ? ", graves y menores," : " graves") + " y tú decides cuáles son ciertos, abriendo el código. Intenta refutar cada uno.\n\n" +
     where(change) +
     `Los hechos del cambio están en \`${plan.factsPath}\`.\n\nREGLAS:\n` +
     READ_ONLY +
@@ -115,6 +116,7 @@ export function buildVerifierPrompt(plan, batch, others, change, previos = []) {
     "- `no_comprobable`: leyendo no se puede saber. Ante la duda es este, nunca `falso`.\n" +
     "- `tocaDiseno`: `true` si arreglarlo exige cambiar un contrato, el modelo de datos, permisos o una decisión de producto; `false` si basta un arreglo local.\n" +
     "- `duplicadoDe`: el id de otro hallazgo con la misma causa, o `null`. Un duplicado de un fallo real lleva `veredicto: \"confirmado\"`, nunca `falso`. No encadenes ni cruces duplicados: deja uno principal con `null`.\n" +
+    `- \`tipo\`: qué clase de problema es, una sola palabra de esta lista: ${Object.entries(PROBLEM_TYPES).map(([k, v]) => `\`${k}\` (${v})`).join("; ")}.\n` +
     "- Un veredicto por id, todos. `motivo`: 1-2 frases con `ruta:línea`, en español; menos de 6.000 bytes de JSON en total.\n\nSEVERIDAD:\n" +
     SEVERITY +
     `\nHALLAZGOS:\n${JSON.stringify(batch.map(show), null, 1)}\n` +

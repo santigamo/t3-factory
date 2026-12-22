@@ -24,6 +24,10 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     tambien: Schema.optional(Schema.Array(Schema.String)),
     // Reported as serious, confirmed as a minor.
     rebajado: Schema.optional(Schema.Boolean),
+    // The severity the reviewer gave, when the verifier gave another.
+    llegoComo: Schema.optional(SeveridadSchema),
+    // What kind of failure it is (PROBLEM_TYPES), said by the verifier.
+    tipo: Schema.optional(Schema.String),
     // What the person said when deciding on it.
     nota: Schema.optional(Schema.String),
     // A minor several reviewers saw, fixed along with the rest; `juntos`: the other ids that are the same.
@@ -32,7 +36,7 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     // After a round back: found on the fix, sent and not fixed, or never sent.
     enVuelta: Schema.optional(Schema.Literals(["nuevo", "sin_arreglar", "sin_enviar"])),
   });
-  const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String) });
+  const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String), trial: Schema.optional(Schema.Boolean) });
 
   const ReviewPlanSchema = Schema.Struct({
     nivel: Schema.Number,
@@ -45,6 +49,10 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     fixRounds: Schema.optional(Schema.Number),
     // How many reviewers must agree on a minor for it to join the round (0: none does).
     agreedMinors: Schema.optional(Schema.Number),
+    // The verifier also looks at the minors.
+    checkMinors: Schema.optional(Schema.Boolean),
+    // Who judges some of the findings again, for the record only.
+    secondOpinion: Schema.optional(Schema.NullOr(Schema.Struct({ models: Schema.Array(shared.ModelChoiceSchema), max: Schema.Number }))),
     // Second pass on the fix alone: the commit it starts from. null: the whole change.
     desde: Schema.optional(Schema.NullOr(Schema.String)),
     // Files the reviewers look at: the whole change's, or the fix's.
@@ -55,10 +63,10 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
   });
-  const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String) });
+  const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean) });
   // The findings are in each seat's answer: here, how many and which ones were dropped.
   const PanelSchema = Schema.Struct({
-    asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), hallazgos: Schema.Number })),
+    asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean), hallazgos: Schema.Number })),
     hallazgos: Schema.Number,
     descartados: Schema.Array(Schema.Struct({ id: Schema.String, motivo: Schema.String })),
   });
@@ -70,6 +78,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
         severidad: SeveridadSchema,
         tocaDiseno: Schema.Boolean,
         duplicadoDe: Schema.NullOr(Schema.String),
+        // Free text here: a word out of the list must not cost the whole answer.
+        tipo: Schema.optional(Schema.String),
         motivo: Schema.String,
       }),
     ),

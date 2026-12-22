@@ -3,9 +3,24 @@ import { gitTry } from "../../shared/git.ts";
 import { normalizeRelPath } from "../../shared/glob.ts";
 import { isContentPath } from "../preflight/apply-policy.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
-import { FACTORY_SEAT } from "./config.ts";
+import { FACTORY_SEAT, modelFamily } from "./config.ts";
 
 export const VERIFY_BATCH = 6;
+export const MAX_MINORS = 40;
+
+// The kinds of failure a finding can be, the same for every reviewer: said by the verifier, not by who found it.
+export const PROBLEM_TYPES = {
+  alcance: "no hace lo pedido, hace de más o toma una decisión que nadie tomó",
+  datos: "cálculos, unidades, nulos, duplicados o datos que quedan mal",
+  seguridad: "permisos, entradas sin validar, secretos o acceso a lo ajeno",
+  despliegue: "orden de publicación, migraciones, vuelta atrás o compatibilidad",
+  fallos: "errores callados, límites, concurrencia, coste o rendimiento",
+  estructura: "duplicación, responsabilidades mezcladas o código difícil de mantener",
+  tests: "falta una prueba o la que hay no vería el fallo",
+  reglas: "incumple una regla escrita del repo o la documentación no dice la verdad",
+  otro: "ninguno de los anteriores",
+};
+const problemType = (t) => (Object.hasOwn(PROBLEM_TYPES, String(t || "").trim().toLowerCase()) ? String(t).trim().toLowerCase() : null);
 
 // The one finding the factory makes by itself: the level asks for a negative test and the change has none.
 export const NEGATIVE_TEST_ID = "N1";
@@ -135,27 +150,31 @@ function absorb(into, dup) {
   if (RANK[dup.severidad] > RANK[into.severidad]) into.severidad = dup.severidad;
   into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
   into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
+  if (dup.llegoComo && isSerious({ severidad: dup.llegoComo }) && !into.llegoComo) into.llegoComo = dup.llegoComo;
 }
 
 // The verifier's word on each serious finding. No word, or a contradictory one, keeps it open: it closes
 // only on an explicit "falso" or when the verifier confirms it as a mere minor (listed as `rebajado`, with its
-// design flag: it neither asks nor blocks). Minors come as they were: nobody checks them.
+// design flag: it neither asks nor blocks). A minor is looked at only when the policy asks (`checkMinors`): said
+// false it goes, said serious it counts as one, and without a clear word it stays a minor nobody checked.
 export function mergeVerdicts(hallazgos, verdicts) {
   const byId = saidOnce(verdicts);
   const out = { confirmados: [], sinComprobar: [], menores: [], descartados: [], duplicados: [] };
   for (const h of hallazgos) {
-    if (!isSerious(h)) {
+    const v = byId.get(h.id);
+    const contradiction = v?.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== h.id;
+    if (!isSerious(h) && (contradiction || !["falso", "confirmado"].includes(v?.veredicto))) {
       out.menores.push(h);
       continue;
     }
-    const v = byId.get(h.id);
     const comprobacion = cut(v?.motivo, 500);
     // "False" and "same as another" at once is what a model says of a real duplicate: it does not close it.
-    if (v?.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== h.id) {
+    if (contradiction) {
       out.sinComprobar.push({ ...h, comprobacion: `el verificador lo dio por falso y por duplicado de ${v.duplicadoDe} a la vez: ${comprobacion}` });
     } else if (v?.veredicto === "falso") out.descartados.push({ ...h, motivo: comprobacion });
     else if (v?.veredicto === "confirmado") {
-      out.confirmados.push({ ...h, severidad: v.severidad, tocaDiseno: v.tocaDiseno === true, comprobacion });
+      const tipo = problemType(v.tipo);
+      out.confirmados.push({ ...h, severidad: v.severidad, tocaDiseno: v.tocaDiseno === true, comprobacion, ...(v.severidad !== h.severidad ? { llegoComo: h.severidad } : {}), ...(tipo ? { tipo } : {}) });
     } else out.sinComprobar.push({ ...h, comprobacion: comprobacion || "el verificador no se pronunció" });
   }
   // Duplicates join the finding at the end of their chain, among the ones that stay open; a cycle keeps
@@ -181,7 +200,7 @@ export function mergeVerdicts(hallazgos, verdicts) {
   const alive = out.confirmados.filter((h) => !merged.has(h.id)).sort((a, b) => RANK[b.severidad] - RANK[a.severidad]);
   // Only now: a minor that is the same as a serious one leaves with it its seat and its design flag.
   out.confirmados = alive.filter(isSerious);
-  out.menores.push(...alive.filter((h) => !isSerious(h)).map((h) => ({ ...h, rebajado: true })));
+  out.menores.push(...alive.filter((h) => !isSerious(h)).map((h) => (isSerious({ severidad: h.llegoComo }) ? { ...h, rebajado: true } : h)));
   return out;
 }
 
@@ -224,9 +243,10 @@ export function joinPrevious(previos, nuevo, verdicts) {
   };
 }
 
-// limpia: every seat answered and read it all, nobody touched the tree and nothing serious is open.
+// limpia: every seat answered and read it all (one on trial may fail), nobody touched the tree and nothing serious is
+// open.
 export function reviewVerdict({ asientos, confirmados, sinComprobar, arbolIntacto }) {
-  if (asientos.some((a) => !a.ok || a.sinRevisar.length) || !arbolIntacto) return "incompleta";
+  if (asientos.some((a) => !a.aPrueba && (!a.ok || a.sinRevisar.length)) || !arbolIntacto) return "incompleta";
   return confirmados.length || sinComprobar.length ? "con_hallazgos" : "limpia";
 }
 
@@ -284,6 +304,84 @@ export function agreedMinors(menores, grupos, min) {
     });
   }
   return out;
+}
+
+// The same when the verifier already looked at every minor: they come merged and with its word (`tocaDiseno` is only
+// there when it spoke), so nobody has to be asked again.
+export function agreedChecked(menores, duplicados, min) {
+  return menores
+    .filter((h) => h.tocaDiseno === false && 1 + (h.tambien || []).length >= min)
+    .map((h) => ({ ...h, juntos: duplicados.filter((d) => d.de === h.id).map((d) => d.id), opcional: true }));
+}
+
+// What somebody else judges again, to know how far the verifier can be trusted: serious ones first, then the
+// minors, one of each seat in turn so that no reviewer fills the sample. Never by the provider that found it, and
+// the policy keeps the verifier's own out. [{ model, items }]
+export function secondOpinionLots(items, seats, second) {
+  if (!second) return [];
+  const modelOf = new Map(seats.map((s) => [s.id, s.model.model]));
+  const nth = new Map();
+  const turn = items.map((h) => {
+    const n = nth.get(h.asiento) || 0;
+    nth.set(h.asiento, n + 1);
+    return { h, n };
+  });
+  const sample = turn.sort((a, b) => Number(isSerious(b.h)) - Number(isSerious(a.h)) || a.n - b.n).map((x) => x.h);
+  const lots = second.models.map((model) => ({ model, items: [] }));
+  let left = second.max;
+  for (const h of sample) {
+    const lot = left > 0 && lots.find((l) => modelFamily(l.model.model) !== modelFamily(modelOf.get(h.asiento)));
+    if (!lot) continue;
+    lot.items.push(h);
+    left -= 1;
+  }
+  return lots.flatMap((l) => batches(l.items).map((batch) => ({ model: l.model, items: batch })));
+}
+
+// One row per finding as each reviewer gave it, before anything is merged: what a comparison of reviewers is made
+// from. Nothing in the run reads it.
+export function reviewRecord({ plan, asientos, items, drops, verdicts, duplicados, segundas, commitSha }) {
+  const seat = new Map(plan.seats.map((s) => [s.id, s]));
+  const said = saidOnce(verdicts);
+  const again = saidOnce(segundas.flatMap((s) => s.veredictos));
+  const byWhom = new Map(segundas.flatMap((s) => s.ids.map((id) => [id, s.modelo])));
+  const dropped = new Map(drops.map((d) => [d.id, d.motivo]));
+  const root = new Map(duplicados.map((d) => [d.id, d.de]));
+  const word = (v, id) => {
+    if (!v) return { veredicto: "sin_comprobar", severidad: null, tipo: null, tocaDiseno: null, motivo: null };
+    const twoThings = v.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== id;
+    const yes = v.veredicto === "confirmado";
+    return { veredicto: twoThings ? "sin_comprobar" : v.veredicto, severidad: yes ? v.severidad : null, tipo: problemType(v.tipo), tocaDiseno: yes ? v.tocaDiseno : null, motivo: cut(v.motivo, 500) };
+  };
+  const clear = (w) => w.veredicto === "falso" || w.veredicto === "confirmado";
+  return {
+    version: 1,
+    commitSha,
+    nivel: plan.nivel,
+    verificador: plan.verifier,
+    asientos: asientos.map(({ model: _, ...a }) => ({ ...a, modelo: seat.get(a.id)?.model || null, lentes: seat.get(a.id)?.lenses || [] })),
+    segundaOpinion: segundas.map(({ modelo, ids, error }) => ({ modelo, ids, ok: !error, error })),
+    hallazgos: items.map((h) => {
+      const primera = word(said.get(h.id), h.id);
+      const segunda = again.has(h.id) ? word(again.get(h.id), h.id) : null;
+      return {
+        id: h.id,
+        asiento: h.asiento,
+        titulo: cut(h.titulo, 160),
+        archivo: h.archivo,
+        linea: h.linea,
+        llegoComo: h.severidad,
+        ...(dropped.has(h.id) ? { ...word(null), veredicto: "descartado", motivo: dropped.get(h.id) } : primera),
+        mismoQue: root.get(h.id) || null,
+        segunda: segunda && {
+          modelo: byWhom.get(h.id),
+          ...segunda,
+          // Whether both say it is true and, if so, whether both call it serious. null: one of them did not say.
+          coincide: clear(primera) && clear(segunda) ? primera.veredicto === segunda.veredicto && (primera.veredicto === "falso" || isSerious(primera) === isSerious(segunda)) : null,
+        },
+      };
+    }),
+  };
 }
 
 // The second pass on what was sent to fix: only an explicit "resuelto", said once, closes a finding. An optional

@@ -208,6 +208,8 @@ On `stopped`:
 
 `limpieza` is what the cleanup before the checks did (`null`: the policy has none): `aplicada` (with its files), `descartada` (it overstepped, `motivo` says how), `deshecha` (a check failed with it), `sin_cambios` or `omitida`. In the last four the PR has the worker's code as it was.
 
+`tipo` is the kind of failure, said by the verifier, and `llegoComo` the severity the reviewer gave when the verifier gave another: a minor can come out serious (policy `review.checkMinors`) and then it blocks. A seat with `aPrueba: true` is a model being tried out: say if it failed, but it does not make the review incomplete. `artifacts/revisores.json` has every finding of the first pass as each reviewer gave it and, with `review.secondOpinion`, what a model of another provider said of some of them (`segunda`, `coincide`). It is for comparing reviewers, not for deciding this PR: do not act on a disagreement by yourself, tell the human.
+
 A finding with id `N1` comes from the factory, not from a reviewer: the review level asks for a negative test and the change has none.
 
 Other fields worth reporting: `pr` (number, URL, branch, commit), `ci` (`verdict`, `failing`, `missing`, `required`), `riesgo`, `decisiones` (with `propia` for the human's own answers), `avisos`, `changedPaths` and `senales` (plan fixed by the lint, human review, CI green on the first try).

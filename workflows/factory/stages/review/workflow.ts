@@ -9,10 +9,10 @@ import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
-import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, SECURITY_SEAT, securitySeat } from "./config.ts";
-import { agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
+import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
+import { agreedChecked, agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
-import { buildFacts, buildFixCheckPrompt, buildMinorsPrompt, buildSeatPrompt, buildVerifierPrompt, MAX_MINORS } from "./prompts.ts";
+import { buildFacts, buildFixCheckPrompt, buildMinorsPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
 export function numstat(cwd, base, head) {
   return git(cwd, ["-c", "core.quotepath=off", "diff", "--numstat", "--no-renames", base, head])
@@ -39,7 +39,8 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   const motivos = nivel > chosen.nivel ? [...chosen.motivos, `el de la primera pasada: ${nivel}`] : [...chosen.motivos];
   const security = securitySeat(review, { nivel, changedPaths });
   if (security) motivos.push(security.motivo);
-  const all = [...review.levels[String(nivel)].seats, ...(security ? [security.seat] : [])];
+  // One on trial is only compared with the rest, and that is done on the whole change: it never judges a fix.
+  const all = [...review.levels[String(nivel)].seats.filter((s) => !segunda || !s.trial), ...(security ? [security.seat] : [])];
   // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
   // only if the fix raised the level.
   const entera = !segunda || nivel > segunda.nivel;
@@ -63,8 +64,11 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
     lensPaths[lens] = abs(rel);
   }
   writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
-  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
+  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, checkMinors: !segunda && review.checkMinors === true, secondOpinion: segunda || !review.secondOpinion ? null : { models: review.secondOpinion.models, max: review.secondOpinion.max ?? DEFAULT_SECOND_MAX }, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
 }
+
+// The run waits for the second opinion though it does not need it: not for long.
+const SECOND_MINUTES = 10;
 
 // Reviewers are told not to write: if one did, what they read, or what the Taller goes on from, may not be what
 // was published.
@@ -107,16 +111,18 @@ export function defineReviewWorkflow(ctx) {
       const reports = yield* Effect.all(
         plan.seats.map((seat) =>
           Effect.gen(function* () {
-            const res = yield* askTwice(`revisor-${seat.id}`, `reintento-${seat.id}`, {
+            const spec = {
               project: payload.project,
               model: seat.model,
               title: `Inspección N${plan.nivel} · ${seat.id}`,
               timeout: plan.timeout,
               brief: buildSeatPrompt(plan, seat, change),
               returns: schemas.SeatReportSchema,
-            });
+            };
+            // Nobody waits twice for one on trial.
+            const res = seat.trial ? yield* agent.try(`revisor-${seat.id}`, spec) : yield* askTwice(`revisor-${seat.id}`, `reintento-${seat.id}`, spec);
             const ok = res.outcome === "done";
-            return { id: seat.id, model: seat.model.model, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [] };
+            return { id: seat.id, model: seat.model.model, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [], ...(seat.trial ? { aPrueba: true } : {}) };
           }),
         ),
         { concurrency: 4 },
@@ -146,23 +152,42 @@ export function defineReviewWorkflow(ctx) {
       );
       const { hallazgos, descartados } = splitFindings(items, panel.descartados);
 
-      // 4b. Blockers and majors are checked in the code by someone who did not find them.
-      const serious = hallazgos.filter(isSerious);
+      // 4b. Blockers and majors, and the minors if the policy asks, are checked in the code by someone who did not
+      // find them. The serious ones go first, in batches of their own as far as they fill them.
+      const toCheck = [...hallazgos.filter(isSerious), ...(plan.checkMinors ? hallazgos.filter((h) => !isSerious(h)).slice(0, MAX_MINORS) : [])];
       const previos = segunda ? [...segunda.arreglados.filter((h) => !h.opcional), ...segunda.confirmados, ...segunda.sinComprobar] : [];
-      const lots = batches(serious);
-      const checked = yield* Effect.all(
+      const lots = batches(toCheck);
+      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion);
+      const checking = Effect.all(
         lots.map((batch, i) =>
           askTwice(`verificar-hallazgos-${i + 1}`, `reverificar-hallazgos-${i + 1}`, {
             project: payload.project,
             model: plan.verifier,
             title: `Verificar hallazgos (${batch.length})`,
             timeout: plan.timeout,
-            brief: buildVerifierPrompt(plan, batch, serious.filter((h) => !batch.includes(h)), change, previos),
+            brief: buildVerifierPrompt(plan, batch, toCheck.filter((h) => !batch.includes(h)), change, previos),
             returns: schemas.VerdictsSchema,
           }),
         ),
         { concurrency: 3 },
       );
+
+      // The same question, word for word, to somebody of another provider and at the same time. Written down and
+      // nothing else: one try, and its answer changes nothing in this run.
+      const doubting = Effect.all(
+        secondLots.map(({ model, items: batch }, i) =>
+          agent.try(`segunda-opinion-${i + 1}`, {
+            project: payload.project,
+            model,
+            title: `Segunda opinión (${batch.length})`,
+            timeout: `${Math.min(SECOND_MINUTES, Number.parseInt(plan.timeout, 10))} minutes`,
+            brief: buildVerifierPrompt(plan, batch, toCheck.filter((h) => !batch.includes(h)), change),
+            returns: schemas.VerdictsSchema,
+          }),
+        ),
+        { concurrency: 2 },
+      );
+      const [checked, doubted] = yield* Effect.all([checking, doubting], { concurrency: 2 });
 
       // Second pass: was each finding really fixed? Asked to the verifier, who did not write the fix.
       // A missing negative test is looked up again, not asked.
@@ -223,6 +248,15 @@ export function defineReviewWorkflow(ctx) {
             menoresArreglar: [],
           };
           writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), whole);
+          // Only the first pass: in the second one not every reviewer looks.
+          if (!segunda) {
+            const segundas = secondLots.map(({ model, items: batch }, i) => {
+              const ids = batch.map((h) => h.id);
+              const res = doubted[i];
+              return { modelo: model.model, ids, error: res.outcome === "done" ? null : String(res.reason || "sin respuesta"), veredictos: res.outcome === "done" ? res.value.veredictos.filter((v) => ids.includes(v.id)) : [] };
+            });
+            writeArtifact(rootRunId, scopedArtifactPath("revisores.json", { iteration }), reviewRecord({ plan, asientos, items, drops: panel.descartados, verdicts, duplicados: nuevo.duplicados, segundas, commitSha: publish.commitSha }));
+          }
           const { duplicados: _, ...rest } = whole;
           const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado || h.opcional), menores: whole.menores.length, descartados: whole.descartados.length };
           appendEventOnce(rootRunId, `${run.id}:review.done`, "review.done", {
@@ -263,8 +297,8 @@ export function defineReviewWorkflow(ctx) {
       // Something goes back: the minors several reviewers agree on can go with it. Never a reason to go back.
       const decidido = applyDecisions(filtrado, decisiones);
       const min = plan.agreedMinors ?? 0;
-      const candidatos = decidido.arreglar.length && min ? nuevo.menores.filter((h) => !h.tocaDiseno).slice(0, MAX_MINORS) : [];
-      let menoresArreglar = [];
+      const candidatos = decidido.arreglar.length && min && !plan.checkMinors ? nuevo.menores.filter((h) => !h.tocaDiseno).slice(0, MAX_MINORS) : [];
+      let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min) : [];
       if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {
         // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
         const notas = new Map(decidido.arreglar.map((a) => [a.id, a.nota]));

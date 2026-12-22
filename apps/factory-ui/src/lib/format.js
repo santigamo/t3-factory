@@ -123,7 +123,7 @@ const FAN_OUT = {
   // One advisor per blocker: each turn is marked with its blocker.
   "advise-blockers": { re: /^advise-blocker-/, label: (n) => advisorLabel(n), empty: [] },
   "review-panel": { re: /^(?:revisor|reintento)-/, label: (n) => n.replace(/^revisor-/, "").replace(/^reintento-(.*)$/, "$1 (reintento)"), empty: null },
-  "filter-findings": { re: /^(?:re)?verificar-(?:hallazgos|arreglos)-/, label: (n) => `${n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
+  "filter-findings": { re: /^(?:(?:re)?verificar-(?:hallazgos|arreglos)|segunda-opinion)-/, label: (n) => `${n.startsWith("segunda") ? "segunda opinión" : n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
   // It and its second try. The run goes on without its answer: that is not a failure of the run.
   "agrupar-menores": { re: /^(?:re)?agrupar-menores$/, label: (n) => `menores${n.startsWith("re") ? " (reintento)" : ""}`, empty: null, optional: true },
 };
