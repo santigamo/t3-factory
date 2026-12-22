@@ -632,7 +632,131 @@ describe("what a person opened when answering", () => {
     expect(buildWorkerPrompt({ task: "x", politica: r.politica, validacion: {}, revision: null }, r.checkout)).not.toContain("abrió para este arreglo");
     expect(readOpened(["packages/db/", " src/a.ts ", "docs/*.md", "src/a.ts"])).toEqual({ abre: ["packages/db/", "src/a.ts", "docs/*.md"], noAbre: [] });
     expect(readOpened(["**", "*", "/etc", "../x", ".git/hooks", "**/x.ts", ""])).toEqual({ abre: [], noAbre: ["**", "*", "/etc", "../x", ".git/hooks", "**/x.ts"] });
+    // Text next to the wildcard does not make it a name: each of these opens every folder.
+    expect(readOpened(["**.ts", "**.*", "*a/**", "?rc/x.ts", "app/[id]/"])).toEqual({ abre: ["app/[id]/"], noAbre: ["**.ts", "**.*", "*a/**", "?rc/x.ts"] });
     expect(readOpened(undefined)).toEqual({ abre: [], noAbre: [] });
+  });
+});
+
+describe("what a person opened, next to the rest of the plan", () => {
+  const open = (politica: any, ...patrones: string[]) => ({ ...politica, zonasAbiertas: patrones.map((patron) => ({ patron, por: "H2" })) });
+  const outside = (r: any, politica: any) => verifyDiff(r.checkout, politica).violations.filter((v: string) => /fuera|prohibido|Symlink/.test(v));
+  test("a file approved before is not asked about again because its folder is now open", () => {
+    for (const por of ["juez", "asesor"]) {
+      const r = repo();
+      editList(r);
+      const politica = open(expandPolitica(r.dir, r.politica, [{ path: LIST, motivo: "m", via: por, razon: "z", lineas: 2 }]), "packages/core/");
+      const same = drive({ ...r, politica }, { first: DONE });
+      expect(same.out().politica.scopeExpansions.map((e: any) => e.por)).toEqual([por]);
+      // It outgrew what was approved: the zone lets it in, and says so.
+      r.write(LIST, "x\n".repeat(80));
+      // Nobody has to read it: the report does not carry it.
+      expect(judgeRound({ politica, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) }).items).toMatchObject([{ path: LIST, abierta: true, diff: "", lineas: 83 }]);
+      const more = drive({ ...r, politica }, { first: DONE });
+      expect(more.out().politica.scopeExpansions).toMatchObject([{ path: LIST, por: "humano", razon: "la persona abrió packages/core/ al responder a H2" }]);
+      expect(more.log).toEqual(["juzgar-ampliacion", "aplicar-ampliacion"]);
+    }
+  });
+  test("a zone that asks for a negative test gives the worker a turn to write it, once", () => {
+    const r = repo();
+    r.write("infra/a.ts", "1\n");
+    const politica = open(r.politica, "infra/");
+    const proof = { ...DONE, pruebaNegativa: { path: "infra/a.test.ts", nombre: "rejects it" } };
+    const d = drive({ ...r, politica }, { first: DONE, turns: [() => (r.write("infra/a.test.ts", "test('rejects it', () => expect(1).toBe(1));\n"), proof)] });
+    const out = d.out();
+    expect(d.log).toEqual(["juzgar-ampliacion", "aplicar-ampliacion", "implement-ampliado", "juzgar-ampliacion-2", "aplicar-ampliacion-2"]);
+    expect(d.calls[0].spec.brief).toContain("Lo que ya editaste en `infra/a.ts` entra en el plan.");
+    expect(d.calls[0].spec.brief).toContain("aún no has declarado. `requiresNegativeTest = true`: añade una prueba");
+    expect(d.calls[0].spec.brief).toContain("pídelo con `ampliaciones`");
+    expect(verifyDiff(r.checkout, out.politica, out.res.value).violations).toEqual([]);
+    // Told once: if it still does not declare it, the diff check says so.
+    const lazy = drive({ ...r, politica }, { first: DONE, turns: [() => DONE] });
+    const left = lazy.out();
+    expect(lazy.calls).toHaveLength(1);
+    expect(verifyDiff(r.checkout, left.politica, left.res.value).violations.join()).toContain("requiresNegativeTest");
+    // One that was told from the start is not told again.
+    const told = drive({ ...r, politica: { ...politica, requiresNegativeTest: true } }, { first: DONE });
+    told.out();
+    expect(told.calls).toEqual([]);
+    // Already declared: nothing to say.
+    expect(drive({ ...r, politica }, { first: proof }).out().politica.requiresNegativeTest).toBe(true);
+    // Where the worker may not ask, it is told where that test can go.
+    fs.rmSync(path.join(r.dir, "infra/a.test.ts"));
+    const { scopeExpansion, ...closed } = politica;
+    const quiet = drive({ ...r, politica: closed }, { first: DONE, turns: [() => DONE] });
+    quiet.out();
+    expect(quiet.calls[0].spec.brief).toContain('pon esa prueba en uno dentro de ["infra/"]');
+    expect(quiet.calls[0].spec.brief).not.toContain("ampliaciones");
+  });
+  test("a person's yes without a note gives that turn too, while there are turns left", () => {
+    const r = repo();
+    r.write("infra/a.ts", "1\n");
+    const yes = { value: { accion: "ampliar" } };
+    const d = drive(r, { first: DONE, answer: yes, turns: [() => DONE] });
+    d.out();
+    expect(d.calls.map((c) => c.name)).toEqual(["implement-ampliado"]);
+    expect(d.calls[0].spec.brief).not.toContain("la nota de abajo");
+    const noted = drive(r, { first: DONE, answer: { value: { accion: "ampliar", nota: "NOTE" } }, turns: [() => DONE] });
+    noted.out();
+    expect(noted.calls[0].spec.brief).toContain("lo aprueba con la nota de abajo: aplícala");
+    const late = repo();
+    const e = drive(late, { first: ask("a.test.ts"), turns: [() => ask("b.test.ts"), () => (late.write("infra/a.ts", "1\n"), DONE)], answer: yes });
+    e.out();
+    expect(e.log.at(-1)).toBe("aplicar-ampliacion-3");
+  });
+  test("a protected file in an opened zone is asked for even where the worker may not ask", () => {
+    const r = repo();
+    r.write("packages/db/package.json", "{}\n");
+    const { scopeExpansion, ...closed } = open(r.politica, "packages/db/") as any;
+    expect(drive({ ...r, politica: closed }, { first: DONE }).out).toThrow(/packages\/db\/package\.json nadie respondió/);
+  });
+  test("a name with brackets is a file, and never the folder next to it", () => {
+    const r = repo();
+    r.write("app/[id]/page.tsx", "1\n");
+    r.write("app/i/page.tsx", "1\n");
+    r.checkout.baseSha = commitAll(r);
+    r.write("app/[id]/page.tsx", "2\n");
+    r.write("app/i/page.tsx", "NEXT DOOR\n");
+    expect(measurePath(r.dir, r.checkout.baseSha, "app/[id]/page.tsx").added).toEqual(["2"]);
+    const out = drive({ ...r, politica: open(r.politica, "app/") }, { first: DONE }).out();
+    expect(out.politica.scopeExpansions.map((e: any) => e.path)).toEqual(["app/[id]/page.tsx", "app/i/page.tsx"]);
+    expect(outside(r, out.politica)).toEqual([]);
+    // And it can be asked for by its name.
+    const measure = NONE;
+    expect(judgeRound({ peticiones: [{ path: "app/[id]/x.test.ts", motivo: "m", diff: "+x" }], politica: r.politica, riskRules: RULES, measure })).toMatchObject({ invalidas: [], items: [{ via: "juez" }] });
+  });
+  test("a broken link does not get to the PR through an opened zone", () => {
+    const r = repo();
+    fs.mkdirSync(path.join(r.dir, "packages/db"), { recursive: true });
+    fs.symlinkSync("/does/not/exist", path.join(r.dir, "packages/db/link"));
+    const out = drive({ ...r, politica: open(r.politica, "packages/db/") }, { first: DONE }).out();
+    expect(outside(r, out.politica)).toEqual(['Symlink roto o ilegible: "packages/db/link".']);
+    // A deleted file is nothing there, not a broken link.
+    fs.rmSync(path.join(r.dir, "packages/db/link"));
+    fs.rmSync(path.join(r.dir, "src/a.ts"));
+    expect(outside(r, r.politica)).toEqual([]);
+  });
+  test("a change of permissions is shown and is not a small text edit", () => {
+    const r = repo();
+    fs.chmodSync(path.join(r.dir, LIST), 0o755);
+    const { items } = judgeRound({ fuera: [LIST], politica: r.politica, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) });
+    expect(items[0]).toMatchObject({ via: "asesor", razon: expect.stringContaining("permisos"), huella: expect.any(String) });
+    expect(items[0].diff).toContain("new mode 100755");
+  });
+  test("what was opened is not held against the worker, nor told as if somebody had to decide", () => {
+    const r = repo();
+    r.write("packages/db/one.ts", "1\n");
+    const d = drive({ ...r, politica: open(r.politica, "packages/db/") }, { first: ask("a.test.ts"), turns: [() => DONE] });
+    d.out();
+    expect(d.calls[0].spec.brief).toContain("- `a.test.ts`");
+    expect(d.calls[0].spec.brief).not.toContain("packages/db/one.ts` ");
+    expect(d.calls[0].spec.brief).not.toContain("pídelo antes");
+    const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
+    const child = { runId: "c", workflow: "implementation", status: "completed", startedAt: "2026-01-01T00:00:00Z" };
+    const items = [{ path: "a", via: "humano", abierta: true }, { path: "b", via: "humano" }, { path: "c", via: "juez" }];
+    const run = { runId: "r", status: "completed", children: [child], childSteps: [{ name: "juzgar-ampliacion", status: "completed", result: { items, invalidas: [] } }] };
+    const steps = buildRunTrace(run, topology).stages.find((s: any) => s.id === "implementation").steps;
+    expect(steps.find((s: any) => s.id === "juzgar-ampliacion").summary).toBe("1 en lo que abriste, 1 sin preguntar, 1 a una persona");
   });
 });
 

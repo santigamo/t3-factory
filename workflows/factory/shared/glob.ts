@@ -16,8 +16,9 @@ export function normalizeRelPath(raw) {
   return { ok: true, path: hadTrailingSlash ? `${parts.join("/")}/` : parts.join("/") };
 }
 
+// Brackets are not one: `matchGlob` reads them as they are, and `app/[id]/page.tsx` is a file.
 export function isGlobPattern(p) {
-  return typeof p === "string" && (p.endsWith("/") || /[*?\[]/.test(p));
+  return typeof p === "string" && (p.endsWith("/") || /[*?]/.test(p));
 }
 
 export function matchGlob(pattern, target) {
@@ -64,14 +65,14 @@ export function matchGlob(pattern, target) {
 }
 
 // Paths a person opens in an answer: exact files, folders (with or without the last `/`) or patterns. Not a way to
-// open the whole repo: the first part has to name something. { abre, noAbre }
+// open the whole repo: the first part has to be a name, whole (`**.ts` or `*a/` would open everything too). { abre, noAbre }
 export function readOpened(list) {
   const abre = [];
   const noAbre = [];
   for (const raw of Array.isArray(list) ? list : []) {
     const n = normalizeRelPath(raw);
     const first = n.ok ? n.path.split("/")[0] : "";
-    if (n.ok && /[^*?]/.test(first) && first.toLowerCase() !== ".git") abre.push(n.path);
+    if (first && !/[*?]/.test(first) && first.toLowerCase() !== ".git") abre.push(n.path);
     else if (String(raw).trim()) noAbre.push(String(raw).trim().slice(0, 200));
   }
   return { abre: [...new Set(abre)], noAbre };

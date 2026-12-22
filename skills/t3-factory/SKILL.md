@@ -139,7 +139,7 @@ t3 workflow signal \
 
 ## 4b. Relay `ampliar-alcance`
 
-Only in repos whose policy sets `scopeExpansion`. The worker needs a file outside the plan and the factory will not add it alone: it brings new risk, the file is protected, the launcher closed it, or the advisor doubts. Files it already edited without asking come here too (`razon` starts with «ya editado sin pedirlo»). Most requests never get here (small test edits and clear consequences go on by themselves). It waits **2 days**, then the run stops.
+In repos whose policy sets `scopeExpansion`; in the others, only when a fix touches a protected file inside a zone opened in 4c. The worker needs a file outside the plan and the factory will not add it alone: it brings new risk, the file is protected, the launcher closed it, or the advisor doubts. Files it already edited without asking come here too (`razon` starts with «ya editado sin pedirlo»). Most requests never get here (small test edits and clear consequences go on by themselves). It waits **2 days**, then the run stops.
 
 Read `artifacts/ampliacion-pendiente.json`: `waitRunId` (the `implementation` child to signal), `wait` (`ampliar-alcance`, `-2` or `-3`: use it as is) and `archivos` (`path`, `motivo` from the worker, `razon` it needs a person, `diff`: the real one if the file was already edited, else the proposed one). Ask the human, then send their answer; it covers all the files at once:
 
@@ -162,7 +162,7 @@ t3 workflow signal --run <waitRunId> --wait decidir-hallazgos --id "<rootRunId>:
 ```
 
 - `arreglar`: goes to the Taller; `nota` is binding for it.
-- `abre`, only with `arreglar`: the files or folders outside the plan that the human lets this fix touch, e.g. `"abre": ["packages/db/"]`. The note opens nothing by itself, whatever it says. It works on paths the launcher or the Tech Lead closed; manifests, CI, tool config and agent instructions are still asked for. Send only what the human said, as narrow as they said it. A path that names nothing (`**`, an absolute one) is ignored and told in `avisos`.
+- `abre`, only with `arreglar`: the files or folders outside the plan that the human lets this fix touch, e.g. `"abre": ["packages/db/"]`. The note opens nothing by itself, whatever it says. It works on paths the launcher or the Tech Lead closed; manifests, CI, tool config and agent instructions are still asked for. Send only what the human said, as narrow as they said it. A path that does not start with a name (`**`, `*.ts`, an absolute one) is ignored and told in `avisos`.
 - `aceptar`: stays as it is and stops blocking. `nota` is required (the human's reason): without it the finding stays open.
 - `dejar`, or an id left out: stays open and blocks the merge.
 

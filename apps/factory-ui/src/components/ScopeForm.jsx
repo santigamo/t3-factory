@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { Button } from "@/components/ui/button";
 
-const VIA = { juez: "entra sin preguntar", asesor: "lo decide el asesor", humano: "lo decide una persona" };
+const VIA = { juez: "entra sin preguntar", asesor: "lo decide el asesor", humano: "lo decide una persona", abierta: "entra sin preguntar" };
 
 export function ScopeItems({ items }) {
   if (!items?.length) return null;
@@ -12,7 +12,7 @@ export function ScopeItems({ items }) {
           <div className="font-mono text-[11px] break-all text-foreground">{it.path}</div>
           {it.motivo && <p className="mt-0.5 text-foreground/90">{it.motivo}</p>}
           <p className="text-muted-foreground">
-            {VIA[it.via] || it.via}: {it.razon}
+            {VIA[it.abierta ? "abierta" : it.via] || it.via}: {it.razon}
           </p>
           {it.diff && <pre className="mt-1 max-h-60 overflow-auto rounded-md bg-muted p-2 font-mono text-[11px] whitespace-pre-wrap">{it.diff}</pre>}
         </li>

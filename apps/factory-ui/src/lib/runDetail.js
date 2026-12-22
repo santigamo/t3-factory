@@ -201,8 +201,8 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "juzgar-ampliacion":
     case "juzgar-ampliacion-2":
     case "juzgar-ampliacion-3": {
-      const n = (via) => (r.items || []).filter((i) => i.via === via).length;
-      return [n("juez") && `${n("juez")} sin preguntar`, n("asesor") && `${n("asesor")} al asesor`, n("humano") && `${n("humano")} a una persona`].filter(Boolean).join(", ") || "nada que ampliar";
+      const n = (via) => (r.items || []).filter((i) => (i.abierta ? "abierta" : i.via) === via).length;
+      return [n("abierta") && `${n("abierta")} en lo que abriste`, n("juez") && `${n("juez")} sin preguntar`, n("asesor") && `${n("asesor")} al asesor`, n("humano") && `${n("humano")} a una persona`].filter(Boolean).join(", ") || "nada que ampliar";
     }
     case "asesorar-ampliacion":
     case "asesorar-ampliacion-2":

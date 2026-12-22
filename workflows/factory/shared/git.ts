@@ -3,8 +3,9 @@ import { execFileSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
 
-// Never wait on a credential prompt: the factory runs unattended.
-const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
+// Never wait on a credential prompt: the factory runs unattended. And a path is that path: without the second one
+// `app/[id]/x.ts` is also `app/i/x.ts`.
+const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_LITERAL_PATHSPECS: "1" };
 
 export function gitBuf(cwd, args, timeout = 15000, maxBuffer = 10 * 1024 * 1024) {
   return execFileSync("git", args, {

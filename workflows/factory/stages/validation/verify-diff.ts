@@ -271,9 +271,10 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
       }
     }
     const abs = join(worktreePath, n.path);
-    if (existsSync(abs)) {
+    // Not `existsSync`: it follows the link, and a broken one would look like nothing there.
+    const st = lstatSync(abs, { throwIfNoEntry: false });
+    if (st) {
       try {
-        const st = lstatSync(abs);
         if (st.isSymbolicLink()) {
           const targetReal = realpathSync(abs);
           if (targetReal !== rootReal && !targetReal.startsWith(`${rootReal}/`)) {

@@ -11,11 +11,11 @@ describe("glob", () => {
     expect(normalizeRelPath("").ok).toBe(false);
   });
 
-  test("isGlobPattern detects *, ?, [ and trailing slash", () => {
+  test("isGlobPattern detects *, ? and trailing slash, and takes brackets as they are", () => {
     expect(isGlobPattern("src/")).toBe(true);
     expect(isGlobPattern("src/*.ts")).toBe(true);
     expect(isGlobPattern("src/a?.ts")).toBe(true);
-    expect(isGlobPattern("src/[id].ts")).toBe(true);
+    expect(isGlobPattern("src/[id].ts")).toBe(false);
     expect(isGlobPattern("src/a.ts")).toBe(false);
   });
 

@@ -50,6 +50,11 @@ describe("where a run is", () => {
     expect(s.pregunta.archivos).toEqual([path.join(home, "factory-runs/root/artifacts", file)]);
     expect(s.siguiente).toContain(section);
   });
+  test("a file it edited without asking has no reason of its own: the question says why it is asked", () => {
+    writeArtifact("root", "ampliacion-pendiente.json", { archivos: [{ path: "a.ts", motivo: "", razon: "ya editado sin pedirlo: R" }] } as any);
+    const s: any = runStatus("root", shower({ root: root("waiting", ["implementation", "c"]), c: { run: run("c", "implementation", "waiting"), steps: [step("ampliar-alcance", "running", "wait")] } }));
+    expect(s.pregunta.dudas).toEqual([{ id: "a.ts", pregunta: "ya editado sin pedirlo: R" }]);
+  });
   test("a wait nobody answers by hand is just work", () => {
     const s = runStatus("root", shower({ root: root("waiting", ["validation", "v"]), v: { run: run("v", "validation", "waiting"), steps: [step("wait-ci", "running", "wait")] } }));
     expect(s).toMatchObject({ estado: "en_marcha", paso: "wait-ci" });
@@ -68,6 +73,10 @@ describe("where a run is", () => {
     expect(end("completed").siguiente).toContain("No dejó final.json");
     writeArtifact("root", "final.json", { estado: "ci_passed", listoParaMerge: false, bloqueosMerge: ["X"], motivosAprobacion: [], pr: { number: 5, url: "u", commitSha: "c", title: "t" }, inspeccion: { veredicto: "con_hallazgos", confirmados: [{}], sinComprobar: [] } });
     expect(end("completed")).toMatchObject({ final: { estado: "ci_passed", bloqueosMerge: ["X"], pr: { number: 5 }, inspeccion: { confirmados: 1 }, archivo: path.join(home, "factory-runs/root/artifacts/final.json") } });
+    expect((end("completed") as any).final).not.toHaveProperty("sinSubir");
+    const sinSubir = { worktree: "/w", archivos: ["a.ts"], total: 1 };
+    writeArtifact("root", "final.json", { estado: "ci_passed", listoParaMerge: false, bloqueosMerge: [], motivosAprobacion: [], pr: null, vuelta: { estado: "fallida", motivo: "M", resueltos: [] }, sinSubir } as any);
+    expect((end("completed") as any).final).toMatchObject({ vuelta: { estado: "fallida", motivo: "M" }, sinSubir });
     expect([end("stopped").estado, end("cancelled").estado]).toEqual(["detenido", "cancelado"]);
     // A state nobody foresaw is told, never waited on.
     for (const odd of ["failed", "whatever"]) expect(end(odd)).toMatchObject({ estado: "detenido", atencion: true });

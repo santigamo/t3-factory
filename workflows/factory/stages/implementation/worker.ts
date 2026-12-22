@@ -16,6 +16,9 @@ function prBlock(pr) {
       : "- `pr.resumen` se publica tal cual y el repo puede ser público: di solo qué cambia y por qué le sirve a quien lo usa. Nada de lo que decidió una persona, de este encargo o sus notas, ids del tracker, clientes, datos personales, rutas de esta máquina, URLs internas ni secretos. Los `desvios` no se publican.\n\n")
   );
 }
+export const NEGATIVE_TEST_RULE =
+  "`requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test.";
+
 export function buildWorkerPrompt(payload, checkout) {
   const { task, politica, validacion, revision } = payload;
   const decLines = revision?.decisiones?.length
@@ -41,7 +44,7 @@ export function buildWorkerPrompt(payload, checkout) {
     ? `\n\nHALLAZGOS DE INSPECCIÓN A CORREGIR:\n${payload.findings.map((f) => `- ${f}`).join("\n")}`
     : "";
   const negRule = politica.requiresNegativeTest
-    ? "\n- `requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test."
+    ? `\n- ${NEGATIVE_TEST_RULE}`
     : "";
 
   // With `scopeExpansion` a file outside the plan is a question, not the end of the run.

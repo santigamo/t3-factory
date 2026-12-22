@@ -18,6 +18,7 @@ import { changedSince, gitBuf, listUntrackedPaths } from "../../shared/git.ts";
 import { freezeOnce } from "../../shared/archive.ts";
 import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath, opens } from "../../shared/glob.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
+import { NEGATIVE_TEST_RULE } from "./worker.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
 import { advisorModels, applyPolicy, loadRepoPolicy, scriptsCoveredBy } from "../preflight/apply-policy.ts";
@@ -83,12 +84,18 @@ export function newStrictRules(riskRules, allowedPaths, path) {
   });
 }
 
+// The zone a person opened that this path is in. What decides checks, dependencies or agents is asked for by its
+// name, whatever zone it is in.
+function openedBy(politica, path) {
+  const z = isProtectedPath(path) ? null : (politica.zonasAbiertas || []).find((x) => opens(x.patron, path));
+  return z ? { via: "humano", abierta: true, razon: `la persona abrió ${z.patron} al responder a ${z.por}` } : null;
+}
+
 // Who decides on one path. `medida` is the real diff when the file was already edited.
 export function judgePath({ path, diff = "", medida = null }, { politica, riskRules, autoUsed = 0 }) {
   const cfg = politica.scopeExpansion || { autoMatch: [], maxLinesPerFile: 0, maxFiles: 0, advisor: false };
-  // What decides checks, dependencies or agents is asked for by its name, whatever zone it is in.
-  const abierta = isProtectedPath(path) ? null : (politica.zonasAbiertas || []).find((z) => opens(z.patron, path));
-  if (abierta) return { via: "humano", abierta: true, razon: `la persona abrió ${abierta.patron} al responder a ${abierta.por}` };
+  const abierta = openedBy(politica, path);
+  if (abierta) return abierta;
   const hard = (politica.hardStayClearPaths || []).find((g) => matchGuard(g, path));
   if (hard) return { via: "humano", razon: `quien lanzó el run cerró esa ruta (${hard})` };
   if (isProtectedPath(path)) return { via: "humano", razon: "decide dependencias, CI, checks o instrucciones de agentes" };
@@ -100,6 +107,7 @@ export function judgePath({ path, diff = "", medida = null }, { politica, riskRu
   const lines = medida || diffLines(diff);
   const total = lines.added.length + lines.removed.length;
   if (total === 0 && !medida) return dudoso("sin diff que medir");
+  if (total === 0 && medida.diff) return dudoso("cambia algo que no es el texto (permisos, por ejemplo)");
   if (total > cfg.maxLinesPerFile) return dudoso(`${total} líneas (máximo automático: ${cfg.maxLinesPerFile})`);
   const weak = weakensTests(lines);
   if (weak) return dudoso(weak);
@@ -138,7 +146,7 @@ const hashOf = (m) => createHash("sha256").update(m.diff).digest("hex").slice(0,
 function stillFits(e, medida, politica, autoUsed) {
   if (e.por === "juez") {
     // Its rules were judged when it came in: only its size and content count now.
-    return judgePath({ path: e.path, medida }, { politica, riskRules: [], autoUsed });
+    return judgePath({ path: e.path, medida }, { politica: { ...politica, zonasAbiertas: [] }, riskRules: [], autoUsed });
   }
   if (e.huella === hashOf(medida)) return { via: "ok" };
   const total = sizeOf(medida);
@@ -163,7 +171,9 @@ export function judgeRound({ peticiones = [], fuera = [], politica, riskRules, m
     const verdict = stillFits(e, medida, politica, autoUsed);
     if (verdict.via === "juez") autoUsed += 1;
     else if (verdict.via !== "ok") {
-      items.push({ path: e.path, motivo: e.motivo, diff: medida.diff.slice(0, 6000), via: verdict.via, razon: `ya editado: ${verdict.razon}`, medida: true, lineas: sizeOf(medida), huella: hashOf(medida) });
+      // It outgrew what was approved, but a person has opened that zone since.
+      const abierta = openedBy(politica, e.path);
+      items.push({ path: e.path, motivo: e.motivo, diff: abierta ? "" : medida.diff.slice(0, 6000), ...(abierta || { via: verdict.via, razon: `ya editado: ${verdict.razon}` }), medida: true, lineas: sizeOf(medida), huella: hashOf(medida) });
     }
   }
   const seen = new Set();
@@ -178,7 +188,7 @@ export function judgeRound({ peticiones = [], fuera = [], politica, riskRules, m
     if (seen.has(n.path) || politica.allowedPaths.includes(n.path)) continue;
     seen.add(n.path);
     const medida = measure(n.path);
-    const edited = medida.borrado || sizeOf(medida) > 0;
+    const edited = medida.borrado || sizeOf(medida) > 0 || Boolean(medida.diff);
     const verdict = judgePath({ path: n.path, diff: p.diff, medida: edited ? medida : null }, { politica, riskRules, autoUsed });
     if (verdict.via === "juez") autoUsed += 1;
     items.push({
@@ -255,22 +265,25 @@ export function buildExpansionAdvisorPrompt(payload, checkout, items) {
   );
 }
 
-export function buildExpandedBrief(items, politica, nota) {
+// `exige`: the run asks for a negative test since these came in, and the worker has never been told.
+export function buildExpandedBrief(items, politica, nota, exige = false) {
   const added = items.filter((it) => !it.medida).map((it) => `- \`${it.path}\``);
   const intro = added.length
     ? `Se amplía tu alcance. Ahora también puedes editar:\n${added.join("\n")}\n`
     : items.length
-      ? `Una persona ha revisado lo que ya editaste en ${items.map((it) => `\`${it.path}\``).join(", ")} y lo aprueba con la nota de abajo: aplícala.\n`
+      ? `Lo que ya editaste en ${items.map((it) => `\`${it.path}\``).join(", ")} entra en el plan${nota ? ". Lo ha revisado una persona y lo aprueba con la nota de abajo: aplícala" : ""}.\n`
       : "Las rutas que pediste ya estaban en tu alcance: edítalas.\n";
-  const sinPedir = added.length ? items.filter((it) => it.medida).map((it) => `\`${it.path}\``) : [];
+  const sinPedir = added.length ? items.filter((it) => it.medida && !it.abierta).map((it) => `\`${it.path}\``) : [];
   const sinTest = politica.requiresNegativeTest && !politica.allowedPaths.some((p) => TEST_FILE_RE.test(p));
   return (
     intro +
     (sinPedir.length ? `También queda aprobado lo que ya editaste en ${sinPedir.join(", ")}. La próxima vez, pídelo antes.\n` : "") +
     (nota ? `\nNOTA DE LA PERSONA QUE LO APROBÓ (vinculante): ${nota}\n` : "") +
     `\nToca en ellas solo lo que pediste, sin quitar ni relajar comprobaciones, y termina la tarea. El resto de reglas no cambia. allowedPaths completo: ${JSON.stringify(politica.allowedPaths)}\n` +
-    (politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
-    (sinTest ? "Ningún archivo de test está en tu alcance: si te hace falta uno para esa prueba, pídelo con `ampliaciones`.\n" : "") +
+    (exige ? `Con lo que entra, el cambio pasa a exigir una prueba negativa que aún no has declarado. ${NEGATIVE_TEST_RULE}\n` : politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
+    (sinTest ? (politica.scopeExpansion
+          ? "Ningún archivo de test está en tu alcance: si te hace falta uno para esa prueba, pídelo con `ampliaciones`.\n"
+          : `Ningún archivo de test está en tu alcance: pon esa prueba en uno dentro de ${JSON.stringify((politica.zonasAbiertas || []).map((z) => z.patron))}.\n`) : "") +
     "Devuelve el objeto JSON completo actualizado, con lo hecho en todo el run y no solo en este turno."
   );
 }
@@ -401,14 +414,17 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
           }),
         );
       }
-      // Only earlier approvals were looked at again: the worker is done, unless a person left it a note.
-      if (!pide && !(nota && admiteNota(pide, n))) return { res, politica };
+      // What came in can raise the risk after the worker finished: it has not been asked for the test the diff check
+      // is about to demand.
+      const exige = !plan.requiresNegativeTest && politica.requiresNegativeTest && !res.value.pruebaNegativa;
+      // It did not ask for anything: it is done, unless a person left it a note or that test is missing.
+      if (!pide && !((nota || exige) && n <= MAX_EXPANSION_TURNS)) return { res, politica };
 
       const before = res.value;
       res = yield* agent.try(`implement-ampliado${suffix(n)}`, {
         thread: res.thread,
         timeout,
-        brief: buildExpandedBrief(items, politica, nota),
+        brief: buildExpandedBrief(items, politica, nota, exige),
         returns: schemas.WorkerResultSchema,
       });
       if (res.outcome === "failed") return { res, politica };
