@@ -5,7 +5,12 @@ import { describeFindings, textFindings } from "./publish-guard.ts";
 
 const MAX_DEVIATIONS = 10;
 const MAX_TESTS = 12;
-const clean = (t, max) => String(t ?? "").replace(/\s+/g, " ").trim().slice(0, max);
+const HIDDEN = "[no se muestra: puede llevar un dato sensible]";
+// Looked at whole, and only then cut: half a secret no longer looks like one.
+const clean = (t, max) => {
+  const whole = String(t ?? "").replace(/\s+/g, " ").trim();
+  return textFindings(whole, "", { prose: true }).length ? HIDDEN : whole.slice(0, max);
+};
 
 function problemOf(texto, max) {
   if (!texto) return "texto vacío";
@@ -15,7 +20,7 @@ function problemOf(texto, max) {
   return leaks.length ? `no es publicable: ${describeFindings(leaks)}` : null;
 }
 
-export const initialDelivery = (pr) => ({ ...(pr ? { pr } : {}), desvios: [], pruebas: [], avisos: [] });
+export const initialDelivery = (pr) => ({ ...(pr ? { pr, prPlan: pr } : {}), desvios: [], pruebas: [], avisos: [] });
 
 // A correction that cannot be published is left out and said: it never stops the PR.
 export function foldDelivery(prev, worker) {
@@ -27,13 +32,13 @@ export function foldDelivery(prev, worker) {
   next.pruebas = [...new Set([...next.pruebas, ...(worker?.pruebasEjecutadas || []).map((p) => clean(p, 200)).filter(Boolean)])];
   const fix = worker?.pr;
   if (!fix || !next.pr) return next;
-  const pr = { ...next.pr };
+  let pr = next.pr;
   const refuse = (what, why) => next.avisos.push(`La corrección de la descripción del PR (${what}) no se usó: ${why}. Compárala con los desvíos.`);
   if (fix.resumen !== undefined) {
     const texto = String(fix.resumen).trim();
     const why = problemOf(texto, PR_SUMMARY_MAX_CHARS);
     if (why) refuse("resumen", why);
-    else pr.resumen = texto;
+    else pr = { ...pr, resumen: texto };
   }
   for (const s of fix.secciones || []) {
     const titulo = String(s.titulo).trim();
@@ -41,7 +46,7 @@ export function foldDelivery(prev, worker) {
     const texto = String(s.texto).trim();
     const why = i < 0 ? "esa sección no existe" : problemOf(texto, PR_SECTION_MAX_CHARS + 100);
     if (why) refuse(titulo, why);
-    else pr.secciones = pr.secciones.map((x, j) => (j === i ? { ...x, texto } : x));
+    else pr = { ...pr, secciones: pr.secciones.map((x, j) => (j === i ? { ...x, texto } : x)) };
   }
   next.pr = pr;
   return next;
@@ -49,7 +54,7 @@ export function foldDelivery(prev, worker) {
 
 // One line of the PR: never a leak, and never a notice to somebody whose name it happens to have.
 function line(text) {
-  return textFindings(text, "", { prose: true }).length ? null : text.replace(/(^|[^\w`])@(?=[\w-])/g, "$1@\u200b");
+  return text.includes(HIDDEN) || textFindings(text, "", { prose: true }).length ? null : text.replace(/(^|[^\w`])@(?=[\w-])/g, "$1@\u200b");
 }
 
 // Only for a body that may carry decisions (the repo's template): why it changed belongs there.
@@ -63,4 +68,16 @@ export function deliveryBlocks({ desvios = [], pruebas = [] }) {
     desvios: desvios.length ? `**Changed from the plan**\n\n${[list(changes), hidden ? `- ${hidden} more, not shown here` : ""].filter(Boolean).join("\n")}` : "",
     pruebas: tests.some(Boolean) ? `Run by the implementer:\n\n${list(tests)}` : "",
   };
+}
+
+// The text to publish. Pieces that are fine alone can look like a secret together, and what the Taller added must
+// never stop the PR: first without its lists, then with the text of the plan. `leaks` is the caller's guard.
+export function publishableText({ pr, prPlan = null, desvios = [], pruebas = [] }, build, leaks) {
+  const tries = [
+    { pr, entrega: { desvios, pruebas } },
+    { pr, entrega: null, aviso: "Los desvíos y las pruebas del implementador no salen en el PR: con ellos el texto no era publicable." },
+    ...(prPlan ? [{ pr: prPlan, entrega: null, aviso: "La descripción del PR es la del plan, sin las correcciones del implementador: con ellas no era publicable. Compárala con los desvíos." }] : []),
+  ].map((t) => ({ ...t, body: build(t.pr, t.entrega) }));
+  // None is: the first one, and the guard stops it as any other text.
+  return tries.find((t) => !leaks(t.pr, t.body).length) || tries[0];
 }

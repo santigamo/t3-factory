@@ -283,7 +283,7 @@ describe("the factory freezes at every exit and before a person's wait", () => {
     const src = read("workflows/factory/stages/preflight/workflow.ts");
     const freeze = src.indexOf("preflight.archived");
     expect(freeze).toBeGreaterThan(src.indexOf("adviseBlockers(payload"));
-    expect(freeze).toBeLessThan(src.indexOf("humanReview(bloqueantes)"));
+    expect(freeze).toBeLessThan(src.indexOf("humanReview(bloqueantes,"));
   });
 });
 

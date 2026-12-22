@@ -72,6 +72,13 @@ describe("reviewBlockers: what the human review asks", () => {
     expect(out[1].contexto).toBe("PR #42 (a.ts)");
   });
 
+  test("a PR from a fork cannot be stacked on: its branch is not here", () => {
+    const [b] = reviewBlockers([], { status: "conflict", openPrCount: 1, conflicts: [{ number: 42, fork: true, overlappingPaths: ["a.ts"], otherPaths: [] }] });
+    expect(b.optionIds.map((o) => o.id)).toEqual(["enqueue", "parallel"]);
+    expect([b.opciones, b.efectos.length]).toEqual([b.optionIds.map((o) => o.label), 2]);
+    expect(b.efectos[1]).toContain("Las dos avanzan a la vez");
+  });
+
   test("adds the unknown-PR blocker when gh could not check, even with no Tech Lead blockers", () => {
     const out = reviewBlockers([], { status: "unknown", conflicts: [], openPrCount: 0, error: "gh caído" });
     expect(out.map((b) => b.id)).toEqual(["pr-conflict-unknown"]);
@@ -82,7 +89,7 @@ describe("reviewBlockers: what the human review asks", () => {
   test("the workflow writes the full list to blockers.json before the review waits", () => {
     const src = require("node:fs").readFileSync(require("node:path").resolve(import.meta.dir, "../workflows/factory/stages/preflight/workflow.ts"), "utf8");
     const write = src.indexOf('writeArtifact(rootRunId, "blockers.json", bloqueantes)');
-    const wait = src.indexOf("yield* humanReview(bloqueantes)");
+    const wait = src.indexOf("yield* humanReview(bloqueantes,");
     expect(write).toBeGreaterThan(0);
     expect(write).toBeLessThan(wait);
   });

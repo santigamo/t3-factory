@@ -19,7 +19,8 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
   const { wait, stop } = T3;
   const { RevisionSchema } = schemas;
 
-  return Effect.fn(function* (bloqueantes) {
+  // `resueltos`: settled before asking. Answering one again is allowed, but with a real answer.
+  return Effect.fn(function* (bloqueantes, resueltos = []) {
     const espera = yield* wait("revision-humana", {
       returns: RevisionSchema,
       timeout: "2 days",
@@ -36,6 +37,10 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
       if (!isValidDecision(b, dec)) {
         return yield* stop(`Revisión humana incompleta o inválida para bloqueante "${b.id}".`);
       }
+    }
+    for (const b of resueltos) {
+      const dec = revision.decisiones.find((d) => d.id === b.id);
+      if (dec && !isValidDecision(b, dec)) return yield* stop(`Revisión humana inválida para "${b.id}", que ya estaba decidido.`);
     }
     return revision;
   });

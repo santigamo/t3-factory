@@ -183,11 +183,13 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       : null,
     // Where the work left the plan, as the Taller tells it (null: it stopped before, or an older run).
     desvios: entrega?.desvios ?? null,
+    // What the Taller says it ran, all its passes together (the checks of Pruebas are the factory's own).
+    pruebasEjecutadas: entrega?.pruebas ?? null,
     // What the advisor settled without asking anyone: another PR on the same files.
     decisionesAsesor: preflight?.decisionesAsesor || [],
     // The cleanup before the checks (null: the policy has none or the run stopped before it).
     limpieza: limpieza ? { estado: limpieza.estado, motivo: limpieza.motivo ?? null, archivos: limpieza.archivos || [], resumen: limpieza.resumen ?? null } : null,
-    avisos: [...(validation?.avisos || []), ...(entrega?.avisos || [])],
+    avisos: [...(validation?.avisos || []), ...(entrega?.avisos || []), ...(publish?.aviso ? [publish.aviso] : [])],
   };
 }
 

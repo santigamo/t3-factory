@@ -67,6 +67,8 @@ export function makeValidationSchemas(Schema, shared, implementation) {
       Schema.Struct({
         desvios: Schema.Array(Schema.Struct({ plan: Schema.String, hecho: Schema.String, motivo: Schema.String })),
         pruebas: Schema.Array(Schema.String),
+        // The text of the plan, when the Taller corrected it.
+        prPlan: Schema.optional(shared.PrTextSchema),
       }),
     ),
     // 2 for the run of Pruebas after the Taller fixed a failed check (artifacts of the first stay).
@@ -89,6 +91,8 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     title: Schema.String,
     // What the description said when published: a fix round replaces it only if nobody edited it.
     bodySha: Schema.optional(Schema.String),
+    // Something the Taller wrote was left out of it.
+    aviso: Schema.optional(Schema.String),
   });
 
   const CiCheckSchema = Schema.Struct({

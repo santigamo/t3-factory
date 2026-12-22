@@ -35,7 +35,7 @@ const HANDOFF = {
 const advice = (over = {}) => ({ blockerId: "pr-conflict", veredicto: "sobrebloqueo", opcionRecomendada: PARALLEL, confianza: "alta", explicacion: "WHY", contextoClave: "c", respuestaSugerida: "r", evidencias: [], ...over });
 const PERSON = { value: { accion: "implementar", decisiones: [{ id: "pr-conflict", pregunta: "p", respuesta: PARALLEL, optionId: "parallel", nota: "" }] } };
 
-function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF, previas, person = PERSON }: any = {}) {
+function check({ prs = [pr()], policy = { parkedPrDays: 3 }, adv = advice(), handoff = HANDOFF, previas, person = PERSON, journaled = new Map() }: any = {}) {
   process.env.T3_HOME = tmp("t3f-home-");
   const dir = tmp("t3f-park-");
   const g = (...a: string[]) => execFileSync("git", a, { cwd: dir, stdio: "pipe" });
@@ -54,6 +54,7 @@ console.log(JSON.stringify(require(${JSON.stringify(path.join(bin, "prs.json"))}
   process.env.PATH = `${bin}:${OLD.path}`;
   const briefs: Record<string, string> = {};
   const t = makeT3({
+    journaled,
     agent: (name, spec) => {
       briefs[name] = spec.brief;
       if (name === "tech-lead") return { outcome: "done", value: handoff, thread: { threadId: "t" } };
@@ -63,7 +64,7 @@ console.log(JSON.stringify(require(${JSON.stringify(path.join(bin, "prs.json"))}
   });
   // The Tech Lead's node returns the agent's answer itself.
   definePreflightWorkflow({ T3: t.T3, Effect, Option, Schema: StrictSchema, schemas: makeSchemas(StrictSchema), defaultModels: { techLead: { instanceId: "p", model: "m" }, advisor: { instanceId: "p", model: "m" } } });
-  return { ...t, briefs, go: () => t.run("pre-check", { project: dir, task: "x", rootRunId: "root1", ...(previas ? { decisionesPrevias: previas } : {}) }) };
+  return { ...t, briefs, dir, go: () => t.run("pre-check", { project: dir, task: "x", rootRunId: "root1", ...(previas ? { decisionesPrevias: previas } : {}) }) };
 }
 
 describe("a live PR on the same files", () => {
@@ -100,6 +101,26 @@ describe("a live PR on the same files", () => {
     const c = check({ policy: { activePrConflicts: "advisor", parkedPrDays: 3, activePrAskPaths: ask }, ...over });
     await c.go();
     expect(c.ran.includes("revision-humana")).toBe(asked);
+  });
+  test("one live and one parked: the areas are about the live one", async () => {
+    const c = check({ prs: [pr({ ...live.prs[0], number: 7, files: [{ path: "src/a.ts" }] }), pr({ files: [{ path: "src/a.ts" }, { path: "db/2.sql" }] })], handoff: planOf("src/a.ts", "db/1.sql"), policy: { activePrConflicts: "advisor", parkedPrDays: 3, activePrAskPaths: ["db/**"] } });
+    await c.go();
+    expect(c.ran).not.toContain("revision-humana");
+  });
+  test("a PR whose files GitHub cut is asked even without areas", async () => {
+    const files = [{ path: "src/a.ts" }, ...Array.from({ length: 99 }, (_, i) => ({ path: `src/z${i}.ts` }))];
+    const c = check({ prs: [pr({ isDraft: false, files })], policy: { activePrConflicts: "advisor" } });
+    const out = await c.go();
+    expect(c.ran).toContain("revision-humana");
+    // All its other files are closed, not the first ones.
+    expect(out.politica.hardStayClearPaths).toHaveLength(99);
+  });
+  test("a policy edited while a person decides changes nothing of what they decided", async () => {
+    const journaled = new Map();
+    const c = check({ ...live, policy: { activePrConflicts: "ask" }, journaled, person: { value: { accion: "parar", decisiones: [] } } });
+    await expect(c.go()).rejects.toThrow(/parado por revisión humana/);
+    fs.writeFileSync(path.join(c.dir, ".t3/factory.policy.json"), JSON.stringify({ allowNoChecks: true, activePrConflicts: "advisor" }));
+    await expect(c.go()).rejects.toThrow(/parado por revisión humana/);
   });
   test("the policy takes only its two words", () => {
     for (const v of ["ask", "advisor"]) validatePolicy({ activePrConflicts: v as any });
@@ -150,13 +171,45 @@ describe("a decision that came with the launch", () => {
     const c = check({ policy: {}, previas, handoff, person: answer([{ id: "pr-conflict", pregunta: "p", respuesta: wait.label, optionId: wait.id, nota: "" }]) });
     await expect(c.go()).rejects.toThrow(/encolado/);
   });
-  test("without a conflict it does nothing; stacking needs a single PR", async () => {
+  test("without a conflict it does nothing; stacking needs a single PR, of this repo", async () => {
     expect((await check({ prs: [], policy: {}, previas }).go()).revision).toBeNull();
     const both = { status: "conflict", conflicts: [{ number: 1 }, { number: 2 }] };
     const stack = [{ id: "pr-conflict", prs: [1, 2], opcion: "stack" }];
     expect(decidedAtLaunch(stack, both)).toEqual([]);
     expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1 }] })).toMatchObject([{ optionId: "stack", nota: "" }]);
+    expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1, fork: true }] })).toEqual([]);
     expect(decidedAtLaunch(undefined, both)).toEqual([]);
+    const c = check({ prs: [pr({ isCrossRepository: true })], policy: {}, previas: [{ ...previas[0], opcion: "stack" }] });
+    await c.go();
+    expect(c.ran).toContain("revision-humana");
+  });
+  test("the last word about each PR counts, and two that do not agree are asked", () => {
+    const both = { status: "conflict", conflicts: [{ number: 7 }, { number: 198 }] };
+    const say = (prs: number[], opcion: string, nota = "") => ({ id: "pr-conflict", prs, opcion, nota });
+    expect(decidedAtLaunch([say([198, 7], "parallel"), say([198], "enqueue")], both)).toEqual([]);
+    expect(decidedAtLaunch([say([198, 7], "enqueue"), say([198], "parallel", "A"), say([7], "parallel", "B")], both)).toMatchObject([{ optionId: "parallel", nota: "B · A" }]);
+  });
+  test.each([
+    ["live", { activePrConflicts: "advisor" }, { isDraft: false }],
+    ["parked", { parkedPrDays: 3 }, {}],
+  ])("the advisor never undoes a person's «wait» because another %s PR came up", async (_n, policy, over) => {
+    const c = check({ prs: [pr(over), pr({ number: 7, ...over })], policy, previas: [{ ...previas[0], opcion: "enqueue" }] });
+    await c.go();
+    expect(c.ran).toContain("revision-humana");
+    expect(JSON.parse(fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/artifacts/blockers.json"), "utf8"))[0].contexto).toContain(`al lanzar se decidió «${PR_CONFLICT_OPTIONS[0].label}»`);
+  });
+  test("with «in parallel» said for one, the advisor may settle the other, and the note still arrives", async () => {
+    const prs = [pr({ isDraft: false }), pr({ number: 7, isDraft: false })];
+    const out = await check({ prs, policy: { activePrConflicts: "advisor" }, previas }).go();
+    expect(out.decisionesAsesor).toMatchObject([{ prs: [7] }]);
+    expect(out.validacion.notas).toContain("Sobre el PR #198, dicho al lanzar: NOTA");
+    const asked = check({ prs, policy: {}, previas });
+    await asked.go();
+    expect(asked.ran).toContain("revision-humana");
+  });
+  test("a wrong answer to what was already decided stops the run: it does not erase the decision", async () => {
+    const bad = answer([{ id: "pr-conflict", pregunta: "p", respuesta: "error", nota: "" }]);
+    await expect(check({ policy: {}, previas: [{ ...previas[0], opcion: "enqueue" }], handoff, person: bad }).go()).rejects.toThrow(/inválida para "pr-conflict"/);
   });
 });
 
@@ -205,7 +258,7 @@ describe("a parked PR on the same files", () => {
 
   test("an opinion that is not the advisor's own settles nothing, whatever it says", () => {
     const own = { ...advice(), ok: true };
-    const settle = (a: any) => settledByAdvisor({ veredicto: "implementar", bloqueantes: [{ id: "pr-conflict" }], conflictosPr: { conflicts: [{ number: 1, parked: true }] }, asesorias: [a] });
+    const settle = (a: any) => settledByAdvisor({ veredicto: "implementar", bloqueantes: [{ id: "pr-conflict" }], conflictosPr: { status: "conflict", conflicts: [{ number: 1, parked: true }] }, asesorias: [a] });
     expect(settle(own)?.prs).toEqual([1]);
     expect([settle({ ...own, ok: false }), settle({ ...own, sustituida: true }), settle({ ...own, blockerId: "b1" })]).toEqual([null, null, null]);
   });

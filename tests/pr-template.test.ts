@@ -181,8 +181,8 @@ describe("wiring", () => {
     expect(shared).toContain("secciones: Schema.optional(Schema.Array(Schema.Struct({ titulo: Schema.String, texto: Schema.String }))),");
     expect(shared).toContain("seccionChecks: Schema.optional(Schema.String),");
     const val = read("workflows/factory/stages/validation/workflow.ts");
-    expect(val).toContain("secciones: prText.secciones || null,");
-    expect(val).toContain("seccionChecks: prText.seccionChecks || null,");
+    expect(val).toContain("secciones: pr.secciones || null,");
+    expect(val).toContain("seccionChecks: pr.seccionChecks || null,");
   });
 
   test("the UI says which template was read, or that there was none", () => {

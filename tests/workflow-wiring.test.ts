@@ -14,6 +14,7 @@ import { defineImplementationWorkflow } from "../workflows/factory/stages/implem
 import { expandPolitica } from "../workflows/factory/stages/implementation/scope-expansion.ts";
 import { applyPolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { definePreflightWorkflow } from "../workflows/factory/stages/preflight/workflow.ts";
+import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 import { bodyHash } from "../workflows/factory/stages/validation/publish.ts";
 import { defineValidationWorkflow } from "../workflows/factory/stages/validation/workflow.ts";
 
@@ -341,6 +342,18 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     await expect(p.go()).rejects.toThrow("HALT");
     expect(p.journaled.get("draft-pr")).toMatchObject({ ok: true, publish: { commitSha: commit, commitReused: true, bodySha: bodyHash(p.pr().body) } });
   });
+  test("a correction that cannot be published gives way to the plan's text, and it is said", async () => {
+    const p = published();
+    p.write("src/other.ts", "export const o = 2;\n");
+    const T = (texto: string) => ({ titulo: "t", resumen: texto === "PLAN" ? "PLAN" : "Fixed.", secciones: [{ titulo: "Why", texto }], seccionChecks: "Why" });
+    await expect(p.go({ ...p.payload, pr: T("Renamed token: abcdefgh1234"), entrega: { desvios: [], pruebas: [], prPlan: T("PLAN") } })).rejects.toThrow("HALT");
+    expect(p.pr().body).toContain("## Why\n\nPLAN");
+    expect(p.pr().body).not.toContain("Renamed");
+    // The commit says the same as the PR.
+    expect(p.g("log", "-1", "--format=%b")).toContain("PLAN");
+    expect(p.json("iter-2/pr.json").aviso).toMatch(/es la del plan/);
+    expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", pr: p.json("iter-2/pr.json") }).avisos).toEqual([p.json("iter-2/pr.json").aviso]);
+  });
   test("a description somebody edited is left as it is", async () => {
     const p = published((s) => ({ ...s, body: "OLD BODY, reviewed by hand" }));
     p.write("src/other.ts", "export const o = 2;\n");
@@ -484,13 +497,14 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(payloadOf("implementation").validacion.pr).toEqual(pr);
     const v1 = payloadOf("validation");
     expect(v1.pr).toEqual({ ...pr, secciones: [pr.secciones[0], { titulo: "Decision", texto: "waits for the event" }] });
-    expect(v1.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)"] });
+    expect(v1.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)"], prPlan: pr });
     expect(payloadOf("implementation-fix").validacion.pr).toEqual(v1.pr);
     const v2 = payloadOf("validation-fix");
     expect(v2.pr).toEqual({ ...v1.pr, resumen: "DONE" });
-    expect(v2.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)", "bun test b"] });
+    expect(v2.entrega).toEqual({ desvios: first.desvios, pruebas: ["bun test a (5 times)", "bun test b"], prPlan: pr });
     expect(undeclared((makeSchemas(StrictSchema) as any).ValidationPayloadSchema, v2)).toEqual([]);
     expect(finalOf(home).desvios).toEqual(first.desvios);
+    expect(finalOf(home).pruebasEjecutadas).toEqual(["bun test a (5 times)", "bun test b"]);
     expect(finalOf(home).avisos.join()).toMatch(/Nope.*esa sección no existe/);
   });
   test("the round back starts from the text the first one left, and keeps what it changed", async () => {

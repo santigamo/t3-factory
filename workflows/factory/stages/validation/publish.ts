@@ -246,9 +246,10 @@ export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus,
   const by = { juez: "automatic rule", asesor: "advisor", humano: "a person" };
   const conMotivo = Array.isArray(secciones) && secciones.length > 0;
   const widened = (ampliaciones || []).map((e) => {
-    const motivo = String(e.motivo || "").replace(/\s+/g, " ").trim().slice(0, 300);
+    const entero = String(e.motivo || "").replace(/\s+/g, " ").trim();
+    const motivo = entero.slice(0, 300);
     // A reason with a local path or a secret is left out: it must not stop the whole PR (final.json has it).
-    const publicable = conMotivo && motivo && textFindings(motivo, "", { prose: true }).length === 0;
+    const publicable = conMotivo && motivo && textFindings(entero, "", { prose: true }).length === 0;
     return `- \`${e.path}\` (approved by ${by[e.por]})${publicable ? `: ${motivo}` : ""}`;
   });
   const widenedBlock = widened.length ? `**Added to the plan during the work**\n\n${widened.join("\n")}` : "";

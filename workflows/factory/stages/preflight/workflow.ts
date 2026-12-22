@@ -76,24 +76,27 @@ export function applyConflictDecisions(politicaInicial, revision, conflictosPr) 
 
 // Every blocker the human review asks about: the Tech Lead's, plus the synthetic PR ones. Fixed option
 // ids belong only to the PR blockers; any the Tech Lead sent are dropped.
-export function reviewBlockers(techLeadBlockers, conflictosPr) {
+export function reviewBlockers(techLeadBlockers, conflictosPr, previas = []) {
   const bloqueantes = (techLeadBlockers || []).map(({ optionIds, ...b }) => b);
   if (conflictosPr.status === "conflict") {
+    const said = saidAtLaunch(previas, conflictosPr);
+    const options = conflictosPr.conflicts[0]?.fork ? PR_CONFLICT_OPTIONS.filter((o) => o.id !== "stack") : PR_CONFLICT_OPTIONS;
+    const effects = {
+      enqueue: "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
+      stack: "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
+      parallel: "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
+    };
     bloqueantes.push({
       id: "pr-conflict",
       pregunta: `Hay ${conflictosPr.conflicts.length} PR(s) abierto(s) que tocan archivos de allowedPaths. ¿Cómo procedemos?`,
       consecuenciaSiFalla: "Riesgo de conflictos de merge o pisar cambios en vuelo de otro PR.",
       hoy: `Otro PR abierto ya está cambiando archivos que este plan va a tocar.`,
-      opciones: PR_CONFLICT_OPTIONS.map((o) => o.label),
-      efectos: [
-        "El run se para encolado; hay que relanzarlo cuando se fusione ese PR. Sin conflictos, pero tarda más.",
-        "Esta tarea parte de la rama del PR; avanza ya, pero depende de que ese PR se fusione.",
-        "Las dos avanzan a la vez; habrá que resolver conflictos al fusionar la segunda.",
-      ],
-      optionIds: PR_CONFLICT_OPTIONS,
+      opciones: options.map((o) => o.label),
+      efectos: options.map((o) => effects[o.id]),
+      optionIds: options,
       recomendada: PR_CONFLICT_OPTIONS[0].label,
       contexto: conflictosPr.conflicts
-        .map((c) => `PR #${c.number}${c.parked ? `, borrador sin actividad desde ${c.updatedAt.slice(0, 10)}` : ""} (${c.overlappingPaths.join(", ")})`)
+        .map((c) => `PR #${c.number}${c.parked ? `, borrador sin actividad desde ${c.updatedAt.slice(0, 10)}` : ""}${said.has(c.number) ? `, al lanzar se decidió «${PR_CONFLICT_OPTIONS.find((o) => o.id === said.get(c.number).opcion).label}»` : ""} (${c.overlappingPaths.join(", ")})`)
         .join("; "),
     });
   } else if (conflictosPr.status === "unknown") {
@@ -115,37 +118,58 @@ export function reviewBlockers(techLeadBlockers, conflictosPr) {
   return bloqueantes;
 }
 
-// What the person launching the run already decided about the PRs on the same files. It holds only for the PRs
-// they named: one more, and it is asked. [] when there is nothing to apply.
+// The last thing said at launch about each PR on the same files: number -> decision.
+function saidAtLaunch(previas, conflictosPr) {
+  const said = new Map();
+  for (const c of conflictosPr.status === "conflict" ? conflictosPr.conflicts : []) {
+    const d = (previas || []).findLast((p) => p.id === "pr-conflict" && p.prs.includes(c.number));
+    if (d) said.set(c.number, d);
+  }
+  return said;
+}
+
+// What they added to it, for the worker, when the decision itself did not cover every PR.
+function notasAlLanzar(previas, conflictosPr) {
+  return [...saidAtLaunch(previas, conflictosPr)].filter(([, d]) => d.nota).map(([n, d]) => `Sobre el PR #${n}, dicho al lanzar: ${d.nota}`);
+}
+
+// What the person launching the run already decided about the PRs on the same files, when it answers for all of
+// them with one voice. [] otherwise: a PR they did not name, or two answers that do not go together.
 export function decidedAtLaunch(previas, conflictosPr) {
-  const prs = conflictosPr.status === "conflict" ? conflictosPr.conflicts.map((c) => c.number) : [];
-  const d = (previas || []).findLast((p) => p.id === "pr-conflict" && prs.length > 0 && prs.every((n) => p.prs.includes(n)));
-  // Stacking is on one branch.
-  if (!d || (d.opcion === "stack" && prs.length > 1)) return [];
+  const said = saidAtLaunch(previas, conflictosPr);
+  const prs = (conflictosPr.conflicts || []).map((c) => c.number);
+  const all = [...said.values()];
+  const d = all.at(-1);
+  if (!d || said.size < prs.length || all.some((x) => x.opcion !== d.opcion)) return [];
+  // Stacking is on one branch, and of this repo.
+  if (d.opcion === "stack" && (prs.length > 1 || conflictosPr.conflicts[0].fork)) return [];
   return [
     {
       id: d.id,
       pregunta: `Otros PR abiertos cambian los mismos archivos (${prs.map((n) => `#${n}`).join(", ")}). ¿Cómo seguimos?`,
       respuesta: PR_CONFLICT_OPTIONS.find((o) => o.id === d.opcion).label,
       optionId: d.opcion,
-      nota: d.nota || "",
+      nota: [...new Set(all.map((x) => x.nota).filter(Boolean))].join(" · "),
       alLanzar: true,
     },
   ];
 }
 
 // A PR on the same files is not worth interrupting anyone when it is the only doubt and the advisor is sure
-// that both can go on: a parked one, or any other if the policy says so (`activePrConflicts: "advisor"`) and
-// the advisor also sees no reason to ask. Anything less than that is asked. null: ask.
-export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, activos = false }) {
+// that both can go on: a parked one, or a live one the policy leaves to it (`asesor`) if it also sees no reason
+// to ask. What a person said at launch stands: "in parallel" counts as settled, anything else is asked again.
+// Anything less than that is asked. null: ask.
+export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, previas = [] }) {
   if (veredicto !== "implementar" || bloqueantes.length !== 1 || bloqueantes[0].id !== "pr-conflict") return null;
-  const parked = conflictosPr.conflicts.every((c) => c.parked === true);
-  if (!conflictosPr.conflicts.length || (!parked && !activos)) return null;
+  const said = saidAtLaunch(previas, conflictosPr);
+  if ([...said.values()].some((d) => d.opcion !== "parallel")) return null;
+  const open = conflictosPr.conflicts.filter((c) => !said.has(c.number));
+  if (!open.length || !open.every((c) => c.parked === true || c.asesor === true)) return null;
   const a = asesorias.find((x) => x.blockerId === "pr-conflict");
   const parallel = PR_CONFLICT_OPTIONS.find((o) => o.id === "parallel");
   if (!a || a.ok !== true || a.sustituida || a.confianza !== "alta" || a.opcionRecomendada !== parallel.label) return null;
-  if (!parked && (a.veredicto !== "sobrebloqueo" || conflictosPr.conflicts.some((c) => c.zona))) return null;
-  return { id: "pr-conflict", optionId: parallel.id, respuesta: parallel.label, explicacion: a.explicacion, prs: conflictosPr.conflicts.map((c) => c.number) };
+  if (open.some((c) => !c.parked) && a.veredicto !== "sobrebloqueo") return null;
+  return { id: "pr-conflict", optionId: parallel.id, respuesta: parallel.label, explicacion: a.explicacion, prs: open.map((c) => c.number) };
 }
 
 // Sections only travel to draft-pr when this run read the repo's template: a model that fills them
@@ -372,18 +396,19 @@ export function definePreflightWorkflow(ctx) {
             politicaInicial.prNumber,
             politicaInicial.forge || "github",
             repoPolicy.parkedPrDays ?? null,
-            repoPolicy.activePrAskPaths ?? null,
+            { modo: repoPolicy.activePrConflicts, askPaths: repoPolicy.activePrAskPaths },
           ),
         ),
       );
 
       const { veredicto, confirmables, notas, fuentesConsultadas } = validacion.value;
       const previas = decidedAtLaunch(payload.decisionesPrevias, conflictosPr);
-      let bloqueantes = reviewBlockers(validacion.value.bloqueantes, conflictosPr).filter((b) => !previas.some((p) => p.id === b.id));
+      const dudas = reviewBlockers(validacion.value.bloqueantes, conflictosPr, payload.decisionesPrevias);
+      let bloqueantes = dudas.filter((b) => !previas.some((p) => p.id === b.id));
 
       // 1e. Asesor paralelo (solo si hay bloqueantes reales antes de pedir revisión humana)
       const asesorias = bloqueantes.length > 0 ? yield* adviseBlockers(payload, bloqueantes, validacion.value, repoPolicy) : [];
-      const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, activos: repoPolicy.activePrConflicts === "advisor" });
+      const resuelto = settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesorias, previas: payload.decisionesPrevias });
       if (resuelto) bloqueantes = [];
       const requiereRevision = veredicto !== "implementar" || bloqueantes.length > 0;
       yield* Effect.sync(() => {
@@ -406,7 +431,7 @@ export function definePreflightWorkflow(ctx) {
         yield* Effect.sync(() => writeArtifact(rootRunId, "blockers.json", bloqueantes));
         yield* freezeOnce(Effect, { rootRunId, key: `${run.id}:preflight.archived`, event: "preflight.archived" });
       }
-      const respondida = requiereRevision ? yield* humanReview(bloqueantes) : null;
+      const respondida = requiereRevision ? yield* humanReview(bloqueantes, dudas.filter((b) => !bloqueantes.includes(b))) : null;
       // An answer to the same question given now replaces the one given at launch.
       const vigentes = previas.filter((p) => !respondida?.decisiones.some((d) => d.id === p.id));
       const revision = vigentes.length
@@ -460,7 +485,7 @@ export function definePreflightWorkflow(ctx) {
           bloqueantes,
           confirmables,
           notas: resuelto
-            ? [...notas, ...conflictosPr.conflicts.map((c) => `El PR #${c.number}, ${c.parked ? "un borrador aparcado" : "abierto y en marcha"}, también cambia ${c.overlappingPaths.join(", ")}. Los dos siguen en paralelo: toca ahí solo lo que pide la tarea.`)]
+            ? [...notas, ...conflictosPr.conflicts.map((c) => `El PR #${c.number}, ${c.parked ? "un borrador aparcado" : "abierto y en marcha"}, también cambia ${c.overlappingPaths.join(", ")}. Los dos siguen en paralelo: toca ahí solo lo que pide la tarea.`), ...notasAlLanzar(payload.decisionesPrevias, conflictosPr)]
             : notas,
           fuentesConsultadas,
           ...(validacion.value.pr ? { pr: prForPublish(validacion.value.pr, Boolean(repoPolicy.prTemplateSpec)) } : {}),

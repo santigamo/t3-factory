@@ -160,7 +160,7 @@ describe("the reason reaches the supervisor", () => {
     // Returned before PR conflicts, the advisor and the human review: nobody is asked.
     expect(out).toBeGreaterThan(pre.indexOf('"aplicar-politica"'));
     expect(out).toBeLessThan(pre.indexOf('"detectar-conflictos"'));
-    expect(out).toBeLessThan(pre.indexOf("humanReview(bloqueantes)"));
+    expect(out).toBeLessThan(pre.indexOf("humanReview(bloqueantes,"));
     // No branch or risk recorded for a task without plan; empty parts dropped; no fake PR question.
     expect(pre).toContain("branch: devuelta ? null : politicaInicial.branch");
     expect(pre).toContain("riskLevel: devuelta ? null : politicaInicial.riskLevel");

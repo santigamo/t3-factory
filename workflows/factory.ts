@@ -151,7 +151,7 @@ T3.workflow(
           politica,
           implementation: implValue,
           ...(entrega.pr ? { pr: entrega.pr } : {}),
-          ...(entrega.desvios.length || entrega.pruebas.length ? { entrega: { desvios: entrega.desvios, pruebas: entrega.pruebas } } : {}),
+          ...(entrega.desvios.length || entrega.pruebas.length || entrega.pr !== entrega.prPlan ? { entrega: { desvios: entrega.desvios, pruebas: entrega.pruebas, ...(entrega.pr !== entrega.prPlan ? { prPlan: entrega.prPlan } : {}) } } : {}),
           ...(attempt > 1 ? { attempt } : {}),
           ...valExtra,
         });

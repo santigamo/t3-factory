@@ -1,7 +1,8 @@
 // What the PR says once the work is done.
 import { describe, expect, test } from "bun:test";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
-import { deliveryBlocks, foldDelivery, initialDelivery } from "../workflows/factory/shared/delivery.ts";
+import { deliveryBlocks, foldDelivery, initialDelivery, publishableText } from "../workflows/factory/shared/delivery.ts";
+import { textFindings } from "../workflows/factory/shared/publish-guard.ts";
 import { applyPolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildWorkerPrompt } from "../workflows/factory/stages/implementation/worker.ts";
 import { buildPrBody } from "../workflows/factory/stages/validation/publish.ts";
@@ -24,6 +25,9 @@ describe("the Taller corrects the PR's text", () => {
   test.each([
     ["a local path", { resumen: "see /Users/someone/x.ts" }, /no es publicable/],
     ["a secret", { secciones: [{ titulo: "Why", texto: `ghp_${"a".repeat(36)}` }] }, /Why.*no es publicable/],
+    ["a password inside JSON", { resumen: 'it sent {"password": "hunter2hunter2"}' }, /no es publicable/],
+    ["an authorization header", { resumen: "with Authorization: Bearer abc123def456ghi789" }, /no es publicable/],
+    ["a file URL of this machine", { resumen: "see file:///Users/someone/private.log" }, /no es publicable/],
     ["a heading", { secciones: [{ titulo: "Why", texto: "x\n## Mine" }] }, /encabezados/],
     ["too long", { resumen: "x".repeat(601) }, /demasiado largo/],
     ["empty", { secciones: [{ titulo: "Why", texto: " " }] }, /vacío/],
@@ -33,6 +37,20 @@ describe("the Taller corrects the PR's text", () => {
     expect(out.pr).toEqual(PR);
     expect(out.avisos).toHaveLength(1);
     expect(out.avisos[0]).toMatch(why);
+  });
+  test("half a secret is not kept either: it is looked at before cutting it", () => {
+    const token = `ghp_${"a1".repeat(18)}`;
+    const long = `${"x".repeat(280)} ${token}`;
+    const out = foldDelivery(initialDelivery(PR), { desvios: [D({ hecho: long })], pruebasEjecutadas: [`${"y".repeat(190)} ${token}`, "bun test a"] });
+    expect(JSON.stringify(out)).not.toContain("ghp_");
+    const { desvios, pruebas } = deliveryBlocks(out);
+    expect(desvios).toBe("**Changed from the plan**\n\n- 1 more, not shown here");
+    expect(pruebas).toBe("Run by the implementer:\n\n- bun test a");
+  });
+  test("ordinary words about tokens are not secrets", () => {
+    for (const resumen of ["Refresh the token before it expires.", "Basic authentication is no longer used here.", "The bearer of a valid session keeps it."]) {
+      expect(foldDelivery(initialDelivery(PR), { pr: { resumen } }).avisos).toEqual([]);
+    }
   });
   test("a run without PR text, or an older worker, changes nothing", () => {
     expect(foldDelivery(initialDelivery(undefined), { pr: { resumen: "x" } })).toEqual({ desvios: [], pruebas: [], avisos: [] });
@@ -62,12 +80,37 @@ describe("the PR's body", () => {
   });
 });
 
+describe("what is published when the pieces do not fit together", () => {
+  const build = (pr: any, entrega: any) => `${pr.resumen}|${entrega ? "lists" : "none"}`;
+  const pick = (bad: string[]) => publishableText({ pr: { resumen: "FIXED" }, prPlan: { resumen: "PLAN" }, desvios: [], pruebas: [] }, build, (_p: any, b: string) => (bad.includes(b) ? ["leak"] : []));
+  test("everything, then without the lists, then the plan's text; and it is told", () => {
+    expect([pick([]).body, pick([]).aviso]).toEqual(["FIXED|lists", undefined]);
+    expect(pick(["FIXED|lists"])).toMatchObject({ body: "FIXED|none", aviso: expect.stringContaining("no salen en el PR") });
+    expect(pick(["FIXED|lists", "FIXED|none"])).toMatchObject({ body: "PLAN|none", aviso: expect.stringContaining("es la del plan") });
+    // None: the guard that comes after sees the leak.
+    expect(pick(["FIXED|lists", "FIXED|none", "PLAN|none"]).body).toBe("FIXED|lists");
+  });
+});
+
+test("a section that ends in «token:» does not turn the list after it into a credential that stops the PR", () => {
+  const pr = { ...PR, secciones: [PR.secciones[0], { titulo: "Validation", texto: "x" }, { titulo: "Notes", texto: "Renamed token:" }] };
+  const build = (p: any, entrega: any) => buildPrBody({ summary: p.resumen, changedPaths: [], checks: { results: [] }, riskLevel: 1, rootRunId: "r", iteration: 1, secciones: p.secciones, seccionChecks: "Validation", entrega });
+  const leaks = (_p: any, body: string) => textFindings(body, "x", { prose: true });
+  expect(leaks(null, build(pr, { desvios: [D()], pruebas: [] }))).toHaveLength(1);
+  const out = publishableText({ pr, desvios: [D()], pruebas: [] }, build, leaks);
+  expect(leaks(null, out.body)).toEqual([]);
+  expect(out.body).toContain("Renamed token:");
+});
+
 describe("the implementer's brief", () => {
   const ask = (pr: any) => buildWorkerPrompt({ task: "x", politica: { allowedPaths: ["a.ts"], stayClearPaths: [] }, validacion: { pr }, revision: null }, { path: "/wt", branch: "b", baseBranch: "main", baseSha: "a".repeat(40) });
   test("has the text to compare with, and its sections only when the repo has them", () => {
     expect(ask(PR)).toContain('"texto": "three runs"');
     expect(ask(PR)).toContain("`secciones`, cada una con su `titulo` exacto");
     expect(ask({ titulo: "t", resumen: "R" })).not.toContain("`secciones`");
+    // Without the template the text may be public: no decisions in it.
+    expect(ask({ titulo: "t", resumen: "R" })).toContain("Nada de lo que decidió una persona");
+    expect(ask(PR)).not.toContain("Nada de lo que decidió una persona");
     expect(ask(undefined)).not.toContain("DESCRIPCIÓN DEL PR");
   });
   test("what it may answer is declared", () => {

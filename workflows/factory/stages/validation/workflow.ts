@@ -7,7 +7,8 @@ import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } fr
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
 import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, settleIndex, restorePhoto } from "./cleanup.ts";
-import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
+import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, publishedTextFindings, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
+import { publishableText } from "../../shared/delivery.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
 // Pure, testable review-patch builder including both tracked changes and untracked new files.
@@ -343,19 +344,22 @@ export function defineValidationWorkflow(ctx) {
           try {
             const branch = implementation.checkout.branch;
             const baseBranch = implementation.checkout.baseBranch;
-            const body = buildPrBody({
-              summary: prText.resumen,
+            const build = (pr, entrega) => buildPrBody({
+              summary: pr.resumen,
               changedPaths: diff.changedPaths,
               checks,
               negativeTestStatus: diff.negativeTestStatus,
               riskLevel: politica.riskLevel,
               rootRunId,
               iteration,
-              secciones: prText.secciones || null,
-              seccionChecks: prText.seccionChecks || null,
+              secciones: pr.secciones || null,
+              seccionChecks: pr.seccionChecks || null,
               ampliaciones: politica.scopeExpansions || [],
-              entrega: payload.entrega || null,
+              entrega,
             });
+            const { pr: texto, body, aviso } = publishableText({ pr: prText, ...(payload.entrega || {}) }, build, (pr, b) =>
+              publishedTextFindings({ title: pr.titulo, summary: pr.resumen, branch, body: b }),
+            );
             const onTop = expectedHead || diffBase;
             const previo = payload.prPrevio?.number || null;
             if (forge === "github" && previo) assertSamePr({ gh: ghRunner(cwd), prNumber: previo, branch, base: baseBranch, shas: [onTop, git(cwd, ["rev-parse", "HEAD"])] });
@@ -367,7 +371,7 @@ export function defineValidationWorkflow(ctx) {
               expectedHead: onTop,
               changedPaths: toCommit,
               title: prText.titulo,
-              summary: prText.resumen,
+              summary: texto.resumen,
               branch,
               body,
               rootRunId,
@@ -387,6 +391,7 @@ export function defineValidationWorkflow(ctx) {
               prReused: false,
               title: prText.titulo,
               bodySha: bodyHash(body),
+              ...(aviso ? { aviso } : {}),
             };
             if (forge === "github") {
               // On an open PR the push is the delivery: written down at once, so a failure after it (or not

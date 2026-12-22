@@ -31,8 +31,14 @@ const SECRET_RES = [
   [/(?:^|[\s"'`(=])\/(?:Users|home)\/[A-Za-z0-9._-]+\//, "ruta local de una máquina"],
 ];
 
-// Only for prose we write (title, body): assignments of credentials.
-const PROSE_ONLY_RES = [[/(?:api[_-]?key|token|secret|password|passwd)\s*[:=]\s*["']?[^\s"',;}{]{8,}/i, "credencial asignada"]];
+// Only for prose we write (title, body): assignments of credentials and headers, which code names all the time.
+const PROSE_ONLY_RES = [
+  [/(?:api[_-]?key|token|secret|password|passwd)["']?\s*[:=]\s*["']?[^\s"',;}{]{8,}/i, "credencial asignada"],
+  [/\b(?:Bearer|Basic)\s+(?=[A-Za-z0-9._~+/=-]*\d)[A-Za-z0-9._~+/=-]{16,}/i, "cabecera de autorización"],
+  [/\b\d{8,10}:[A-Za-z0-9_-]{35}\b/, "token de Telegram"],
+  [/\bEAA[A-Za-z0-9]{20,}\b/, "token de Meta"],
+  [/file:\/\/\/?(?:Users|home)\//i, "ruta local de una máquina"],
+];
 
 export function sensitivePathFindings(paths) {
   const out = [];
