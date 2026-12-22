@@ -53,6 +53,7 @@
     "verifier": {"instanceId": "antigravity", "model": "gemini-4-neon", "options": [{"id": "thought_level", "value": "high"}]},
     "timeout": "20 minutes",
     "fixRounds": 1,
+    "agreedMinors": 2,
     "security": {
       "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]}
     }

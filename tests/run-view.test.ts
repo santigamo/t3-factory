@@ -247,6 +247,16 @@ describe("the steps a person reads", () => {
     expect([of("cancelled"), of("stopped"), of("running")]).toEqual(["cancelled", "failed", "completed"]);
   });
 
+  test("the minors that go along are told in the step that decides, and its agent has its row", () => {
+    const steps = [step("filter-findings", { veredicto: "con_hallazgos", confirmados: [{}], sinComprobar: [] }), agent("agrupar-menores", { grupos: [] }, [turn()]), step("aplicar-decisiones", { arreglar: [{ id: "H1", nota: "" }], menoresArreglar: [{ id: "H2" }, { id: "H3" }], aceptados: [] })].map((s) => ({ ...s, childRunId: "s" }));
+    const run = runOf(steps, [child("s", "review")]);
+    const line = linesOf(run, "review").at(-1)!;
+    expect(text(line)).toBe("Decidir qué se arregla · 1 vuelve al Taller, 2 menores de paso");
+    expect(line.stats!.cost!.usd).toBeGreaterThan(0);
+    expect(runStats(run, buildRunTrace(run, topology)).stages[0].rows.map((r: any) => r.label)).toEqual(["Decidir qué se arregla, menores"]);
+    expect(stepLabel("reagrupar-menores")).toBe("Decidir qué se arregla");
+  });
+
   test("the words next to a name: the state only when the icon is not enough", () => {
     expect(stepOutcome({ status: "waiting", summary: "x" })).toBe("te espera");
     expect(stepOutcome({ status: "failed", summary: "falló bun test" })).toBe("falló bun test");

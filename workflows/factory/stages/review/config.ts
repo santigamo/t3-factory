@@ -2,7 +2,7 @@
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { BUILTIN_LENSES, isLensFile } from "./lenses.ts";
 
-const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "security"]);
+const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "agreedMinors", "security"]);
 const LEVEL_KEYS = new Set(["match", "maxLines", "seats", "negativeTest"]);
 const SEAT_KEYS = new Set(["id", "model", "lenses"]);
 const SECURITY_KEYS = new Set(["model", "match", "level", "lenses"]);
@@ -27,6 +27,7 @@ export function validateReview(review, source, isValidModelChoice) {
   if (!isValidModelChoice(review.verifier)) throw bad("necesita verifier (instanceId y model): quien comprueba los hallazgos en el código");
   if (review.timeout !== undefined && !/^[1-9]\d? minutes$/.test(review.timeout)) throw bad('timeout debe ser como "20 minutes" (máximo 99)');
   if (review.fixRounds !== undefined && review.fixRounds !== 0 && review.fixRounds !== 1) throw bad("fixRounds debe ser 0 (solo informa) o 1 (una vuelta al Taller)");
+  if (review.agreedMinors !== undefined && (!Number.isInteger(review.agreedMinors) || review.agreedMinors < 2 || review.agreedMinors > 8)) throw bad("agreedMinors debe ser un entero entre 2 y 8: cuántos revisores deben coincidir en un menor");
   const lensOk = (l) => typeof l === "string" && (Object.hasOwn(BUILTIN_LENSES, l) || (isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/")));
   const patterns = (list) => Array.isArray(list) && list.every((g) => typeof g === "string" && normalizeRelPath(g).ok);
   if (review.security !== undefined) {

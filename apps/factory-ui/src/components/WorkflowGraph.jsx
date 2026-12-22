@@ -121,7 +121,8 @@ const STEP_POSITIONS = {
   "filter-findings": { x: 416, y: 46 },
   "preguntar-hallazgos": { x: 20, y: 158 },
   "decidir-hallazgos": { x: 218, y: 158 },
-  "aplicar-decisiones": { x: 416, y: 158 },
+  "agrupar-menores": { x: 416, y: 158 },
+  "aplicar-decisiones": { x: 416, y: 270 },
   // 05 · Staging
   "merge-staging": { x: 20, y: 46 },
   // 06 · Producción
@@ -132,9 +133,9 @@ const STAGE_LAYOUT = {
   preflight: { x: 0, y: 0, width: 1008, height: 270 },
   implementation: { x: 1050, y: 0, width: 414, height: 170 },
   validation: { x: 1050, y: 200, width: 812, height: 270 },
-  review: { x: 0, y: 310, width: 614, height: 270 },
-  staging: { x: 656, y: 310, width: 216, height: 160 },
-  release: { x: 894, y: 310, width: 216, height: 160 },
+  review: { x: 0, y: 310, width: 614, height: 382 },
+  staging: { x: 656, y: 510, width: 216, height: 160 },
+  release: { x: 894, y: 510, width: 216, height: 160 },
 };
 
 function buildSubtitle(stepDef, liveStep, status, nowMs) {

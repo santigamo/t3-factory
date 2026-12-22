@@ -26,6 +26,11 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     rebajado: Schema.optional(Schema.Boolean),
     // What the person said when deciding on it.
     nota: Schema.optional(Schema.String),
+    // A minor several reviewers saw, fixed along with the rest; `juntos`: the other ids that are the same.
+    opcional: Schema.optional(Schema.Boolean),
+    juntos: Schema.optional(Schema.Array(Schema.String)),
+    // After a round back: found on the fix, sent and not fixed, or never sent.
+    enVuelta: Schema.optional(Schema.Literals(["nuevo", "sin_arreglar", "sin_enviar"])),
   });
   const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String) });
 
@@ -38,6 +43,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     // From here to `rutas`, absent in runs planned before the round back existed.
     // Rounds back to the Taller the policy allows (0: only report).
     fixRounds: Schema.optional(Schema.Number),
+    // How many reviewers must agree on a minor for it to join the round (0: none does).
+    agreedMinors: Schema.optional(Schema.Number),
     // Second pass on the fix alone: the commit it starts from. null: the whole change.
     desde: Schema.optional(Schema.NullOr(Schema.String)),
     // Files the reviewers look at: the whole change's, or the fix's.
@@ -87,6 +94,11 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     resueltos: Schema.optional(Schema.Array(FindingSchema)),
     // What goes back to the Taller now.
     arreglar: Schema.optional(Schema.Array(Schema.Struct({ id: Schema.String, nota: Schema.String }))),
+    // And the minors that go with it, whole: the rest of them is only counted here.
+    menoresArreglar: Schema.optional(Schema.Array(FindingSchema)),
+  });
+  const MinorGroupsSchema = Schema.Struct({
+    grupos: Schema.Array(Schema.Struct({ ids: Schema.Array(Schema.String), cierto: Schema.Boolean, tocaDiseno: Schema.Boolean, motivo: Schema.String })),
   });
   const FixCheckSchema = Schema.Struct({
     arreglos: Schema.Array(Schema.Struct({ id: Schema.String, estado: Schema.Literals(["resuelto", "no_resuelto", "no_comprobable"]), motivo: Schema.String })),
@@ -118,5 +130,5 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
       }),
     ),
   });
-  return { FixCheckSchema, FindingDecisionsSchema, SeatReportSchema, ReviewPlanSchema, PanelSchema, VerdictsSchema, ReviewResultSchema, ReviewPayloadSchema };
+  return { FixCheckSchema, MinorGroupsSchema, FindingDecisionsSchema, SeatReportSchema, ReviewPlanSchema, PanelSchema, VerdictsSchema, ReviewResultSchema, ReviewPayloadSchema };
 }

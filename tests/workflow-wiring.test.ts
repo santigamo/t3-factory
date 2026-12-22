@@ -644,6 +644,15 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     // One report in two places: one iteration.
     expect(runFinals("run-root").map((x: any) => x.iteration)).toEqual([2]);
   });
+  test("a minor several reviewers saw goes with the round, and the report says which were optional", async () => {
+    const opt = { ...hall("H7"), severidad: "minor", opcional: true, tambien: ["dos"], juntos: ["H8"] };
+    const { home, out } = await go({ ...upTo04, review: rev({ menoresArreglar: [opt] }), "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
+    await out;
+    expect(payloadOf("implementation-r2").findings[0]).toContain("ESC-H7");
+    expect(payloadOf("review-r2").segunda.arreglados.map((h: any) => [h.id, h.opcional])).toEqual([["H1", undefined], ["H3", undefined], ["H7", true]]);
+    expect(undeclared((makeSchemas(StrictSchema) as any).ReviewPayloadSchema, payloadOf("review-r2"))).toEqual([]);
+    expect(finalOf(home).vuelta).toMatchObject({ hallazgos: ["H1", "H3", "H7"], opcionales: ["H7"] });
+  });
   test("one round at most, whatever the second pass says", async () => {
     const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": green2, "review-r2": rev({ commitSha: C2, iteration: 2 }) });
     await out;

@@ -10,9 +10,9 @@ import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, SECURITY_SEAT, securitySeat } from "./config.ts";
-import { applyDecisions, NEGATIVE_TEST_ID, missingNegativeTest, batches, commitReader, dropReasons, forPerson, isSerious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
+import { agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, reviewVerdict, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
-import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
+import { buildFacts, buildFixCheckPrompt, buildMinorsPrompt, buildSeatPrompt, buildVerifierPrompt, MAX_MINORS } from "./prompts.ts";
 
 export function numstat(cwd, base, head) {
   return git(cwd, ["-c", "core.quotepath=off", "diff", "--numstat", "--no-renames", base, head])
@@ -43,7 +43,8 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
   // only if the fix raised the level.
   const entera = !segunda || nivel > segunda.nivel;
-  const found = new Set((segunda?.arreglados || []).flatMap((h) => [h.asiento, ...(h.tambien || [])]));
+  // The optional ones went along: the verifier checks them, and nobody else is called for them.
+  const found = new Set((segunda?.arreglados || []).filter((h) => !h.opcional).flatMap((h) => [h.asiento, ...(h.tambien || [])]));
   const desde = entera ? null : segunda.commitAnterior;
   const rutas = desde ? numstat(checkout.path, desde, publish.commitSha).map((f) => f.path) : changedPaths;
   // A fix that touches a security path is looked at by security, whoever found what it fixes.
@@ -62,7 +63,7 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
     lensPaths[lens] = abs(rel);
   }
   writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
-  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
+  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
 }
 
 export function defineReviewWorkflow(ctx) {
@@ -173,22 +174,28 @@ export function defineReviewWorkflow(ctx) {
       );
 
       // 4c. What stays open. A verifier's word counts only for its own batch.
+      const nuevo = mergeVerdicts(hallazgos, checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : [])));
       const filtrado = yield* step(
         "filter-findings",
         { returns: schemas.ReviewResultSchema },
         Effect.sync(() => {
-          const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
-          const nuevo = mergeVerdicts(hallazgos, verdicts);
           const falta = plan.exigePrueba && payload.pruebaNegativa && payload.pruebaNegativa.status !== "present" ? [missingNegativeTest(plan.nivel, payload.changedPaths)] : [];
           const fixed = mergeFixes(
             sent.filter((h) => h.id !== NEGATIVE_TEST_ID),
             fixes.flatMap((r, i) => (r.outcome === "done" ? r.value.arreglos.filter((a) => fixLots[i].some((h) => h.id === a.id)) : [])),
           );
           // What the first pass left open and nobody sent to fix is still open.
+          const from = (list, where) => (segunda ? fromRound(list, where) : list);
           const merged = {
             ...nuevo,
-            confirmados: [...falta, ...fixed.confirmados, ...(segunda?.confirmados || []), ...nuevo.confirmados],
-            sinComprobar: [...fixed.sinComprobar, ...(segunda?.sinComprobar || []), ...nuevo.sinComprobar],
+            confirmados: [
+              ...from(falta, sent.some((h) => h.id === NEGATIVE_TEST_ID) ? "sin_arreglar" : "nuevo"),
+              ...from(fixed.confirmados, "sin_arreglar"),
+              ...from(segunda?.confirmados || [], "sin_enviar"),
+              ...from(nuevo.confirmados, "nuevo"),
+            ],
+            sinComprobar: [...from(fixed.sinComprobar, "sin_arreglar"), ...from(segunda?.sinComprobar || [], "sin_enviar"), ...from(nuevo.sinComprobar, "nuevo")],
+            menores: [...nuevo.menores, ...fixed.menores],
           };
           // Reviewers are told not to write: if one did, what they read may not be what was published.
           const head = gitTry(checkout.path, ["rev-parse", "HEAD"]);
@@ -210,10 +217,11 @@ export function defineReviewWorkflow(ctx) {
               ...(falta.length ? [] : sent.filter((h) => h.id === NEGATIVE_TEST_ID).map((h) => ({ ...h, comprobacion: `la prueba negativa ya está: ${payload.pruebaNegativa?.path || "en el cambio"}` }))),
             ],
             arreglar: [],
+            menoresArreglar: [],
           };
           writeArtifact(rootRunId, scopedArtifactPath("review.json", { iteration }), whole);
           const { duplicados: _, ...rest } = whole;
-          const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado), menores: whole.menores.length, descartados: whole.descartados.length };
+          const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado || h.opcional), menores: whole.menores.length, descartados: whole.descartados.length };
           appendEventOnce(rootRunId, `${run.id}:review.done`, "review.done", {
             iteration,
             nivel: result.nivel,
@@ -249,16 +257,34 @@ export function defineReviewWorkflow(ctx) {
         // Nobody answered: those stay open and the rest is fixed all the same. The PR is already there.
         if (!Option.isNone(answer)) decisiones = answer.value.decisiones;
       }
+      // Something goes back: the minors several reviewers agree on can go with it. Never a reason to go back.
+      const decidido = applyDecisions(filtrado, decisiones);
+      const min = plan.agreedMinors ?? 0;
+      const candidatos = decidido.arreglar.length && min ? nuevo.menores.filter((h) => !h.tocaDiseno).slice(0, MAX_MINORS) : [];
+      let menoresArreglar = [];
+      if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {
+        const van = new Set(decidido.arreglar.map((a) => a.id));
+        const res = yield* askTwice("agrupar-menores", "reagrupar-menores", {
+          project: payload.project,
+          model: plan.verifier,
+          title: `Menores en los que coinciden (${candidatos.length})`,
+          timeout: plan.timeout,
+          brief: buildMinorsPrompt(plan, candidatos, [...decidido.confirmados, ...decidido.sinComprobar].filter((h) => van.has(h.id)), change),
+          returns: schemas.MinorGroupsSchema,
+        });
+        // Without an answer they stay in the report, as always.
+        if (res.outcome === "done") menoresArreglar = agreedMinors(candidatos, res.value.grupos, min);
+      }
       return yield* step(
         "aplicar-decisiones",
         { returns: schemas.ReviewResultSchema },
         Effect.sync(() => {
-          const result = applyDecisions(filtrado, decisiones);
+          const result = { ...decidido, menoresArreglar };
           const path = scopedArtifactPath("review.json", { iteration });
           const whole = readRunJson(rootRunId, join("artifacts", path)) || {};
           const { menores: _m, descartados: _d, rebajados: _r, ...rest } = result;
           writeArtifact(rootRunId, path, { ...whole, ...rest });
-          appendEventOnce(rootRunId, `${run.id}:review.decided`, "review.decided", { iteration, arreglar: result.arreglar.map((a) => a.id), aceptados: result.aceptados.map((h) => h.id), decisiones: decisiones.length });
+          appendEventOnce(rootRunId, `${run.id}:review.decided`, "review.decided", { iteration, arreglar: result.arreglar.map((a) => a.id), menores: menoresArreglar.map((h) => h.id), aceptados: result.aceptados.map((h) => h.id), decisiones: decisiones.length });
           return result;
         }),
       );

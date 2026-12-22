@@ -241,9 +241,10 @@ T3.workflow(
       const ids = new Map((inspeccion.arreglar || []).map((a) => [a.id, a.nota || ""]));
       if (ids.size) {
         const abiertos = [...inspeccion.confirmados, ...inspeccion.sinComprobar];
-        const enviados = abiertos.filter((h) => ids.has(h.id)).map((h) => (ids.get(h.id) ? { ...h, nota: ids.get(h.id) } : h));
+        const enviados = abiertos.filter((h) => ids.has(h.id)).map((h) => (ids.get(h.id) ? { ...h, nota: ids.get(h.id) } : h)).concat(inspeccion.menoresArreglar || []);
         const anterior = ronda.val.publish;
-        vuelta = { hallazgos: enviados.map((h) => h.id), commitAnterior: anterior.commitSha };
+        const opcionales = enviados.filter((h) => h.opcional).map((h) => h.id);
+        vuelta = { hallazgos: enviados.map((h) => h.id), ...(opcionales.length ? { opcionales } : {}), commitAnterior: anterior.commitSha };
         yield* Effect.sync(() => appendEventOnce(rootRunId, `${run.id}:rework`, "factory.rework", { iteration: it + 1, hallazgos: vuelta.hallazgos }));
         const nueva = yield* tallerYPruebas({
           it: iteration + 1,

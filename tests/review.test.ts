@@ -6,7 +6,7 @@ import path from "node:path";
 import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel, securitySeat } from "../workflows/factory/stages/review/config.ts";
-import { applyDecisions, batches, citationProblem, commitReader, dropReasons, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
+import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
@@ -33,8 +33,8 @@ const REVIEW = {
   },
   verifier: model("juez"),
 };
-const roundPolicy = (s: any, fixRounds: number) => {
-  s.write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, fixRounds } }));
+const roundPolicy = (s: any, fixRounds: number, more: any = {}) => {
+  s.write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, fixRounds, ...more } }));
   execFileSync("git", ["commit", "-qam", "policy"], { cwd: s.dir });
   s.payload.publish.commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: s.dir }).toString().trim();
 };
@@ -98,6 +98,8 @@ describe("the review policy", () => {
     bad((r) => (r.extra = 1));
     for (const n of [2, -1, true, "1"]) bad((r) => (r.fixRounds = n));
     for (const n of [0, 1]) validatePolicy({ review: { ...REVIEW, fixRounds: n } });
+    for (const n of [0, 1, 9, 2.5, true, "2"]) bad((r) => (r.agreedMinors = n));
+    validatePolicy({ review: { ...REVIEW, agreedMinors: 2 } });
   });
   test("the level only goes up from what the Tech Lead proposed", () => {
     const lvl = (o: any) => chooseLevel(REVIEW, o).nivel;
@@ -222,9 +224,14 @@ describe("the filter", () => {
     // False and duplicate at once is a contradiction: two verifiers could close a real one between them.
     const cross = mergeVerdicts([h[0], h[1]], [v("H1", "falso", { duplicadoDe: "H2" }), v("H2", "falso", { duplicadoDe: "H1" })]);
     expect([cross.sinComprobar.length, cross.descartados.length]).toEqual([2, 0]);
-    // Brought down to minor: closed, but marked. Unless it touches the design.
+    // Brought down to minor: closed, but marked, and with its design flag for whoever reads the report.
     expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor" })]).menores[0]).toMatchObject({ id: "H1", rebajado: true });
-    expect(mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor", tocaDiseno: true })]).confirmados).toHaveLength(1);
+    const design = mergeVerdicts([h[0]], [v("H1", "confirmado", { severidad: "minor", tocaDiseno: true })]);
+    expect([design.confirmados, design.menores]).toMatchObject([[], [{ id: "H1", rebajado: true, tocaDiseno: true }]]);
+    // The same failure said twice: the serious one stays, with the other's seat and design flag.
+    const both = mergeVerdicts([h[0], h[1]], [v("H1", "confirmado"), v("H2", "confirmado", { severidad: "minor", tocaDiseno: true, duplicadoDe: "H1" })]);
+    expect([both.confirmados, both.menores]).toMatchObject([[{ id: "H1", severidad: "major", tocaDiseno: true, tambien: ["H2"] }], []]);
+    expect(mergeVerdicts([h[0], h[1]], [v("H1", "confirmado", { severidad: "minor", duplicadoDe: "H2" }), v("H2", "confirmado", { severidad: "minor" })]).menores).toMatchObject([{ id: "H2", tambien: ["H1"] }]);
   });
   test("duplicates merge into one that stays open, and never erase each other", () => {
     const h = ["H1", "H2"].map((id) => ({ ...finding(), id, asiento: id }));
@@ -526,7 +533,7 @@ describe("the negative test a level asks for", () => {
     expect(ok.out).toMatchObject({ veredicto: "limpia", resueltos: [{ id: "N1", comprobacion: expect.stringContaining("src/a.test.ts") }] });
     expect(names(ok.log).filter((n) => n.includes("arreglos"))).toEqual([]);
     const still = again(none);
-    expect([still.out.veredicto, still.out.confirmados.map((h: any) => h.id), still.out.resueltos]).toEqual(["con_hallazgos", ["N1"], []]);
+    expect([still.out.veredicto, still.out.confirmados.map((h: any) => [h.id, h.enVuelta]), still.out.resueltos]).toEqual(["con_hallazgos", [["N1", "sin_arreglar"]], []]);
   });
   test("the plan already asks the worker for it when its level is known", () => {
     const { dir } = withReview(levels("1"));
@@ -608,6 +615,71 @@ describe("the stage with a round back", () => {
     expect(names({ "preparar-inspeccion": plan })).toEqual(["review-panel", "filter-findings"]);
     expect(names({ "preparar-inspeccion": plan, "review-panel": old("review-panel"), "filter-findings": result })).toEqual([]);
   });
+  // Two reviewers: a serious one from the first, and whatever minors each saw.
+  const minor = (titulo: string, over: any = {}) => finding({ severidad: "minor", titulo, ...over });
+  function minors({ uno, dos, verdicts = [verdict("H1")], groups = { grupos: [] }, more = { agreedMinors: 2 }, answer = null }: any) {
+    const s = setup();
+    roundPolicy(s, 1, more);
+    const steps: any[] = [];
+    const reply = (name: string) =>
+      name === "revisor-uno" ? done({ hallazgos: uno, sinRevisar: [] })
+      : name === "revisor-dos" ? done({ hallazgos: dos, sinRevisar: [] })
+      : name.startsWith("verificar") ? done({ veredictos: verdicts })
+      : groups.outcome ? groups : done(groups);
+    const r = drive(s.payload, reply, steps, answer);
+    return { ...r, steps, asked: r.log.filter((l) => l.name.includes("agrupar")), art: () => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/review.json"), "utf8")) };
+  }
+  const same = (ids: string[], over: any = {}) => ({ grupos: [{ ids, cierto: true, tocaDiseno: false, motivo: "src/a.ts:2", ...over }] });
+  test("a minor two reviewers saw goes along with what goes back, as one, and it is told apart", () => {
+    const r = minors({ uno: [finding(), minor("ONE"), minor("ALONE")], dos: [minor("TWO")], groups: same(["H4", "H2"]) });
+    expect(r.asked.map((l: any) => [l.name, l.spec.model.model])).toEqual([["agrupar-menores", "juez"]]);
+    // It is told what is already going, and never who saw what.
+    for (const t of ["ONE", "TWO", "ALONE", "- H1: "]) expect(r.asked[0].spec.brief).toContain(t);
+    expect(r.asked[0].spec.brief).not.toMatch(/"asiento"|"uno"|"dos"/);
+    expect(r.out.arreglar.map((a: any) => a.id)).toEqual(["H1"]);
+    expect(r.out.menoresArreglar).toMatchObject([{ id: "H2", asiento: "uno", tambien: ["dos"], juntos: ["H4"], opcional: true, severidad: "minor", comprobacion: "src/a.ts:2" }]);
+    expect(r.out.menoresArreglar[0].escenario).toContain("También: TWO (src/a.ts:");
+    expect([r.out.menores, r.out.confirmados.length, r.art().menoresArreglar.length]).toEqual([3, 1, 1]);
+    const sent = reviewFixFinding([...r.out.confirmados, ...r.out.menoresArreglar], "c1");
+    expect(sent.split("[H2]")[1]).toContain("opcional");
+    expect(sent.split("[H2]")[0]).not.toContain("opcional");
+  });
+  test.each([
+    ["the policy does not say so", { more: {} }, 0],
+    ["nothing goes back", { verdicts: [verdict("H1", { veredicto: "falso" })] }, 0],
+    ["what was serious waits for a person who left it open", { verdicts: [verdict("H1", { tocaDiseno: true })] }, 0],
+    ["one reviewer saw them all", { uno: [finding(), minor("ONE"), minor("X")], dos: [] }, 0],
+    ["the policy wants more of them", { more: { agreedMinors: 3 } }, 0],
+    ["the verifier does not answer", { groups: { outcome: "failed", reason: "x" } }, 2],
+    ["they are not the same", { groups: { grupos: [] } }, 1],
+    ["it is not true", { groups: same(["H2", "H3"], { cierto: false }) }, 1],
+    ["it touches the design", { groups: same(["H2", "H3"], { tocaDiseno: true }) }, 1],
+    ["the group has one real id", { groups: same(["H2", "H9", "H2"]) }, 1],
+  ])("no minor goes along when %s", (_n, over: any, calls) => {
+    const r = minors({ uno: [finding(), minor("ONE")], dos: [minor("TWO")], groups: same(["H2", "H3"]), ...over });
+    expect([r.asked.length, r.out.menoresArreglar]).toEqual([calls, []]);
+  });
+  test("one brought down to minor that touches the design is reported: no question, no block, no fix", () => {
+    const r = minors({ uno: [finding()], dos: [], verdicts: [verdict("H1", { severidad: "minor", tocaDiseno: true })] });
+    expect(r.steps.map(([k]: any) => k)).toEqual(["preparar-inspeccion", "review-panel", "filter-findings"]);
+    expect(r.out).toMatchObject({ veredicto: "limpia", arreglar: [], rebajados: [{ id: "H1", tocaDiseno: true }] });
+    // Nor does it slip into the round with other minors.
+    const two = minors({ uno: [finding(), finding(), minor("ONE")], dos: [minor("TWO")], verdicts: [verdict("H1"), verdict("H2", { severidad: "minor", tocaDiseno: true })], groups: same(["H2", "H3", "H4"]) });
+    expect(two.asked[0].spec.brief).not.toContain('"H2"');
+    expect(two.out.menoresArreglar).toMatchObject([{ id: "H3", juntos: ["H4"] }]);
+  });
+  test("a flood of minors does not flood the verifier", () => {
+    const many = Array.from({ length: 30 }, (_, i) => minor(`M${i}`));
+    const r = minors({ uno: [finding(), ...many], dos: many });
+    expect(r.asked[0].spec.brief.match(/"id": "H/g)).toHaveLength(40);
+  });
+  test("a minor is in one group at most, and the seats of a merged one count", () => {
+    const m = (id: string, asiento: string, over = {}) => ({ ...minor(id), id, asiento, ...over });
+    const g = (ids: string[]) => ({ ids, cierto: true, tocaDiseno: false, motivo: "m" });
+    const list = [m("H2", "a"), m("H3", "b"), m("H4", "c"), m("H10", "d", { tambien: ["a"] })];
+    expect(agreedMinors(list, [g(["H3", "H2"]), g(["H3", "H4"]), g(["H10"])], 2).map((x: any) => [x.id, x.juntos, x.tambien])).toEqual([["H2", ["H3"], ["b"]], ["H10", [], ["a"]]]);
+    expect(agreedMinors(list, [g(["H10", "H2", "H4"])], 3).map((x: any) => x.id)).toEqual(["H2"]);
+  });
   test("a review with a hole does not go back", () => {
     const s = setup();
     roundPolicy(s, 1);
@@ -630,6 +702,7 @@ describe("the stage with a round back", () => {
     const payload = { ...s.payload, iteration: 2, changedPaths, publish: { commitSha: g("rev-parse", "HEAD"), prNumber: 5 }, segunda };
     return { ...s, payload, commitAnterior };
   }
+  const f2 = (id: string) => ({ ...finding(), id, asiento: "uno", comprobacion: "c" });
   const fixed = (estado: string) => done({ arreglos: [{ id: "H1", estado, motivo: "m" }] });
   test("the second pass asks who found it about the fix alone, and the verifier whether it is fixed", () => {
     const s = second();
@@ -652,6 +725,28 @@ describe("the stage with a round back", () => {
     const silent = run({ outcome: "failed", reason: "x" });
     expect(silent.log.map((l) => l.name)).toContain("reverificar-arreglos-1");
     expect(silent.out).toMatchObject({ veredicto: "con_hallazgos", sinComprobar: [{ id: "H1" }] });
+  });
+  test("an optional minor calls nobody back, and left unfixed it blocks nothing", () => {
+    const opt = { ...finding({ severidad: "minor" }), id: "H5", asiento: "uno", tambien: ["dos"], opcional: true, comprobacion: "c" };
+    const run = (estado: string) => {
+      const base = second({ confirmados: [] });
+      base.payload.segunda.arreglados = [...base.payload.segunda.arreglados, opt];
+      return drive(base.payload, (name) => (name === "verificar-arreglos-1" ? done({ arreglos: [{ id: "H1", estado: "resuelto", motivo: "m" }, { id: "H5", estado, motivo: "m5" }] }) : clean));
+    };
+    const no = run("no_resuelto");
+    expect(no.log.map((l) => l.name)).toEqual(["revisor-dos", "verificar-arreglos-1"]);
+    expect(no.out).toMatchObject({ veredicto: "limpia", confirmados: [], sinComprobar: [], menores: 1, rebajados: [{ id: "H5", enVuelta: "sin_arreglar", comprobacion: "m5" }] });
+    expect(run("no_comprobable").out.veredicto).toBe("limpia");
+    expect(run("resuelto").out).toMatchObject({ resueltos: [{ id: "H1" }, { id: "H5" }], menores: 0 });
+  });
+  test("after the round, each open one says where it comes from", () => {
+    const s = second({ sinComprobar: [f2("H9")] });
+    const { out } = drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 2;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1")] }) : fixed("no_resuelto")));
+    expect([...out.confirmados, ...out.sinComprobar].map((h: any) => [h.id, h.enVuelta])).toEqual([["H1", "sin_arreglar"], ["H7", "sin_enviar"], ["S1", "nuevo"], ["H9", "sin_enviar"]]);
+    const doubt = drive(second({ confirmados: [] }).payload, (name) => (name.includes("arreglos") ? fixed("no_comprobable") : clean)).out;
+    expect(doubt.sinComprobar).toMatchObject([{ id: "H1", enVuelta: "sin_arreglar" }]);
+    // The first pass has nothing to tell apart.
+    expect(start(0, [verdict("H1")]).out.confirmados[0].enVuelta).toBeUndefined();
   });
   test("what the fix itself breaks is found under another letter", () => {
     const s = second({ confirmados: [] });
@@ -721,6 +816,16 @@ describe("what it means for the merge", () => {
     expect(mergeBlockers({ estado: "pr_ready", approvals: [], politica: { inspeccion: true }, pr: null, inspeccion: { ...ok, commitSha: undefined } }).join()).toContain("no es del commit");
     expect(blockers({ ...ok, confirmados: [finding()] })).toHaveLength(1);
     expect(blockers({ ...ok, sinComprobar: [finding()] })).toHaveLength(1);
+  });
+  test("the blockers tell a new failure from one the round did not fix", () => {
+    const h = (enVuelta?: string) => ({ ...finding(), enVuelta });
+    expect(blockers({ ...ok, veredicto: "con_hallazgos", confirmados: [h("nuevo"), h("sin_arreglar"), h("nuevo")], sinComprobar: [h("sin_enviar")] })).toEqual([
+      "inspección: 3 hallazgos graves confirmados (2 de la segunda pasada, 1 que la vuelta no arregló)",
+      "inspección: 1 hallazgos graves sin comprobar (1 sin enviar a arreglar)",
+    ]);
+    expect(blockers({ ...ok, veredicto: "con_hallazgos", confirmados: [h()] })).toEqual(["inspección: 1 hallazgos graves confirmados"]);
+    const back = (v: any) => buildFinalReport({ rootRunId: "r", estado: "ci_passed", vuelta: { estado: "hecha", hallazgos: ["H1", "H2"], commitAnterior: "b", ...v } }).vuelta;
+    expect([back({ opcionales: ["H2"] })!.opcionales, "opcionales" in back({})!]).toEqual([["H2"], false]);
   });
   test("final.json carries it, and null means the repo has no review", () => {
     const f = buildFinalReport({ rootRunId: "r", estado: "ci_passed", preflight: { politica: { inspeccion: true } }, inspeccion: { ...ok, menores: 1, rebajados: [finding()] } });

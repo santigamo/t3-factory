@@ -371,7 +371,14 @@
           "label": "Decidir hallazgos",
           "kind": "human",
           "conditional": true,
-          "description": "Una persona decide lo que toca el diseño y lo que nadie pudo comprobar: arreglar, aceptar o dejar abierto"
+          "description": "Una persona decide lo grave que toca el diseño y lo que nadie pudo comprobar: arreglar, aceptar o dejar abierto"
+        },
+        {
+          "id": "agrupar-menores",
+          "label": "Juntar menores",
+          "kind": "agent",
+          "conditional": true,
+          "description": "Si algo vuelve al Taller: el verificador dice en qué menores coinciden varios revisores y si son ciertos"
         },
         {
           "id": "aplicar-decisiones",
@@ -387,7 +394,10 @@
         { "from": "filter-findings", "to": "preguntar-hallazgos", "conditional": true, "label": "diseño o duda" },
         { "from": "preguntar-hallazgos", "to": "decidir-hallazgos", "conditional": true },
         { "from": "decidir-hallazgos", "to": "aplicar-decisiones", "conditional": true },
-        { "from": "filter-findings", "to": "aplicar-decisiones", "conditional": true }
+        { "from": "filter-findings", "to": "aplicar-decisiones", "conditional": true },
+        { "from": "filter-findings", "to": "agrupar-menores", "conditional": true },
+        { "from": "decidir-hallazgos", "to": "agrupar-menores", "conditional": true },
+        { "from": "agrupar-menores", "to": "aplicar-decisiones", "conditional": true }
       ]
     },
     {

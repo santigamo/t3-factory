@@ -33,6 +33,17 @@ export function approvalsFor(rules, changedPaths) {
 
 // Why the supervisor may not merge yet. Empty means it may. Fail-closed: anything the report cannot
 // vouch for (no PR, no green reading, a policy from before approval rules existed) blocks.
+// "2 nuevos, 1 que la vuelta no arregló": after a round back, a new failure is not one it could not fix.
+function deVuelta(list) {
+  const n = (k) => list.filter((h) => h.enVuelta === k).length;
+  const parts = [
+    n("nuevo") && `${n("nuevo")} de la segunda pasada`,
+    n("sin_arreglar") && `${n("sin_arreglar")} que la vuelta no arregló`,
+    n("sin_enviar") && `${n("sin_enviar")} sin enviar a arreglar`,
+  ].filter(Boolean);
+  return parts.length ? ` (${parts.join(", ")})` : "";
+}
+
 export function mergeBlockers({ estado, approvals, politica = null, pr = null, ci = null, changedPaths = null, diffOk = null, inspeccion = null }) {
   const out = [];
   // The repo asked for a review (policy `review`): without a complete one of the published commit, no merge.
@@ -45,8 +56,8 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
         const fallidos = inspeccion.asientos.filter((a) => !a.ok).map((a) => a.id);
         out.push(`inspección incompleta (${[fallidos.length ? `sin respuesta: ${fallidos.join(", ")}` : "", ...inspeccion.asientos.filter((a) => a.sinRevisar?.length).map((a) => `${a.id} no leyó ${a.sinRevisar.slice(0, 3).join(", ")}`), inspeccion.arbolIntacto ? "" : "el worktree cambió mientras se revisaba"].filter(Boolean).join("; ")})`);
       }
-      if (inspeccion.confirmados.length) out.push(`inspección: ${inspeccion.confirmados.length} hallazgos graves confirmados`);
-      if (inspeccion.sinComprobar.length) out.push(`inspección: ${inspeccion.sinComprobar.length} hallazgos graves sin comprobar`);
+      if (inspeccion.confirmados.length) out.push(`inspección: ${inspeccion.confirmados.length} hallazgos graves confirmados${deVuelta(inspeccion.confirmados)}`);
+      if (inspeccion.sinComprobar.length) out.push(`inspección: ${inspeccion.sinComprobar.length} hallazgos graves sin comprobar${deVuelta(inspeccion.sinComprobar)}`);
       // Fail-closed: only an explicit clean verdict passes.
       if (out.length === before && inspeccion.veredicto !== "limpia") out.push(`la inspección no salió limpia (${inspeccion.veredicto || "sin veredicto"})`);
     }
@@ -177,7 +188,7 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       : null,
     // The round back to the Taller after 04: "hecha" (this report is about the fixed commit) or "fallida"
     // (it never reached the PR: this report is about the commit that was reviewed). null: there was none.
-    vuelta: vuelta ? { estado: vuelta.estado, hallazgos: vuelta.hallazgos, commitAnterior: vuelta.commitAnterior, motivo: vuelta.motivo || null } : null,
+    vuelta: vuelta ? { estado: vuelta.estado, hallazgos: vuelta.hallazgos, ...(vuelta.opcionales ? { opcionales: vuelta.opcionales } : {}), commitAnterior: vuelta.commitAnterior, motivo: vuelta.motivo || null } : null,
     arregloChecks: arregloChecks
       ? { command: arregloChecks.command, ajeno: arregloChecks.ajeno === true, ...(arregloChecks.tocoWorktree ? { tocoWorktree: true } : {}) }
       : null,

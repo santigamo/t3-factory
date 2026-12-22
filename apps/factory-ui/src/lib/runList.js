@@ -32,7 +32,7 @@ export const STEP_GROUPS = [
   { id: "wait-ci", label: "Esperar a la CI" },
   { id: "review-panel", label: "Revisar el código", members: ["preparar-inspeccion", "review-panel"], lead: ["review-panel"] },
   { id: "filter-findings", label: "Comprobar los hallazgos" },
-  { id: "decidir-hallazgos", label: "Decidir qué se arregla", members: ["preguntar-hallazgos", "decidir-hallazgos", "aplicar-decisiones"], lead: ["aplicar-decisiones"] },
+  { id: "decidir-hallazgos", label: "Decidir qué se arregla", members: ["preguntar-hallazgos", "decidir-hallazgos", "agrupar-menores", "aplicar-decisiones"], lead: ["aplicar-decisiones"] },
 ];
 const GROUP_OF = new Map(STEP_GROUPS.flatMap((g) => (g.members || [g.id]).map((m) => [m, g])));
 
@@ -42,6 +42,7 @@ export function stepGroup(name) {
   if (CI_STEP_RE.test(name)) return GROUP_OF.get("wait-ci");
   if (/^(?:revisor|reintento)-/.test(name)) return GROUP_OF.get("review-panel");
   if (/^(?:re)?verificar-(?:hallazgos|arreglos)-/.test(name)) return GROUP_OF.get("filter-findings");
+  if (name === "reagrupar-menores") return GROUP_OF.get("agrupar-menores");
   return GROUP_OF.get(name) || null;
 }
 

@@ -124,8 +124,8 @@ export function batches(list, size = VERIFY_BATCH) {
 const RANK = { blocker: 2, major: 1, minor: 0 };
 
 // The verifier's word on each serious finding. No word, or a contradictory one, keeps it open: it closes
-// only on an explicit "falso" or when the verifier confirms it as a mere minor (listed as `rebajado`).
-// One that touches the design stays open whatever its size. Minors come as they were: nobody checks them.
+// only on an explicit "falso" or when the verifier confirms it as a mere minor (listed as `rebajado`, with its
+// design flag: it neither asks nor blocks). Minors come as they were: nobody checks them.
 export function mergeVerdicts(hallazgos, verdicts) {
   const byId = new Map();
   for (const v of verdicts) byId.set(v.id, byId.has(v.id) ? null : v);
@@ -142,9 +142,7 @@ export function mergeVerdicts(hallazgos, verdicts) {
       out.sinComprobar.push({ ...h, comprobacion: `el verificador lo dio por falso y por duplicado de ${v.duplicadoDe} a la vez: ${comprobacion}` });
     } else if (v?.veredicto === "falso") out.descartados.push({ ...h, motivo: comprobacion });
     else if (v?.veredicto === "confirmado") {
-      const item = { ...h, severidad: v.severidad, tocaDiseno: v.tocaDiseno === true, comprobacion };
-      if (isSerious(item) || item.tocaDiseno) out.confirmados.push(item);
-      else out.menores.push({ ...item, rebajado: true });
+      out.confirmados.push({ ...h, severidad: v.severidad, tocaDiseno: v.tocaDiseno === true, comprobacion });
     } else out.sinComprobar.push({ ...h, comprobacion: comprobacion || "el verificador no se pronunció" });
   }
   // Duplicates join the finding at the end of their chain, among the ones that stay open; a cycle keeps
@@ -170,9 +168,16 @@ export function mergeVerdicts(hallazgos, verdicts) {
     out.duplicados.push({ id: dup.id, de: root });
   }
   const merged = new Set(out.duplicados.map((d) => d.id));
-  out.confirmados = out.confirmados.filter((h) => !merged.has(h.id)).sort((a, b) => RANK[b.severidad] - RANK[a.severidad]);
+  const alive = out.confirmados.filter((h) => !merged.has(h.id)).sort((a, b) => RANK[b.severidad] - RANK[a.severidad]);
+  // Only now: a minor that is the same as a serious one leaves with it its seat and its design flag.
+  out.confirmados = alive.filter(isSerious);
+  out.menores.push(...alive.filter((h) => !isSerious(h)).map((h) => ({ ...h, rebajado: true })));
   return out;
 }
+
+// Where a finding still open after the round back comes from: found on the fix ("nuevo"), sent and not fixed
+// ("sin_arreglar") or never sent ("sin_enviar"). It is not the same to whoever reads the report.
+export const fromRound = (list, enVuelta) => list.map((h) => ({ ...h, enVuelta }));
 
 // limpia: every seat answered and read it all, nobody touched the tree and nothing serious is open.
 export function reviewVerdict({ asientos, confirmados, sinComprobar, arbolIntacto }) {
@@ -209,13 +214,40 @@ export function applyDecisions(result, decisiones) {
   return { ...next, veredicto: reviewVerdict(next) };
 }
 
-// The second pass on what was sent to fix: only an explicit "resuelto", said once, closes a finding.
+// Minors several reviewers saw by themselves, for a round back that is happening anyway (policy
+// `review.agreedMinors`: how many of them). The verifier says which are the same failure; what decides is here:
+// real, local, and of enough different seats. One finding per group, the others' words added to it.
+export function agreedMinors(menores, grupos, min) {
+  const byId = new Map(menores.map((h) => [h.id, h]));
+  const used = new Set();
+  const out = [];
+  for (const g of grupos || []) {
+    const all = [...new Set(g.ids)].filter((id) => byId.has(id) && !used.has(id)).map((id) => byId.get(id));
+    const seats = [...new Set(all.flatMap((h) => [h.asiento, ...(h.tambien || [])]))];
+    if (g.cierto !== true || g.tocaDiseno !== false || seats.length < min) continue;
+    for (const h of all) used.add(h.id);
+    const [first, ...rest] = all.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
+    out.push({
+      ...first,
+      escenario: cut([first.escenario, ...rest.map((h) => `${h.titulo} (${h.archivo}:${h.linea})`)].join(" · También: "), 1000),
+      tambien: seats.filter((s) => s !== first.asiento),
+      juntos: rest.map((h) => h.id),
+      comprobacion: cut(g.motivo, 500),
+      opcional: true,
+    });
+  }
+  return out;
+}
+
+// The second pass on what was sent to fix: only an explicit "resuelto", said once, closes a finding. An optional
+// one that was not fixed goes back to being a minor: it blocked nothing before.
 export function mergeFixes(arreglados, respuestas) {
-  const out = { resueltos: [], confirmados: [], sinComprobar: [] };
+  const out = { resueltos: [], confirmados: [], sinComprobar: [], menores: [] };
   for (const { nota, ...h } of arreglados) {
     const r = respuestas.filter((x) => x.id === h.id);
     const comprobacion = r.length === 1 ? cut(r[0].motivo, 500) : "nadie comprobó el arreglo";
     if (r.length === 1 && r[0].estado === "resuelto") out.resueltos.push({ ...h, comprobacion });
+    else if (h.opcional) out.menores.push({ ...h, comprobacion, enVuelta: "sin_arreglar" });
     else if (r.length === 1 && r[0].estado === "no_resuelto") out.confirmados.push({ ...h, comprobacion });
     else out.sinComprobar.push({ ...h, comprobacion });
   }

@@ -234,7 +234,7 @@ export function stepSummary(id, result, status, fixedLater = false) {
     case "review-panel":
       return `${r.asientos?.length ? `${plural(r.asientos.length, "revisor", "revisores")}, ` : ""}${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
     case "aplicar-decisiones": {
-      const parts = [r.arreglar?.length && `${plural(r.arreglar.length, "vuelve", "vuelven")} al Taller`, r.aceptados?.length && plural(r.aceptados.length, "aceptado", "aceptados")];
+      const parts = [r.arreglar?.length && `${plural(r.arreglar.length, "vuelve", "vuelven")} al Taller`, r.menoresArreglar?.length && `${plural(r.menoresArreglar.length, "menor", "menores")} de paso`, r.aceptados?.length && plural(r.aceptados.length, "aceptado", "aceptados")];
       return parts.filter(Boolean).join(", ") || "nada que arreglar";
     }
     case "filter-findings": {
@@ -575,6 +575,7 @@ function rowName(name) {
   if (advisor) return `${label}, duda ${advisor[1]}`;
   const seat = /^(revisor|reintento)-(.+)$/.exec(name);
   if (seat) return `${label}, ${seat[2]}${seat[1] === "reintento" ? " (reintento)" : ""}`;
+  if (/^(re)?agrupar-menores$/.test(name)) return `${label}, menores${name.startsWith("re") ? " (reintento)" : ""}`;
   const verifier = /^(re)?verificar-(hallazgos|arreglos)-(\d+)/.exec(name);
   if (verifier) return `${label}${verifier[2] === "arreglos" ? ", arreglos" : ""} ${verifier[3]}${verifier[1] ? " (reintento)" : ""}`;
   return label;
