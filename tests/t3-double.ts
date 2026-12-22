@@ -1,6 +1,6 @@
 // T3 and Effect as the workflows use them: generators that finish at once, every step written down and read
 // back through its real schema, and a journal so a test can restart the workflow from any step.
-import { decode, StrictSchema } from "./schema-double.ts";
+import { decode, StrictSchema, undeclared } from "./schema-double.ts";
 
 const op = (f: () => any) => ({ *[Symbol.iterator](): any { return yield* f(); } }) as any;
 const now = (v: any) => op(function* () { return v; } as any);
@@ -44,14 +44,23 @@ export function makeT3({ agent = (_n: string, _s: any): any => { throw new Error
       },
     }),
     stop: (why: string) => op(function* () { throw new Stopped(why); } as any),
-    wait: (name: string) => (ran.push(name), now(wait(name))),
+    wait: (name: string, spec: any) => {
+      if (journal.has(name)) return now(journal.get(name));
+      ran.push(name);
+      const r = wait(name);
+      const out = r === null ? null : { ...r, value: decode(spec.returns, r.value, name) };
+      journal.set(name, out);
+      return now(out);
+    },
     sleep: () => op(function* () { throw new Stopped("HALT"); } as any),
     agent: Object.assign(ask, { try: ask }),
   };
   // Only async steps yield: their promise is awaited here.
-  async function run(name: string, payload: any) {
-    const { fn, returns } = defined[name];
-    const it = fn(payload, { id: "child1" });
+  async function run(name: string, sent: any) {
+    const { fn, returns, payload: schema } = defined[name];
+    const lost = undeclared(schema, sent);
+    if (lost.length) throw new Error(`T3 perdería al entrar en ${name}: ${lost.join(", ")}`);
+    const it = fn(decode(schema, sent, "payload"), { id: "child1" });
     let r = it.next();
     while (!r.done) {
       try {

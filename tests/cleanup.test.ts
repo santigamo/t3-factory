@@ -108,6 +108,11 @@ describe("the cleanup before the checks", () => {
     ["a new file", (r: any) => r.write("src/helper.ts", "export {};\n"), /no le tocaban: src\/helper\.ts/],
     ["more lines", (r: any) => r.write("src/a.ts", `${DIRTY}export const d = 4;\n`), /hizo crecer el cambio/],
     ["a commit", (r: any) => (tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "mine")), /hizo un commit/],
+    ["another branch", (r: any) => (tidy(r), r.g("checkout", "-q", "-b", "mine")), /cambió de rama/],
+    ["a commit on another branch", (r: any) => (r.g("checkout", "-q", "-b", "mine"), tidy(r), r.g("add", "-A"), r.g("commit", "-qm", "x")), /cambió de rama/],
+    ["a detached HEAD", (r: any) => r.g("checkout", "-q", "--detach"), /cambió de rama/],
+    ["a repo inside, empty", (r: any) => (r.write("nested/x.ts", "x\n"), r.g("init", "-q", "nested")), /repositorio dentro/],
+    ["a repo inside, with commits", (r: any) => (r.write("nested/x.ts", "x\n"), r.g("init", "-q", "nested"), r.g("-C", "nested", "add", "-A"), r.g("-C", "nested", "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "x")), /repositorio dentro/],
     ["a half-done job", (r: any) => (tidy(r), { outcome: "failed", reason: "timeout" }), /no terminó/],
   ])("%s undoes it whole", async (_n, act, why) => {
     const r = repo();
@@ -117,6 +122,7 @@ describe("the cleanup before the checks", () => {
     expect(out.limpieza.motivo).toMatch(why as RegExp);
     expect(r.read("src/a.ts")).toBe(DIRTY);
     expect(r.g("rev-parse", "HEAD^")).toBe(r.baseSha);
+    expect([r.g("branch", "--show-current"), r.g("status", "--porcelain")]).toEqual(["feat/x", ""]);
     expect(r.g("diff", "--name-only", r.baseSha, "HEAD").split("\n").sort()).toEqual(["src/a.test.ts", "src/a.ts", "src/b.ts"]);
     expect(t.art("changes.patch")).toContain("now we add b");
   });
@@ -142,7 +148,7 @@ describe("the cleanup before the checks", () => {
     expect(out.fingerprintAfter).toBe(out.diff.fingerprint);
     // The next pass does not clean: the report still tells what happened, from the file.
     const f = writeFinalReport({ rootRunId: "root1", estado: "ci_passed", validation: { ...out, limpieza: undefined } });
-    expect(f.limpieza.estado).toBe("deshecha");
+    expect(f.limpieza).toEqual({ estado: "deshecha", motivo: "con ella fallaba `red`", archivos: [], resumen: "quité un comentario" });
     // A round back does not clean either; an iteration with its own file tells its own.
     const second = () => writeFinalReport({ rootRunId: "root1", iteration: 2, estado: "ci_passed" }).limpieza.estado;
     expect(second()).toBe("deshecha");
@@ -164,6 +170,63 @@ describe("the cleanup before the checks", () => {
     const out = await again.go();
     expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "deshecha" } });
     expect(r.g("show", "HEAD:src/a.ts")).toBe(DIRTY.trim());
+  });
+
+  test("nothing to trim, or only staged, leaves everything as it was", async () => {
+    const r = repo();
+    const t = start(r, (x) => void x.g("add", "src/a.test.ts"));
+    const index = r.g("write-tree");
+    const out = await t.go();
+    // The fingerprint counts the index too: the Taller's, not the one it left.
+    expect(t.journal.get("preparar-limpieza").foto.indice).toBe(index);
+    expect(t.journal.get("aplicar-limpieza").diff.fingerprint).toBe(t.journal.get("verify-diff").fingerprint);
+    expect(out.limpieza).toMatchObject({ estado: "sin_cambios", archivos: [] });
+  });
+
+  test("dying while it is being thrown away does not forget why", async () => {
+    const r = repo();
+    const journal = new Map<string, any>();
+    await start(r, (x) => x.write("src/other.ts", "export const o = 2;\n"), {}, journal).go();
+    // The worktree is already back; only the step was not written down.
+    r.g("reset", "-q", "--soft", r.baseSha);
+    r.g("reset", "-q");
+    for (const k of ["aplicar-limpieza", "checks", "fingerprint-after", "draft-pr"]) journal.delete(k);
+    const out = await start(r, () => { throw new Error("no"); }, {}, journal).go();
+    expect(out.limpieza).toMatchObject({ estado: "descartada", motivo: expect.stringContaining("src/other.ts") });
+  });
+
+  test("a check that hangs pauses the run without it, and resuming goes on from the Taller's files", async () => {
+    const hang = { label: "hang", bin: "node", args: ["-e", "if (!require('fs').readFileSync('src/a.ts','utf8').includes('// now')) setInterval(() => {}, 1000)"], timeoutMs: 700 };
+    const r = repo({ riskRules: [{ match: ["src/**"], structuredChecks: [hang] }] });
+    const journal = new Map<string, any>();
+    const before = treeOf(r.dir);
+    // The check hangs for 0.7 s and the clock says over half an hour: that is what tells "hung" from "red".
+    const real = Date.now;
+    const t0 = real();
+    Date.now = () => t0 + (real() - t0) * 10000;
+    try {
+      await expect(start(r, tidy, {}, journal).go()).rejects.toThrow(/agotó su tiempo/);
+    } finally {
+      Date.now = real;
+    }
+    expect(treeOf(r.dir)).toBe(before);
+    const out = await start(r, () => { throw new Error("no"); }, {}, journal).go();
+    expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "deshecha", motivo: "con ella fallaba `hang`" } });
+  });
+
+  test("in a linked worktree, as the Taller's always is", async () => {
+    const r = repo();
+    r.g("stash", "-q", "-u");
+    r.g("checkout", "-q", "-b", "main");
+    r.g("branch", "-q", "-D", "feat/x");
+    const wt = path.join(tmp("t3f-wt-"), "w");
+    r.g("worktree", "add", "-q", "-b", "feat/x", wt);
+    execFileSync("git", ["stash", "pop", "-q"], { cwd: wt });
+    const g = (...a: string[]) => execFileSync("git", a, { cwd: wt, stdio: "pipe" }).toString().trim();
+    const linked = { ...r, dir: wt, g, write: (rel: string, text: string) => fs.writeFileSync(path.join(wt, rel), text) };
+    const out = await start(linked, (x) => void (tidy(x), x.g("checkout", "-q", "-b", "mine"))).go();
+    expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "descartada", motivo: "cambió de rama" } });
+    expect([g("branch", "--show-current"), g("show", "HEAD:src/a.ts")]).toEqual(["feat/x", DIRTY.trim()]);
   });
 
   test("not on a small change, on a fix, or without the policy", async () => {
@@ -191,6 +254,11 @@ describe("the cleanup before the checks", () => {
     fs.rmSync(path.join(r.dir, "src/other.ts"));
     const pol = { scopeExpansions: [{ path: "src/b.ts" }] };
     expect(cleanableFiles(r.dir, ["src/a.ts", "src/b.ts", "src/other.ts", "README.md", "src/__tests__/x.ts", "data.json"], pol)).toEqual(["src/a.ts"]);
+    // Tests in any language, and what they lean on.
+    const tests = ["pkg/a_test.go", "spec/a_spec.rb", "app/AuthTest.kt", "tests/double.ts", "src/testing/fake.ts", "lib/test_a.rb", "x/__mocks__/y.ts"];
+    const code = ["src/latest.ts", "src/contest/a.ts", "src/attest.go"];
+    for (const p of [...tests, ...code]) r.write(p, "x\n");
+    expect(cleanableFiles(r.dir, [...tests, ...code], {})).toEqual(code);
   });
 });
 

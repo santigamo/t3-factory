@@ -255,7 +255,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "advise-blockers": {
       const list = extractAsesorias(run);
       if (!list.length) return null;
-      const settled = (run.children || []).find((c) => c.workflow === "pre-check")?.result?.decisionesAsesor || [];
+      const settled = ((run.children || []).find((c) => c.workflow === "pre-check") || run).result?.decisionesAsesor || [];
       return (
         <ul className="flex flex-col gap-2">
           {list.map((a) => (

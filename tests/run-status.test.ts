@@ -67,6 +67,8 @@ describe("where a run is", () => {
     writeArtifact("root", "final.json", { estado: "ci_passed", listoParaMerge: false, bloqueosMerge: ["X"], motivosAprobacion: [], pr: { number: 5, url: "u", commitSha: "c", title: "t" }, inspeccion: { veredicto: "con_hallazgos", confirmados: [{}], sinComprobar: [] } });
     expect(end("completed")).toMatchObject({ final: { estado: "ci_passed", bloqueosMerge: ["X"], pr: { number: 5 }, inspeccion: { confirmados: 1 }, archivo: path.join(home, "factory-runs/root/artifacts/final.json") } });
     expect([end("stopped").estado, end("cancelled").estado]).toEqual(["detenido", "cancelado"]);
+    // A state nobody foresaw is told, never waited on.
+    for (const odd of ["failed", "whatever"]) expect(end(odd)).toMatchObject({ estado: "detenido", atencion: true });
   });
   test("a stage's id, or another workflow's, is not a run of the factory", () => {
     const show = shower({ c: { run: run("c", "review", "running"), steps: [] }, o: { run: run("o", "other", "running", { parentRunId: null }), steps: [] } });

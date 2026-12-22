@@ -30,11 +30,16 @@ function decidedByRisk2(policy, paths) {
 }
 
 // Does this review level ask for a negative test on these files? (policy `review.levels[n].negativeTest`)
-// Not for prose, a change of tests alone, or files a risk-2 rule decided about.
+// Not for prose, a change of tests alone, or files a risk-2 rule opts out.
 export function levelNeedsNegativeTest(policy, nivel, paths) {
   if (policy?.review?.levels?.[String(nivel)]?.negativeTest !== true) return false;
-  const decided = decidedByRisk2(policy, paths);
-  return paths.some((p) => !isContentPath(p) && !canHoldTest(p) && !decided.has(p));
+  const rules = (policy.riskRules || []).filter((r) => r.risk === 2);
+  // Left out by a risk-2 rule that says so, unless another one asks for it.
+  const optedOut = (p) => {
+    const hits = rules.filter((r) => (r.match || []).some((g) => matchGuard(g, p)));
+    return hits.length > 0 && hits.every((r) => r.requiresNegativeTest === false);
+  };
+  return paths.some((p) => !isContentPath(p) && !canHoldTest(p) && !optedOut(p));
 }
 
 // Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.

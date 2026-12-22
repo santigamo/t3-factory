@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { readRunJson } from "./final.ts";
 import { getRunDir } from "./telemetry.ts";
 
-export const TERMINAL = new Set(["completed", "stopped", "skipped", "cancelled"]);
+// Anything else is an end, known or not: staying quiet about a state nobody foresaw is the worst answer.
+const ACTIVE = new Set(["running", "waiting", "paused"]);
 const STAGE = { "pre-check": "Encargo", implementation: "Taller", validation: "Pruebas", review: "Inspección" };
 
 // The waits only a person answers, with what they are asked and how the answer looks (see the skill).
@@ -60,7 +61,7 @@ export function runStatus(rootRunId, show) {
   if (root.run.parentRunId) throw new Error(`${rootRunId} es una etapa de ${root.run.parentRunId}: usa ese id`);
   if (root.run.workflow !== "factory") throw new Error(`${rootRunId} no es un run de la factory (${root.run.workflow})`);
   const base = { rootRunId, titulo: root.run.title, desde: root.run.startedAt };
-  if (TERMINAL.has(root.run.status)) {
+  if (!ACTIVE.has(root.run.status)) {
     const estado = { completed: "terminado", cancelled: "cancelado" }[root.run.status] || "detenido";
     const final = finalSummary(rootRunId);
     const siguiente = estado === "cancelado" ? "Nada: se canceló." : final ? "Lee final.json y cuéntalo (sección 7 de la skill)." : "No dejó final.json: mira `t3 workflow show`.";
@@ -69,7 +70,7 @@ export function runStatus(rootRunId, show) {
   // The root invokes one stage at a time: the last one started is where the run is.
   const last = root.steps.filter((s) => s.name.endsWith("/start") && typeof s.result === "string").sort((a, b) => ms(a.startedAt) - ms(b.startedAt)).at(-1);
   const child = last ? show(last.result) : null;
-  const at = child && !TERMINAL.has(child.run.status) ? child : null;
+  const at = child && ACTIVE.has(child.run.status) ? child : null;
   const step = at?.steps.findLast((s) => s.status === "running") || at?.steps.at(-1) || null;
   const where = { ...base, etapa: at ? STAGE[at.run.workflow] || at.run.workflow : null, paso: step?.name || null, pasoDesde: step?.startedAt || null };
   const paused = [root, at].find((r) => r?.run.status === "paused");

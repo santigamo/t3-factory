@@ -4,7 +4,7 @@
 import { execFileSync } from "node:child_process";
 import { copyFileSync, existsSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { git, gitBuf, splitNullPaths } from "../../shared/git.ts";
+import { git, gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
 import { TEST_FILE_RE } from "./verify-diff.ts";
 
 export const CLEANUP_DEFAULTS = { minLines: 30, timeout: "10 minutes" };
@@ -48,20 +48,31 @@ export function treeOf(cwd) {
   });
 }
 
-export const photoOf = (cwd) => ({ arbol: treeOf(cwd), indice: git(cwd, ["write-tree"]), head: git(cwd, ["rev-parse", "HEAD"]) });
+const branchOf = (cwd) => git(cwd, ["branch", "--show-current"]);
+export const photoOf = (cwd) => ({ arbol: treeOf(cwd), indice: git(cwd, ["write-tree"]), head: git(cwd, ["rev-parse", "HEAD"]), rama: branchOf(cwd) });
+
+// A repo created inside the worktree: git lists it as a folder, and cannot take a photo of it.
+const nestedRepos = (cwd) => listUntrackedPaths(cwd).filter((p) => p.endsWith("/"));
+
+// Only the index: an agent that ran `git add` leaves it as it was.
+export const restoreIndex = (cwd, photo) => void git(cwd, ["read-tree", photo.indice]);
 
 const changedBetween = (cwd, a, b) => splitNullPaths(gitBuf(cwd, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", a, b], 30000));
 
-// Files, index and HEAD back to the photo: also what an agent created, deleted, staged or committed.
+// Files, index, branch and HEAD back to the photo: also what an agent created, deleted, staged, committed
+// or checked out. A branch it created is left alone: nothing uses it.
 export function restorePhoto(cwd, photo) {
+  for (const p of nestedRepos(cwd)) rmSync(join(cwd, p), { recursive: true, force: true });
   const changed = changedBetween(cwd, photo.arbol, treeOf(cwd));
-  if (git(cwd, ["rev-parse", "HEAD"]) !== photo.head) git(cwd, ["reset", "--soft", photo.head]);
-  git(cwd, ["read-tree", photo.indice]);
+  const branch = `refs/heads/${photo.rama}`;
+  if (gitTry(cwd, ["rev-parse", branch]).stdout !== photo.head) git(cwd, ["update-ref", branch, photo.head]);
+  if (branchOf(cwd) !== photo.rama) git(cwd, ["symbolic-ref", "HEAD", branch]);
+  restoreIndex(cwd, photo);
   if (changed.length) {
     withIndex(cwd, (run) => {
       run(["read-tree", photo.arbol]);
       const there = new Set(splitNullPaths(run(["ls-files", "-z"])));
-      for (const p of changed) if (!there.has(p)) rmSync(join(cwd, p), { force: true });
+      for (const p of changed) if (!there.has(p)) rmSync(join(cwd, p), { recursive: true, force: true });
       const back = changed.filter((p) => there.has(p));
       if (back.length) run(["checkout-index", "-f", "-z", "--stdin"], `${back.join("\0")}\0`);
     });
@@ -85,11 +96,15 @@ export function churn(cwd, base, tree, only = null) {
 
 // --- what it may touch, and what it may leave ----------------------------------------------------------
 
+// Tests and their helpers, in any language, by name or by folder.
+const TEST_RE = /(?:^|\/)(?:__tests__|tests?|specs?|testing|__mocks__|fixtures)\/|(?:_test|_spec|\.test|\.spec)\.\w+$|(?:^|\/)test_[^/]+$|(?:Tests?|Spec)\.(?:java|kt|cs|swift|php)$/;
+const isTest = (p) => TEST_FILE_RE.test(p) || TEST_RE.test(p);
+
 // Code the change touches. Not its tests (a "simpler" test can stop testing), nor files a judge approved
 // during the run for an exact edit.
 export function cleanableFiles(cwd, changedPaths, politica) {
   const widened = new Set((politica.scopeExpansions || []).map((e) => e.path));
-  return changedPaths.filter((p) => CODE_RE.test(p) && !TEST_FILE_RE.test(p) && !/(?:^|\/)__tests__\//.test(p) && !widened.has(p) && existsSync(join(cwd, p)));
+  return changedPaths.filter((p) => CODE_RE.test(p) && !isTest(p) && !widened.has(p) && existsSync(join(cwd, p)));
 }
 
 export function planCleanup(cwd, { diffBase, changedPaths, politica }) {
@@ -104,7 +119,9 @@ export function planCleanup(cwd, { diffBase, changedPaths, politica }) {
 // Why what the agent left cannot stay. null: it can.
 export function cleanupProblem(cwd, { diffBase, foto, archivos, answered }) {
   if (!answered) return "el agente no terminó";
+  if (branchOf(cwd) !== foto.rama) return "cambió de rama";
   if (git(cwd, ["rev-parse", "HEAD"]) !== foto.head) return "hizo un commit";
+  if (nestedRepos(cwd).length) return "creó un repositorio dentro del worktree";
   const now = treeOf(cwd);
   const own = new Set(archivos);
   const outside = changedBetween(cwd, foto.arbol, now).filter((p) => !own.has(p));
@@ -114,7 +131,11 @@ export function cleanupProblem(cwd, { diffBase, foto, archivos, answered }) {
   return after > before ? `hizo crecer el cambio (de ${before} a ${after} líneas)` : null;
 }
 
-export const cleanedFiles = (cwd, foto) => changedBetween(cwd, foto.arbol, treeOf(cwd));
+// What it touched, for the record. A nested repo has no photo: only its folder.
+export const cleanedFiles = (cwd, foto) => {
+  const nested = nestedRepos(cwd);
+  return nested.length ? nested : changedBetween(cwd, foto.arbol, treeOf(cwd));
+};
 
 export function buildCleanupPrompt({ task, checkout, diffBase, archivos }) {
   return (

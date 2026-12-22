@@ -507,6 +507,9 @@ describe("the negative test a level asks for", () => {
     const pol: any = { review: levels("1") };
     expect(levelNeedsNegativeTest(pol, 1, ["README.md", "src/a.test.ts"])).toBe(false);
     expect(levelNeedsNegativeTest(pol, 1, ["README.md", "src/a.ts"])).toBe(true);
+    // A risk-2 rule that asks for one does not switch it off here: these are the paths that matter most.
+    const rules = (...flags: any[]) => ({ ...pol, riskRules: flags.map((f) => ({ match: ["src/**"], risk: 2, ...(f === undefined ? {} : { requiresNegativeTest: f }) })) });
+    expect([rules(true), rules(undefined), rules(false), rules(false, true)].map((p) => levelNeedsNegativeTest(p, 1, ["src/a.ts"]))).toEqual([true, true, false, true]);
   });
   test("after the round back it is looked up again, not asked to the verifier", () => {
     const review = { ...levels("1"), fixRounds: 1 };

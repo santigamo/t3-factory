@@ -6,7 +6,7 @@ import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
-import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, restorePhoto } from "./cleanup.ts";
+import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, restoreIndex, restorePhoto } from "./cleanup.ts";
 import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
@@ -81,6 +81,8 @@ export function pauseReason(res, { ajeno = null } = {}) {
   if (f?.kind === "failed" && ajeno && f.command === ajeno.command) return `el check \`${f.command}\` sigue fallando y el Taller juzgó que no lo causa este cambio: revisa el log y el informe del arreglo, y reanuda o cancela el run.`;
   return null;
 }
+
+const undoneBy = (command) => `con ella fallaba \`${command}\``;
 
 export function defineValidationWorkflow(ctx) {
   const { T3, Effect, Option, Schema, schemas } = ctx;
@@ -178,20 +180,25 @@ export function defineValidationWorkflow(ctx) {
               try: () => {
                 const answered = res.outcome === "done";
                 const resumen = answered ? String(res.value.resumen).slice(0, 600) : null;
-                let problem = cleanupProblem(cwd, { diffBase, foto, archivos: plan.archivos, answered });
-                const archivos = cleanedFiles(cwd, foto);
+                const record = (o, intento) => writeArtifact(rootRunId, limpiezaPath, { ...o, cambios: answered ? res.value.cambios : [], intento });
+                // Written down before undoing it: after a crash the worktree no longer tells why.
+                const prior = readRunJson(rootRunId, join("artifacts", limpiezaPath));
+                const undoing = prior?.estado === "descartada" ? prior : null;
+                let problem = undoing ? undoing.motivo : cleanupProblem(cwd, { diffBase, foto, archivos: plan.archivos, answered });
+                const archivos = undoing ? undoing.intento : cleanedFiles(cwd, foto);
                 let after = null;
                 if (!problem) {
+                  restoreIndex(cwd, foto);
                   after = takeDiff();
                   if (!after.ok) problem = `el diff dejó de ser válido: ${after.violations.join(" | ").slice(0, 300)}`;
                 }
+                const estado = problem ? "descartada" : archivos.length ? "aplicada" : "sin_cambios";
+                const outcome = { estado, motivo: problem, archivos: problem ? [] : archivos, resumen };
+                record(outcome, archivos);
                 if (problem) {
                   restorePhoto(cwd, foto);
                   after = takeDiff();
                 }
-                const estado = problem ? "descartada" : archivos.length ? "aplicada" : "sin_cambios";
-                const outcome = { estado, motivo: problem, archivos: problem ? [] : archivos, resumen };
-                writeArtifact(rootRunId, limpiezaPath, { ...outcome, cambios: answered ? res.value.cambios : [], intento: archivos });
                 appendEventOnce(rootRunId, `${run.id}:validation.cleanup`, "validation.cleanup", { iteration, estado, motivo: problem, archivos: archivos.length });
                 return { limpieza: outcome, diff: after };
               },
@@ -224,17 +231,21 @@ export function defineValidationWorkflow(ctx) {
             if (saved?.estado !== "deshecha") {
               res = await go();
               const failed = res.results.find((r) => !r.ok);
-              if (saved && failed?.kind === "failed") {
-                saved = { ...saved, estado: "deshecha", motivo: failed.command, log: failureOf(failed).log };
+              // Hanging can be its fault too. Then the run pauses as always, but without it: resuming goes on.
+              const hung = failed?.kind === "outside";
+              if (saved && (failed?.kind === "failed" || hung)) {
+                saved = { ...saved, estado: "deshecha", motivo: undoneBy(failed.command), comando: failed.command, archivos: [], log: failureOf(failed).log };
                 writeArtifact(rootRunId, limpiezaPath, saved);
+                if (hung) restorePhoto(cwd, foto);
               }
+              if (hung) saved = null;
             }
             if (saved?.estado === "deshecha") {
               // The Taller did not write what broke it: without the cleanup the change gets its own checks.
               restorePhoto(cwd, foto);
               const without = takeDiff();
               if (!without.ok) throw new Error(`No se pudo deshacer la limpieza: ${without.violations.join(" | ")}`);
-              res = { ...(await go()), sinLimpieza: { command: saved.motivo, diff: without } };
+              res = { ...(await go()), sinLimpieza: { command: saved.comando, diff: without } };
             }
             writeChecksSummary(rootRunId, iteration, res);
             const pause = pauseReason(res, { ajeno });
@@ -246,7 +257,7 @@ export function defineValidationWorkflow(ctx) {
       );
       if (checks.sinLimpieza) {
         diff = checks.sinLimpieza.diff;
-        limpieza = { ...limpieza, estado: "deshecha", motivo: `con ella fallaba \`${checks.sinLimpieza.command}\``, archivos: [] };
+        limpieza = { ...limpieza, estado: "deshecha", motivo: undoneBy(checks.sinLimpieza.command), archivos: [] };
       }
       const conLimpieza = limpieza ? { limpieza } : {};
       yield* Effect.sync(() => {
