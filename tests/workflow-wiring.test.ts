@@ -646,10 +646,12 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
   });
   test("a minor several reviewers saw goes with the round, and the report says which were optional", async () => {
     const opt = { ...hall("H7"), severidad: "minor", opcional: true, tambien: ["dos"], juntos: ["H8"] };
-    const { home, out } = await go({ ...upTo04, review: rev({ menoresArreglar: [opt] }), "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
+    const { home, out } = await go({ ...upTo04, review: rev({ menoresArreglar: [opt], rebajados: [hall("H5"), hall("H7"), hall("H8")] }), "implementation-r2": impl(), "validation-r2": green2, "review-r2": clean2 });
     await out;
     expect(payloadOf("implementation-r2").findings[0]).toContain("ESC-H7");
     expect(payloadOf("review-r2").segunda.arreglados.map((h: any) => [h.id, h.opcional])).toEqual([["H1", undefined], ["H3", undefined], ["H7", true]]);
+    // Brought down and not sent: it travels, or the final report would lose it.
+    expect(payloadOf("review-r2").segunda.rebajados.map((h: any) => h.id)).toEqual(["H5"]);
     expect(undeclared((makeSchemas(StrictSchema) as any).ReviewPayloadSchema, payloadOf("review-r2"))).toEqual([]);
     expect(finalOf(home).vuelta).toMatchObject({ hallazgos: ["H1", "H3", "H7"], opcionales: ["H7"] });
   });

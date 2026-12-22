@@ -98,7 +98,7 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     menoresArreglar: Schema.optional(Schema.Array(FindingSchema)),
   });
   const MinorGroupsSchema = Schema.Struct({
-    grupos: Schema.Array(Schema.Struct({ ids: Schema.Array(Schema.String), cierto: Schema.Boolean, tocaDiseno: Schema.Boolean, motivo: Schema.String })),
+    grupos: Schema.Array(Schema.Struct({ ids: Schema.Array(Schema.String), cierto: Schema.Boolean, tocaDiseno: Schema.Boolean, igualQue: Schema.NullOr(Schema.String), motivo: Schema.String })),
   });
   const FixCheckSchema = Schema.Struct({
     arreglos: Schema.Array(Schema.Struct({ id: Schema.String, estado: Schema.Literals(["resuelto", "no_resuelto", "no_comprobable"]), motivo: Schema.String })),
@@ -127,6 +127,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
         confirmados: Schema.Array(FindingSchema),
         sinComprobar: Schema.Array(FindingSchema),
         aceptados: Schema.Array(FindingSchema),
+        // Brought down to minor in the first pass and not sent: the final report still lists them.
+        rebajados: Schema.optional(Schema.Array(FindingSchema)),
       }),
     ),
   });

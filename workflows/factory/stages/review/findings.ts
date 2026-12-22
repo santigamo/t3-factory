@@ -123,12 +123,25 @@ export function batches(list, size = VERIFY_BATCH) {
 
 const RANK = { blocker: 2, major: 1, minor: 0 };
 
+// Judged twice is not judged.
+function saidOnce(verdicts) {
+  const byId = new Map();
+  for (const v of verdicts) byId.set(v.id, byId.has(v.id) ? null : v);
+  return byId;
+}
+
+// The finding another one joins takes the highest severity, the design flag and every seat.
+function absorb(into, dup) {
+  if (RANK[dup.severidad] > RANK[into.severidad]) into.severidad = dup.severidad;
+  into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
+  into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
+}
+
 // The verifier's word on each serious finding. No word, or a contradictory one, keeps it open: it closes
 // only on an explicit "falso" or when the verifier confirms it as a mere minor (listed as `rebajado`, with its
 // design flag: it neither asks nor blocks). Minors come as they were: nobody checks them.
 export function mergeVerdicts(hallazgos, verdicts) {
-  const byId = new Map();
-  for (const v of verdicts) byId.set(v.id, byId.has(v.id) ? null : v);
+  const byId = saidOnce(verdicts);
   const out = { confirmados: [], sinComprobar: [], menores: [], descartados: [], duplicados: [] };
   for (const h of hallazgos) {
     if (!isSerious(h)) {
@@ -146,7 +159,7 @@ export function mergeVerdicts(hallazgos, verdicts) {
     } else out.sinComprobar.push({ ...h, comprobacion: comprobacion || "el verificador no se pronunció" });
   }
   // Duplicates join the finding at the end of their chain, among the ones that stay open; a cycle keeps
-  // its first id. The survivor takes the highest severity, the design flag and every seat.
+  // its first id.
   const open = new Map(out.confirmados.map((h) => [h.id, h]));
   const rootOf = (id) => {
     const path = [id];
@@ -161,10 +174,7 @@ export function mergeVerdicts(hallazgos, verdicts) {
   for (const dup of [...out.confirmados]) {
     const root = rootOf(dup.id);
     if (root === dup.id) continue;
-    const into = open.get(root);
-    if (RANK[dup.severidad] > RANK[into.severidad]) into.severidad = dup.severidad;
-    into.tocaDiseno = into.tocaDiseno || dup.tocaDiseno;
-    into.tambien = [...new Set([...(into.tambien || []), dup.asiento])].filter((a) => a !== into.asiento);
+    absorb(open.get(root), dup);
     out.duplicados.push({ id: dup.id, de: root });
   }
   const merged = new Set(out.duplicados.map((d) => d.id));
@@ -178,6 +188,40 @@ export function mergeVerdicts(hallazgos, verdicts) {
 // Where a finding still open after the round back comes from: found on the fix ("nuevo"), sent and not fixed
 // ("sin_arreglar") or never sent ("sin_enviar"). It is not the same to whoever reads the report.
 export const fromRound = (list, enVuelta) => list.map((h) => ({ ...h, enVuelta }));
+
+// The second pass may see again a failure the first one found: it is that one, not a new one. Said of a doubt, it
+// settles it; said of one that passed for fixed, it opens it again (only if still serious).
+export function joinPrevious(previos, nuevo, verdicts) {
+  const says = saidOnce(verdicts);
+  const old = new Map([...previos.confirmados, ...previos.sinComprobar, ...previos.resueltos].map((h) => [h.id, { ...h }]));
+  const fixed = new Set(previos.resueltos.map((h) => h.id));
+  const seen = new Set();
+  const duplicados = [...nuevo.duplicados];
+  const isNew = (h) => {
+    const into = isSerious(h) || h.rebajado ? old.get(says.get(h.id)?.duplicadoDe) : null;
+    if (!into || (fixed.has(into.id) && !isSerious(h))) return true;
+    absorb(into, h);
+    if (isSerious(h)) {
+      into.comprobacion = h.comprobacion;
+      seen.add(into.id);
+    }
+    duplicados.push({ id: h.id, de: into.id });
+    return false;
+  };
+  const confirmados = nuevo.confirmados.filter(isNew);
+  const menores = nuevo.menores.filter(isNew);
+  const now = (list) => list.map((h) => old.get(h.id));
+  const back = (list) => now(list.filter((h) => seen.has(h.id)));
+  const rest = (list) => now(list.filter((h) => !seen.has(h.id)));
+  return {
+    ...nuevo,
+    confirmados: [...now(previos.confirmados), ...back(previos.sinComprobar), ...fromRound(back(previos.resueltos), "sin_arreglar"), ...confirmados],
+    sinComprobar: [...rest(previos.sinComprobar), ...nuevo.sinComprobar],
+    menores,
+    resueltos: rest(previos.resueltos),
+    duplicados,
+  };
+}
 
 // limpia: every seat answered and read it all, nobody touched the tree and nothing serious is open.
 export function reviewVerdict({ asientos, confirmados, sinComprobar, arbolIntacto }) {
@@ -216,16 +260,18 @@ export function applyDecisions(result, decisiones) {
 
 // Minors several reviewers saw by themselves, for a round back that is happening anyway (policy
 // `review.agreedMinors`: how many of them). The verifier says which are the same failure; what decides is here:
-// real, local, and of enough different seats. One finding per group, the others' words added to it.
+// real, local, not something already decided, and of enough different seats. An id in two groups spoils both: it
+// was judged twice. One finding per group, the others' words added to it.
 export function agreedMinors(menores, grupos, min) {
   const byId = new Map(menores.map((h) => [h.id, h]));
-  const used = new Set();
+  const times = new Map();
+  for (const id of (grupos || []).flatMap((g) => [...new Set(g.ids)])) times.set(id, (times.get(id) || 0) + 1);
   const out = [];
   for (const g of grupos || []) {
-    const all = [...new Set(g.ids)].filter((id) => byId.has(id) && !used.has(id)).map((id) => byId.get(id));
+    if (g.ids.some((id) => times.get(id) > 1)) continue;
+    const all = [...new Set(g.ids)].filter((id) => byId.has(id)).map((id) => byId.get(id));
     const seats = [...new Set(all.flatMap((h) => [h.asiento, ...(h.tambien || [])]))];
-    if (g.cierto !== true || g.tocaDiseno !== false || seats.length < min) continue;
-    for (const h of all) used.add(h.id);
+    if (g.cierto !== true || g.tocaDiseno !== false || g.igualQue !== null || seats.length < min) continue;
     const [first, ...rest] = all.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     out.push({
       ...first,

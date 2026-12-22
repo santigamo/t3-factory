@@ -267,6 +267,7 @@ T3.workflow(
           it = iteration + 1;
           vuelta = { ...vuelta, estado: "hecha" };
           const primera = inspeccion;
+          const deUnMenor = new Set((primera.menoresArreglar || []).flatMap((h) => [h.id, ...(h.juntos || [])]));
           ronda = { ...nueva, arregloChecks };
           const rev2 = yield* inspeccionar(ronda, it, "-r2", {
             commitAnterior: anterior.commitSha,
@@ -275,6 +276,7 @@ T3.workflow(
             confirmados: primera.confirmados.filter((h) => !ids.has(h.id)),
             sinComprobar: primera.sinComprobar.filter((h) => !ids.has(h.id)),
             aceptados: primera.aceptados || [],
+            rebajados: (primera.rebajados || []).filter((h) => !deUnMenor.has(h.id)),
           });
           if (!rev2.ok) return yield* stopWith("review", rev2.reason, { ...partes(ronda, it), vuelta });
           inspeccion = rev2.value;
