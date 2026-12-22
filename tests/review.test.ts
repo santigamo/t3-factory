@@ -989,6 +989,9 @@ describe("the stage with a round back", () => {
     const list = [m("H2", "a"), m("H3", "b"), m("H4", "c"), m("H10", "d", { tambien: ["a"] })];
     expect(agreedMinors(list, [g(["H3", "H2"]), g(["H10"])], 2).map((x: any) => [x.id, x.juntos, x.tambien])).toEqual([["H2", ["H3"], ["b"]], ["H10", [], ["a"]]]);
     expect(agreedMinors(list, [g(["H3", "H2"]), g(["H3", "H4"]), g(["H10"])], 2).map((x: any) => x.id)).toEqual(["H10"]);
+    // All of them are named, however long they are.
+    const long = Array.from({ length: 6 }, (_, i) => m(`H${i + 1}`, `s${i}`, { titulo: `NAME-${"x".repeat(150)}`, escenario: "e".repeat(690) }));
+    expect(agreedMinors(long, [g(long.map((h) => h.id))], 2)[0].escenario.match(/NAME-/g)).toHaveLength(5);
     expect(agreedMinors(list, [g(["H10", "H2", "H4"])], 3).map((x: any) => x.id)).toEqual(["H2"]);
   });
   test("a review with a hole does not go back", () => {

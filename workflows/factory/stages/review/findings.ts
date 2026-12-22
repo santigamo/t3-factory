@@ -149,6 +149,11 @@ function saidOnce(verdicts) {
 // of the two: the Taller and whoever checks the fix read only one, and a minor's would leave the worst out. All the
 // others stay named in it.
 const ALSO = " · También: ";
+// What does not fit is taken from the text, never from the names.
+function withNames(text, others) {
+  const names = others.map((o) => ALSO + o).join("");
+  return cut(text, Math.max(300, 1500 - names.length)) + names;
+}
 function absorb(into, dup) {
   const cutAt = (h) => {
     const [base, ...rest] = String(h.escenario || "").split(ALSO);
@@ -164,9 +169,7 @@ function absorb(into, dup) {
       else into[k] = dup[k];
     }
   }
-  // What does not fit is taken from the text, never from the names.
-  const names = others.map((o) => ALSO + o).join("");
-  into.escenario = cut(worse ? its.base : mine.base, Math.max(300, 1500 - names.length)) + names;
+  into.escenario = withNames(worse ? its.base : mine.base, others);
   into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
   into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
   // One of them came as serious, though the one that gives the text did not.
@@ -325,7 +328,7 @@ export function agreedMinors(menores, grupos, min) {
     const [first, ...rest] = all.sort((a, b) => Number(a.id.slice(1)) - Number(b.id.slice(1)));
     out.push({
       ...first,
-      escenario: cut([first.escenario, ...rest.map((h) => `${h.titulo} (${h.archivo}:${h.linea})`)].join(" · También: "), 1000),
+      escenario: withNames(first.escenario, rest.map((h) => `${h.titulo} (${h.archivo}:${h.linea})`)),
       tambien: seats.filter((s) => s !== first.asiento),
       juntos: rest.map((h) => h.id),
       comprobacion: cut(g.motivo, 500),
