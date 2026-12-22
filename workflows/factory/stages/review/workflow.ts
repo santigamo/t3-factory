@@ -10,7 +10,7 @@ import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
-import { agreedChecked, agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
+import { agreedChecked, agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, related, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildMinorsPrompt, buildSeatPrompt, buildVerifierPrompt } from "./prompts.ts";
 
@@ -176,7 +176,7 @@ export function defineReviewWorkflow(ctx) {
       // The same question, word for word, to somebody of another provider. After the verifier only because its word on
       // which are the same says who may judge what; it is not told anything of it. Written down and nothing else: one
       // try, and its answer changes nothing in this run.
-      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion, verdicts);
+      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion, { verdicts, todos: items });
       const doubted = yield* Effect.all(
         secondLots.map(({ model, items: batch }, i) =>
           agent.try(`segunda-opinion-${i + 1}`, {
@@ -188,7 +188,8 @@ export function defineReviewWorkflow(ctx) {
             returns: schemas.VerdictsSchema,
           }),
         ),
-        { concurrency: 2 },
+        // All at once, or the wait would be the limit of each one added up.
+        { concurrency: "unbounded" },
       );
 
       // Second pass: was each finding really fixed? Asked to the verifier, who did not write the fix.
@@ -296,11 +297,12 @@ export function defineReviewWorkflow(ctx) {
         if (!Option.isNone(answer)) decisiones = answer.value.decisiones;
       }
       // Something goes back: the minors several reviewers agree on can go with it. Never a reason to go back.
-      const decidido = applyDecisions(filtrado, decisiones);
+      const same = related(verdicts);
+      const decidido = applyDecisions(filtrado, decisiones, same);
       const min = plan.agreedMinors ?? 0;
-      const candidatos = decidido.arreglar.length && min && !plan.checkMinors ? nuevo.menores.filter((h) => !h.tocaDiseno).slice(0, MAX_MINORS) : [];
       // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
       const decididos = [...[...decidido.confirmados, ...decidido.sinComprobar].map((h) => ({ ...h, nota: (decidido.arreglar.find((a) => a.id === h.id) || {}).nota })), ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
+      const candidatos = decidido.arreglar.length && min && !plan.checkMinors ? nuevo.menores.filter((h) => !h.tocaDiseno && !decididos.some((d) => same(d.id, h.id))).slice(0, MAX_MINORS) : [];
       let grupos = null;
       let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min, { verdicts, decididos }) : [];
       if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {

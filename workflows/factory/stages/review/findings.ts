@@ -146,22 +146,30 @@ function saidOnce(verdicts) {
 }
 
 // The finding another one joins keeps its id and takes the design flag, every seat and the text of the most serious
-// of the two: the Taller and whoever checks the fix read only one, and a minor's would leave the worst out. The
-// other one stays named in it.
+// of the two: the Taller and whoever checks the fix read only one, and a minor's would leave the worst out. All the
+// others stay named in it.
+const ALSO = " · También: ";
 function absorb(into, dup) {
-  const also = (h) => ` · También: ${h.titulo} (${h.archivo}:${h.linea})`;
-  if (RANK[dup.severidad] > RANK[into.severidad]) {
-    const was = { ...into };
-    for (const k of ["severidad", "titulo", "archivo", "linea", "cita", "escenario", "arreglo", "comprobacion", "tipo", "llegoComo"]) {
+  const cutAt = (h) => {
+    const [base, ...rest] = String(h.escenario || "").split(ALSO);
+    return { base, others: rest };
+  };
+  const name = (h) => `${h.titulo} (${h.archivo}:${h.linea})`;
+  const [mine, its] = [cutAt(into), cutAt(dup)];
+  const worse = RANK[dup.severidad] > RANK[into.severidad];
+  const others = [...mine.others, name(worse ? into : dup), ...its.others];
+  if (worse) {
+    for (const k of ["severidad", "titulo", "archivo", "linea", "cita", "arreglo", "comprobacion", "tipo", "llegoComo"]) {
       if (dup[k] === undefined) delete into[k];
       else into[k] = dup[k];
     }
-    into.escenario += also(was);
-  } else into.escenario += also(dup);
-  into.escenario = cut(into.escenario, 1500);
+  }
+  into.escenario = cut([worse ? its.base : mine.base, ...others].join(ALSO), 1500);
   into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
   into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
-  if (dup.llegoComo && isSerious({ severidad: dup.llegoComo }) && !into.llegoComo) into.llegoComo = dup.llegoComo;
+  // One of them came as serious, though the one that gives the text did not.
+  if (isSerious(into)) delete into.rebajado;
+  else if (dup.rebajado || isSerious({ severidad: dup.llegoComo })) into.rebajado = true;
 }
 
 // The verifier's word on each serious finding. No word, or a contradictory one, keeps it open: it closes
@@ -233,7 +241,8 @@ export function joinPrevious(previos, nuevo, verdicts) {
     if (!into || into.opcional || (fixed.has(into.id) && !seen.has(into.id) && !isSerious(h))) return true;
     absorb(into, h);
     if (isSerious(h)) {
-      into.comprobacion = h.comprobacion;
+      // The worst one comes first: the next ones do not write over what was seen of it.
+      if (!seen.has(into.id)) into.comprobacion = h.comprobacion;
       seen.add(into.id);
     }
     duplicados.push({ id: h.id, de: into.id });
@@ -267,24 +276,30 @@ export const forTaller = (r) => r.confirmados.filter((h) => !h.tocaDiseno);
 export const forPerson = (r) => [...r.confirmados.filter((h) => h.tocaDiseno), ...r.sinComprobar];
 
 // The person's word on each finding. Without one (nobody answered, a missing id, an acceptance without a
-// reason) it stays open: silence never closes a finding.
-export function applyDecisions(result, decisiones) {
+// reason) it stays open: silence never closes a finding. And what would go to fix by itself does not if somebody said
+// it is the same as one the person accepted (`same`): it stays open, for them to settle.
+export function applyDecisions(result, decisiones, same = (a, b) => a === b) {
   // Two answers for one finding contradict each other: as none.
   const byId = new Map();
   for (const d of decisiones || []) byId.set(d.id, byId.has(d.id) ? null : { accion: d.accion, nota: String(d.nota || "").trim() });
-  const arreglar = forTaller(result).map((h) => ({ id: h.id, nota: "" }));
+  const arreglar = [];
   const aceptados = [];
   for (const h of forPerson(result)) {
     const d = byId.get(h.id);
     if (d?.accion === "arreglar") arreglar.push({ id: h.id, nota: d.nota });
     else if (d?.accion === "aceptar" && d.nota) aceptados.push({ ...h, nota: d.nota });
   }
+  const all = [...(result.aceptados || []), ...aceptados];
+  const clash = new Map(forTaller(result).map((h) => [h.id, all.find((a) => same(a.id, h.id))?.id]));
+  arreglar.unshift(...forTaller(result).filter((h) => !clash.get(h.id)).map((h) => ({ id: h.id, nota: "" })));
   const gone = new Set(aceptados.map((h) => h.id));
   const next = {
     ...result,
-    confirmados: result.confirmados.filter((h) => !gone.has(h.id)),
+    confirmados: result.confirmados
+      .filter((h) => !gone.has(h.id))
+      .map((h) => (clash.get(h.id) ? { ...h, comprobacion: `${h.comprobacion || ""} No se ha enviado a arreglar: la persona aceptó ${clash.get(h.id)}, y el verificador los relaciona.`.trim() } : h)),
     sinComprobar: result.sinComprobar.filter((h) => !gone.has(h.id)),
-    aceptados: [...(result.aceptados || []), ...aceptados],
+    aceptados: all,
     arreglar,
   };
   return { ...next, veredicto: reviewVerdict(next) };
@@ -344,10 +359,14 @@ export function agreedChecked(menores, duplicados, min, { verdicts, decididos })
 
 // What somebody else judges again, to know how far the verifier can be trusted: serious ones first, then the
 // minors, one of each seat in turn so that no reviewer fills the sample. Never by who makes a model that found it or
-// found the same (`verdicts` says which are), and the policy keeps the verifier's own out. [{ model, items }]
-export function secondOpinionLots(items, seats, second, verdicts = []) {
+// found the same (`verdicts` says which are), and the policy keeps the verifier's own out. `todos` are all the
+// findings, also the ones nobody judged: with one of those of its own a maker is left out, because it could be any of
+// the others. [{ model, items }]
+export function secondOpinionLots(items, seats, second, { verdicts, todos }) {
   if (!second) return [];
   const same = related(verdicts);
+  const said = saidOnce(verdicts);
+  const judged = (h) => Boolean(said.get(h.id));
   const modelOf = new Map(seats.map((s) => [s.id, s.model.model]));
   const nth = new Map();
   const turn = items.map((h) => {
@@ -359,7 +378,7 @@ export function secondOpinionLots(items, seats, second, verdicts = []) {
   const lots = second.models.map((model) => ({ model, items: [] }));
   let left = second.max;
   for (const h of sample) {
-    const makers = new Set(items.filter((x) => same(x.id, h.id)).map((x) => makerOf(modelOf.get(x.asiento))));
+    const makers = new Set(todos.filter((x) => same(x.id, h.id) || !judged(x) || !judged(h)).map((x) => makerOf(modelOf.get(x.asiento))));
     const lot = left > 0 && lots.find((l) => !makers.has(makerOf(l.model.model)));
     if (!lot) continue;
     lot.items.push(h);

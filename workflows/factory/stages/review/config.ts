@@ -18,28 +18,31 @@ export const SECURITY_MATCH = [
 ];
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
 
-// Who makes each model, whatever app serves it ("opencode-go/glm-5.3": Zhipu). One nobody listed is not guessed:
-// taking two models of one maker for strangers would spoil the comparison without anybody noticing.
-const MAKERS = [
-  ["anthropic", /claude|opus|sonnet|haiku|fable/],
-  ["openai", /gpt|codex|^o\d/],
-  ["google", /gemini|gemma/],
-  ["mistral", /mi[sx]tral|devstral|codestral|magistral|pixtral/],
-  ["xai", /grok/],
-  ["zhipu", /glm/],
-  ["deepseek", /deepseek/],
-  ["alibaba", /qwen|qwq/],
-  ["moonshot", /kimi/],
-  ["minimax", /minimax/],
-  ["meta", /llama/],
-  ["cohere", /command/],
-  ["amazon", /nova/],
-  ["microsoft", /^phi/],
-  ["nvidia", /nemotron/],
-];
+// Who makes each model, whatever app serves it ("opencode-go/glm-5.3": Zhipu), by the whole words of its name. One
+// nobody listed, or with the names of two (a model trained on another's), is not guessed: taking two models of one
+// maker for strangers would spoil the comparison without anybody noticing.
+const MAKERS = {
+  anthropic: ["claude", "opus", "sonnet", "haiku", "fable"],
+  openai: ["gpt", "chatgpt", "codex"],
+  google: ["gemini", "gemma"],
+  mistral: ["mistral", "mixtral", "ministral", "devstral", "codestral", "magistral", "pixtral"],
+  xai: ["grok"],
+  zhipu: ["glm", "chatglm"],
+  deepseek: ["deepseek"],
+  alibaba: ["qwen", "qwq"],
+  moonshot: ["kimi"],
+  minimax: ["minimax"],
+  meta: ["llama", "codellama"],
+  cohere: ["command"],
+  amazon: ["nova"],
+  microsoft: ["phi"],
+  nvidia: ["nemotron"],
+};
 export function makerOf(model) {
   const name = String(model || "").toLowerCase().split("/").pop();
-  return MAKERS.find(([, re]) => re.test(name))?.[0] ?? null;
+  const words = new Set(name.match(/[a-z]+/g) || []);
+  const found = Object.keys(MAKERS).filter((m) => MAKERS[m].some((w) => words.has(w)) || (m === "openai" && /^o\d/.test(name)));
+  return found.length === 1 ? found[0] : null;
 }
 
 export function validateReview(review, source, isValidModelChoice) {

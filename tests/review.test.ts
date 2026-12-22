@@ -290,12 +290,13 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
   // Nothing the caller sends may be lost at the door.
   expect(undeclared(schemas.ReviewPayloadSchema, payload)).toEqual([]);
   const log: { name: string; spec: any }[] = [];
+  const limits: any[] = [];
   const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
   const run = (g: any): any => g[Symbol.iterator]().next().value;
   const Effect = {
     fn: (g: any) => g,
     gen: (g: any) => op(() => run(g())),
-    all: (list: any[]) => op(() => list.map(run)),
+    all: (list: any[], o: any) => op(() => (limits.push([list.length, o?.concurrency]), list.map(run))),
     sync: (f: any) => ({ run: f, *[Symbol.iterator]() { return f(); } }),
     try: ({ try: t }: any) => ({ run: t }),
     promise: () => op(() => ({ ok: true, summary: {} })),
@@ -320,7 +321,7 @@ function drive(payload: any, reply: (name: string, spec: any) => any, steps: any
     }) },
   };
   const body = defineReviewWorkflow({ T3, Effect, Schema: StrictSchema, Option: { isNone: (x: any) => x.value === null }, schemas }) as any;
-  return { log, out: decode(schemas.ReviewResultSchema, run(body(payload, { id: "child" })), "result") };
+  return { log, limits, out: decode(schemas.ReviewResultSchema, run(body(payload, { id: "child" })), "result") };
 }
 const done = (value: any) => ({ outcome: "done", value });
 const clean = done({ hallazgos: [], sinRevisar: [] });
@@ -585,13 +586,13 @@ describe("what is kept to compare reviewers", () => {
     const levels = trial ? { ...JUDGE.levels, "1": { seats: [SEATS[0], { ...SEATS[1], trial: true }] } } : JUDGE.levels;
     roundPolicy(s, fixRounds, { ...JUDGE, levels, ...more });
     const steps: any[] = [];
-    const { log, out } = drive({ ...s.payload, ...change }, (n) =>
+    const { log, limits, out } = drive({ ...s.payload, ...change }, (n) =>
       fail.some((f) => n.startsWith(f)) ? { outcome: "failed", reason: "quota" }
       : n.endsWith("-uno") ? done({ hallazgos: uno, sinRevisar: [] })
       : n.endsWith("-dos") ? done({ hallazgos: dos, sinRevisar: [] })
       : done({ veredictos: n.startsWith("segunda") ? second : verdicts }), steps, answer);
     const read = (f: string) => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts", f), "utf8"));
-    return { log, out, steps, names: log.map((l) => l.name), brief: (n: string) => log.find((l) => l.name === n)!.spec.brief, record: read("revisores.json"), art: read("review.json"), s };
+    return { log, limits, out, steps, names: log.map((l) => l.name), brief: (n: string) => log.find((l) => l.name === n)!.spec.brief, record: read("revisores.json"), art: read("review.json"), s };
   }
   test("minors are only checked when the policy says so, and then with no hint of how serious each one said it was", () => {
     const off = go({ uno: [minor("ONE")] });
@@ -619,7 +620,8 @@ describe("what is kept to compare reviewers", () => {
     expect(go({ more: { checkMinors: true }, uno: [minor("A")], fail: ["verificar", "reverificar"] }).out).toMatchObject({ veredicto: "limpia", menores: 1 });
     // One that came as serious keeps saying so when it joins another.
     const both = go({ more: { checkMinors: true }, uno: [minor("A")], dos: [finding()], verdicts: [verdict("H1", { severidad: "minor" }), verdict("H2", { severidad: "minor", duplicadoDe: "H1" })] });
-    expect(both.out.rebajados).toMatchObject([{ id: "H1", rebajado: true, llegoComo: "major", tambien: ["dos"] }]);
+    expect(both.out.rebajados).toMatchObject([{ id: "H1", rebajado: true, tambien: ["dos"] }]);
+    expect(both.out.rebajados[0].llegoComo).toBeUndefined();
   });
   test("the kind of failure comes from a fixed list; a word out of it costs nothing else", () => {
     const r = go({ uno: [finding(), finding()], verdicts: [verdict("H1", { tipo: " Datos " }), verdict("H2", { tipo: "constructor" })] });
@@ -664,6 +666,8 @@ describe("what is kept to compare reviewers", () => {
     expect(gone.out.veredicto).toBe("con_hallazgos");
     expect(gone.record.segundaOpinion).toMatchObject([{ ok: false, error: "quota" }]);
     expect(gone.record.hallazgos[0].segunda).toBeNull();
+    // Ten minutes in all, not each: they go at once.
+    expect(go({ uno: Array.from({ length: 12 }, () => finding()), more: { secondOpinion: { ...SECOND, max: 24 } }, verdicts: Array.from({ length: 12 }, (_, i) => verdict(`H${i + 1}`)) }).limits).toContainEqual([2, "unbounded"]);
     // A short policy timeout is shorter for it too.
     expect(go({ ...o, more: { secondOpinion: SECOND, timeout: "4 minutes" } }).log.find((l) => l.name.startsWith("segunda"))!.spec.timeout).toBe("4 minutes");
   });
@@ -672,11 +676,11 @@ describe("what is kept to compare reviewers", () => {
     expect(r.record.hallazgos.map((h: any) => h.segunda.coincide)).toEqual([true, false, null]);
   });
   test("a serious one that joins a minor is what the Taller reads, whichever way they were joined", () => {
-    const o = { more: { checkMinors: true }, fixRounds: 1, uno: [minor("LABEL", { arreglo: "FIX LABEL" })], dos: [finding({ titulo: "CHARGE", arreglo: "FIX CHARGE" })] };
+    const o = { more: { checkMinors: true }, fixRounds: 1, uno: [minor("LABEL", { arreglo: "FIX LABEL" })], dos: [finding({ titulo: "CHARGE", arreglo: "FIX CHARGE", escenario: "El cargo se guarda redondeado y se cobra de menos a quien paga" })] };
     for (const [a, b] of [[{}, { duplicadoDe: "H1" }], [{ duplicadoDe: "H2" }, {}]]) {
       const r = go({ ...o, verdicts: [verdict("H1", { severidad: "minor", ...a }), verdict("H2", { severidad: "blocker", motivo: "SEEN", tipo: "datos", ...b })] });
       expect(r.out.confirmados).toMatchObject([{ severidad: "blocker", titulo: "CHARGE", arreglo: "FIX CHARGE", comprobacion: "SEEN", tipo: "datos", llegoComo: "major" }]);
-      expect(r.out.confirmados[0].escenario).toContain("También: LABEL (src/a.ts:");
+      expect(r.out.confirmados[0].escenario).toMatch(/^El cargo se guarda .* · También: LABEL \(src\/a\.ts:/);
       expect([r.out.confirmados[0].asiento, ...r.out.confirmados[0].tambien].sort()).toEqual(["dos", "uno"]);
     }
   });
@@ -690,6 +694,32 @@ describe("what is kept to compare reviewers", () => {
       expect([r.out.arreglar.map((a: any) => a.id), r.out.menoresArreglar, r.out.aceptados.length]).toEqual([["H1"], [], answer ? 1 : 0]);
     }
   });
+  test("one that would go by itself stays open when it is said to be what the person accepted", () => {
+    const o = { more: { checkMinors: true }, fixRounds: 1, uno: [finding(), minor("RAISED"), finding()], verdicts: [verdict("H1", { veredicto: "no_comprobable", duplicadoDe: "H2" }), verdict("H2"), verdict("H3")] };
+    const ids = (r: any) => [r.out.arreglar.map((a: any) => a.id), r.out.confirmados.map((h: any) => h.id), r.out.aceptados.map((h: any) => h.id)];
+    const r = go({ ...o, answer: { decisiones: [{ id: "H1", accion: "aceptar", nota: "LEAVE IT" }] } });
+    expect(ids(r)).toEqual([["H3"], ["H2", "H3"], ["H1"]]);
+    expect(r.out.veredicto).toBe("con_hallazgos");
+    expect(r.out.confirmados[0].comprobacion).toContain("la persona aceptó H1");
+    expect(r.out.confirmados[1].comprobacion).toBe("m");
+    expect(ids(go({ ...o, answer: { decisiones: [{ id: "H1", accion: "arreglar" }] } }))).toEqual([["H2", "H3", "H1"], ["H2", "H3"], []]);
+  });
+  test("nor does a minor related to it go when somebody has to compare them", () => {
+    const s = setup();
+    roundPolicy(s, 1, { agreedMinors: 2 });
+    const verdicts = [verdict("H1"), verdict("H2", { veredicto: "no_comprobable", duplicadoDe: "H3" }), verdict("H3", { severidad: "minor" })];
+    const { log, out } = drive(s.payload, (n) => (n === "revisor-uno" ? done({ hallazgos: [finding(), finding(), finding({ titulo: "RELATED" }), minor("A")], sinRevisar: [] }) : n === "revisor-dos" ? done({ hallazgos: [minor("B")], sinRevisar: [] }) : n === "agrupar-menores" ? done({ grupos: [{ ids: ["H3", "H5"], cierto: true, tocaDiseno: false, igualQue: null, motivo: "m" }] }) : done({ veredictos: verdicts })), [], { decisiones: [{ id: "H2", accion: "aceptar", nota: "x" }] });
+    expect(log.at(-1)!.name).toBe("agrupar-menores");
+    expect(log.at(-1)!.spec.brief).not.toContain("RELATED");
+    expect(out.menoresArreglar).toEqual([]);
+  });
+  test("all that joined are named, and only one that was brought down says so", () => {
+    const three = go({ more: { checkMinors: true }, uno: [minor("ONE"), finding({ titulo: "TWO" })], dos: [finding({ titulo: "THREE" })], verdicts: [verdict("H1", { severidad: "minor" }), verdict("H2", { duplicadoDe: "H1" }), verdict("H3", { severidad: "blocker", duplicadoDe: "H1" })] }).out.confirmados;
+    expect(three).toMatchObject([{ id: "H1", titulo: "THREE", severidad: "blocker", llegoComo: "major" }]);
+    expect(three[0].escenario.split(" · También: ").map((s: string) => s.split(" ")[0])).toEqual([SCENARIO.split(" ")[0], "ONE", "TWO"]);
+    const kept = go({ uno: [finding(), finding({ severidad: "blocker" })], verdicts: [verdict("H1"), verdict("H2", { severidad: "minor", duplicadoDe: "H1" })] }).out.confirmados;
+    expect([kept[0].llegoComo, kept[0].rebajado, kept[0].severidad]).toEqual([undefined, undefined, "major"]);
+  });
   test("what somebody decided to leave is told to the Taller", () => {
     const h = (id: string, over = {}) => ({ ...finding(), id, asiento: "uno", ...over });
     expect(reviewFixFinding([h("H1")], "c", [h("H2", { titulo: "KEEP", nota: "BECAUSE" })]).split("dejar esto como está")[1]).toMatch(/\[H2\] KEEP .*BECAUSE/);
@@ -700,6 +730,12 @@ describe("what is kept to compare reviewers", () => {
     const by = (x: any) => x.record.segundaOpinion.map((l: any) => [l.modelo.model, l.ids]);
     expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H1"), verdict("H2")] }))).toEqual([["gemini-9-neon", ["H2"]], ["glm-9", ["H1"]]]);
     expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H1"), verdict("H2", { duplicadoDe: "H1" })] }))).toEqual([["glm-9", ["H1", "H2"]]]);
+    // Nobody knows if a finding without a word is the same as another: its maker judges nothing.
+    const gemini = [["glm-9", ["H1", "H2"]]];
+    expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H2")] }))).toEqual(gemini);
+    expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H1")] }))).toEqual(gemini);
+    expect(by(go({ ...o, uno: [minor("UNCHECKED")], verdicts: [verdict("H2")] }))).toEqual([["glm-9", ["H2"]]]);
+    expect(by(go({ ...o, uno: [finding({ cita: "const other = 1;" })], verdicts: [verdict("H2")] }))).toEqual([["glm-9", ["H2"]]]);
   });
   test("both answers are kept whole, and so is what was said of the minors on the way out", () => {
     const r = go({ uno: [finding(), finding()], more: { secondOpinion: SECOND }, verdicts: [verdict("H1"), verdict("H2")], second: [verdict("H1"), verdict("H2", { duplicadoDe: "H1" })] });
@@ -714,15 +750,16 @@ describe("what is kept to compare reviewers", () => {
     const h = (id: string, asiento: string, severidad = "minor") => ({ id, asiento, severidad });
     const seats = [{ id: "a", model: model("opencode-go/glm-9") }, { id: "b", model: model("gemini-9-neon") }, { id: "c", model: model("o9-mini") }];
     const items = [h("H1", "a"), h("H2", "a"), h("H3", "a"), h("H4", "b"), h("H5", "c", "major")];
-    const pick = (max: number, models = SECOND.models) => secondOpinionLots(items, seats, { models, max }).map((l: any) => [l.model.model, l.items.map((x: any) => x.id)]);
+    const clear = (l: any[]) => ({ todos: l, verdicts: l.map((x) => verdict(x.id)) });
+    const pick = (max: number, models = SECOND.models) => secondOpinionLots(items, seats, { models, max }, clear(items)).map((l: any) => [l.model.model, l.items.map((x: any) => x.id)]);
     expect(pick(3)).toEqual([["gemini-9-neon", ["H5", "H1"]], ["gpt-9-astra", ["H4"]]]);
     expect(pick(1)).toEqual([["gemini-9-neon", ["H5"]]]);
     // Nobody else in the list for that one: it is left out and takes nobody's place.
     expect(pick(4, [model("google/gemini-9-pro")])).toEqual([["google/gemini-9-pro", ["H5", "H1", "H2", "H3"]]]);
     const many = Array.from({ length: 14 }, (_, i) => h(`H${i + 1}`, "a", "major"));
-    expect(secondOpinionLots(many, seats, { models: SECOND.models, max: 13 }).map((l: any) => l.items.length)).toEqual([6, 6, 1]);
-    expect(secondOpinionLots(items, seats, null)).toEqual([]);
-    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder", "mistralai/devstral-small", "mistral-large", "who-knows"].map(makerOf)).toEqual(["zhipu", "deepseek", "anthropic", "openai", "openai", "google", "alibaba", "mistral", "mistral", null]);
+    expect(secondOpinionLots(many, seats, { models: SECOND.models, max: 13 }, clear(many)).map((l: any) => l.items.length)).toEqual([6, 6, 1]);
+    expect(secondOpinionLots(items, seats, null, clear(items))).toEqual([]);
+    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder", "mistralai/devstral-small", "mistral-large", "who-knows", "nvidia/llama-3.1-nemotron-70b", "supernova", "deepseek-r1-distill-qwen3", "nemotron-3-nano"].map(makerOf)).toEqual(["zhipu", "deepseek", "anthropic", "openai", "openai", "google", "alibaba", "mistral", "mistral", null, null, null, null, "nvidia"]);
   });
   test("one on trial counts when it answers and is not missed when it does not", () => {
     const o = { trial: true, uno: [], dos: [finding()], verdicts: [verdict("H1")] };
@@ -1036,6 +1073,16 @@ describe("the stage with a round back", () => {
     expect(join({ resueltos: [h("H1")] }, [h("S1"), h("S2")], [verdict("S1", { duplicadoDe: "H1" }), verdict("S2", { duplicadoDe: "H1", severidad: "minor", tocaDiseno: true })])).toEqual([[["H1", "major", true, "sin_arreglar", ["S1", "S2"]]], [], [], []]);
     expect(join({ confirmados: [h("H1", { severidad: "blocker" })] }, [h("S1"), h("S2")], [verdict("S1", { duplicadoDe: "H1" }), verdict("S2", { duplicadoDe: "S1" })])).toEqual([[["H1", "blocker", false, undefined, ["S1", "S2"]]], [], [], []]);
     expect(join({ sinComprobar: [h("H9", { enVuelta: "sin_enviar" })] }, [h("S1")], [verdict("S1", { duplicadoDe: "H9" })])).toEqual([[["H9", "major", false, "sin_enviar", ["S1"]]], [], [], []]);
+  });
+  test("opened again by two, what was seen of the worst one stays", () => {
+    const h = (id: string, over = {}) => ({ ...finding(), id, asiento: id, tocaDiseno: false, ...over });
+    const verdicts = [verdict("S1", { duplicadoDe: "H1", motivo: "SECOND" }), verdict("S2", { severidad: "blocker", duplicadoDe: "H1", motivo: "WORST" })];
+    const r = joinPrevious({ confirmados: [], sinComprobar: [], resueltos: [h("H1")] }, { confirmados: [h("S2", { severidad: "blocker", titulo: "BAD", comprobacion: "WORST", escenario: "BASE · También: S9 (x:1)" }), h("S1", { comprobacion: "SECOND" })], sinComprobar: [], menores: [], descartados: [], duplicados: [] }, verdicts);
+    expect(r.confirmados).toMatchObject([{ id: "H1", titulo: "BAD", severidad: "blocker", comprobacion: "WORST" }]);
+    // With the ones each had taken in already.
+    expect(r.confirmados[0].escenario.split(" · También: ")).toEqual(["BASE", "t (src/a.ts:2)", "S9 (x:1)", "t (src/a.ts:2)"]);
+    // One that only settles a doubt says what was seen now.
+    expect(joinPrevious({ confirmados: [], sinComprobar: [h("H1", { comprobacion: "OLD" })], resueltos: [] }, { confirmados: [h("S1", { comprobacion: "SECOND" })], sinComprobar: [], menores: [], descartados: [], duplicados: [] }, verdicts).confirmados[0].comprobacion).toBe("SECOND");
   });
   test("as a minor it settles nothing, and without a clear word it stays apart", () => {
     expect(open(again("no_comprobable", { duplicadoDe: "H1", severidad: "minor" }))).toEqual([[], ["H1 sin_arreglar"], []]);
