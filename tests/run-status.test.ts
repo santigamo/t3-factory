@@ -210,6 +210,8 @@ describe("the command", () => {
     expect(f.sent()).toBeNull();
     const plan = fake({ grupo: "revision-humana" });
     const doubt = (...args: string[]) => call(["answer", "root", "--wait", "revision-humana.H2", ...args], plan.t3);
+    // A doubt of the plan can have an option called like that too.
+    expect(doubt("--choice", "Arreglar", "--open", "a/").stderr).toContain("--open solo vale");
     expect(doubt("--choice", "Aceptar así", "--quality", "necesario").stderr).toContain("necesita el motivo");
     expect(plan.sent()).toBeNull();
     expect([doubt("--own", "M", "--quality", "necesario").status, JSON.parse(plan.sent()![0]).reason]).toEqual([0, '{"respuesta":"M","calidad":"necesario"}']);

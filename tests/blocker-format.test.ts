@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { verifyBloqueantes } from "../workflows/factory/stages/preflight/verify-handoff.ts";
 import { isValidDecision } from "../workflows/factory/stages/preflight/human-review.ts";
-import { OWN, STOP } from "../workflows/factory/shared/questions.ts";
+import { OWN, SCOPE_CHOICES, STOP, VERDICT_CHOICES } from "../workflows/factory/shared/questions.ts";
 import { askedOf, normalizeBloqueantes } from "../apps/factory-ui/src/lib/format.js";
 import { buildAdvisorPrompt } from "../workflows/factory/stages/preflight/advise-blockers.ts";
 
@@ -23,10 +23,11 @@ describe("blocker format (plain language for the reviewer)", () => {
     // Product names and ordinary punctuation are not code.
     expect(check({ ...good, pregunta: "¿Avisamos por WhatsApp o por GitHub? Sí. Luego, el resto." }).avisos).toEqual([]);
   });
-  test("a question or an option left blank, or one of the two always offered, is an error", () => {
+  test("a question or an option left blank, or in the words the factory keeps for itself, is an error", () => {
     expect(check({ ...good, pregunta: " " }).errores.join()).toContain("vacía");
     expect(check({ ...good, opciones: [good.opciones[0], " "] }).errores.join()).toContain("vacía");
-    for (const o of [OWN, `${STOP} `]) expect(check({ ...good, opciones: [good.opciones[0], o] }).errores.join()).toContain("ya se ofrece siempre");
+    for (const o of [OWN, `${STOP} `, VERDICT_CHOICES.cerrar, VERDICT_CHOICES.implementar, SCOPE_CHOICES.parar]) expect(check({ ...good, opciones: [good.opciones[0], o] }).errores.join()).toContain("con otras palabras");
+    expect(check({ ...good, id: "veredicto" }).errores.join()).toContain("usa otro id");
   });
   test("missing hoy is an error", () => {
     expect(check({ ...good, hoy: undefined }).errores.join()).toContain("falta `hoy`");

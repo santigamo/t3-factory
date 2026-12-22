@@ -10,6 +10,9 @@ export const OWN = "Otra respuesta";
 export const FINDING_CHOICES = { arreglar: "Arreglar", aceptar: "Aceptar así", dejar: "Dejar abierto" };
 export const SCOPE_CHOICES = { ampliar: "Ampliar y seguir", parar: "No ampliar y parar" };
 export const VERDICT_CHOICES = { implementar: "Implementar igualmente", cerrar: "Cerrar como ya resuelto", parar: STOP };
+// Words and an id that mean something to the factory wherever they come back: a doubt of the plan cannot use them.
+export const RESERVED_CHOICES = [STOP, OWN, VERDICT_CHOICES.cerrar, VERDICT_CHOICES.implementar, SCOPE_CHOICES.parar];
+export const VERDICT_ID = "veredicto";
 // The kinds T3 lets people filter their questions by, by workflow.
 export const ASKS = { "pre-check": { plan: "Dudas del plan" }, implementation: { alcance: "Ampliar el alcance" }, review: { hallazgo: "Fallos de la inspección" } };
 
@@ -74,8 +77,8 @@ function* askOne({ T3, Option }, { name, title, kind, choices, body, data }) {
   return { choice, ...read, quien: read.enviadaPor || (answeredBy === "t3 workflow signal" ? null : answeredBy) || null };
 }
 
-// Every question of a group at once; the answers in the order they were given. `parar(choice, pregunta)`: why that
-// answer ends the run, or null. It ends right there, whatever is still open: T3 closes the rest.
+// Every question of a group at once; the answers in the order they were given. `parar(choice)`: why that answer ends
+// the run, or null. It ends right there, whatever is still open: T3 closes the rest.
 export function* askGroup(ctx, { grupo, rootRunId, kind, preguntas, parar = () => null }) {
   const { T3, Effect } = ctx;
   const names = questionNames(grupo, preguntas.map((p) => p.id));
@@ -84,7 +87,7 @@ export function* askGroup(ctx, { grupo, rootRunId, kind, preguntas, parar = () =
       Effect.gen(function* () {
         const data = { version: 1, rootRunId, grupo, id: String(p.id), indice: i + 1, total: preguntas.length, horas: ASK_HOURS, ...(p.data || {}) };
         const answer = yield* askOne(ctx, { ...p, name: names[i], kind, data });
-        const why = answer ? parar(answer.choice, p) : null;
+        const why = answer ? parar(answer.choice) : null;
         if (why) return yield* T3.stop(why);
         return answer;
       }),
@@ -120,7 +123,7 @@ export function blockerQuestion(b, advice = null) {
 export function verdictQuestion({ veredicto, notas = [], allowedPaths = [] }) {
   const done = veredicto === "yaResuelto";
   return {
-    id: "veredicto",
+    id: VERDICT_ID,
     title: done ? "El Tech Lead cree que esta tarea ya está hecha. ¿Qué hacemos?" : "El Tech Lead no da el plan por listo. ¿Seguimos?",
     // Without files to touch there is nothing to implement: the run would stop right after.
     choices: [...(done ? [{ value: VERDICT_CHOICES.cerrar }] : []), ...(allowedPaths.length ? [{ value: VERDICT_CHOICES.implementar }] : []), { value: STOP }],

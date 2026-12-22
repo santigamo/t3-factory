@@ -84,7 +84,7 @@ function answer(rootRunId) {
   if (!q) throw new Error(`"${opts.wait}" no está abierta${asked ? `. Abiertas: ${asked.dudas.map((d) => d.wait).join(", ")}` : ""}`);
   const choice = opts.own !== undefined ? OWN : opts.choice;
   if (!q.opciones.includes(choice)) throw new Error(`"${choice}" no es una de las opciones: ${q.opciones.map((o) => `"${o}"`).join(", ")}`);
-  if (opts.open && choice !== FINDING_CHOICES.arreglar) throw new Error(`--open solo vale con "${FINDING_CHOICES.arreglar}"`);
+  if (opts.open && (asked.grupo !== "decidir-hallazgos" || choice !== FINDING_CHOICES.arreglar)) throw new Error(`--open solo vale en los hallazgos, con "${FINDING_CHOICES.arreglar}"`);
   if (opts.quality && (asked.grupo !== "revision-humana" || q.id === "veredicto")) throw new Error("--quality solo vale en las dudas del plan");
   if (q.conMotivo?.includes(choice) && !(opts.own ?? opts.note)?.trim()) throw new Error(`"${choice}" necesita el motivo de la persona: --note`);
   const reason = writeReason({ respuesta: opts.own, nota: opts.note, abre: opts.open, calidad: opts.quality });

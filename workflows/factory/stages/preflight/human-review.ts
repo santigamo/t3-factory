@@ -51,8 +51,7 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
       rootRunId,
       kind: "plan",
       preguntas,
-      // A blocker can have an option that reads like closing the task: there it is just its answer.
-      parar: (choice, p) => (choice === STOP ? PARADO : choice === VERDICT_CHOICES.cerrar && p.data.veredicto ? "ticket cerrado como ya resuelto" : null),
+      parar: (choice) => (choice === STOP ? PARADO : choice === VERDICT_CHOICES.cerrar ? "ticket cerrado como ya resuelto" : null),
     });
     if (respuestas.some((r) => !r)) return yield* stop(PARADO);
     const quien = [...new Set(respuestas.map((r) => r.quien).filter(Boolean))].join(", ");

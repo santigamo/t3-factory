@@ -5,7 +5,7 @@ import { describeFindings, textFindings } from "../../shared/publish-guard.ts";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { gitTry } from "../../shared/git.ts";
-import { OWN, STOP } from "../../shared/questions.ts";
+import { RESERVED_CHOICES, VERDICT_ID } from "../../shared/questions.ts";
 import { isGlobPattern, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 
 const SKIP_EXPORTS = new Set([
@@ -298,8 +298,8 @@ export function verifyBloqueantes(validacion) {
       errores.push(`Bloqueante "${b.id}": recomendada "${b.recomendada}" no está dentro de opciones.`);
     }
     if (!b.pregunta.trim() || b.opciones.some((o) => !o.trim())) errores.push(`Bloqueante "${b.id}": la pregunta o alguna opción está vacía.`);
-    // The question adds these two itself, and they do something else than answer it.
-    for (const o of b.opciones.filter((o) => o.trim() === OWN || o.trim() === STOP)) errores.push(`Bloqueante "${b.id}": quita la opción "${o}", que ya se ofrece siempre.`);
+    if (b.id.trim() === VERDICT_ID) errores.push(`Bloqueante "${b.id}": usa otro id, ese es de la factory.`);
+    for (const o of b.opciones.filter((o) => RESERVED_CHOICES.includes(o.trim()))) errores.push(`Bloqueante "${b.id}": di la opción "${o}" con otras palabras, o quítala si es parar o responder otra cosa: eso ya se ofrece siempre.`);
     if (!b.consecuenciaSiFalla.trim()) {
       errores.push(`Bloqueante "${b.id}": falta consecuenciaSiFalla.`);
     }

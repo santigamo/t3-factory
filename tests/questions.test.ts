@@ -137,10 +137,6 @@ describe("the human review", () => {
     expect(review({ veredicto: { choice: VERDICT_CHOICES.implementar }, b1: { choice: "No" } }, { bloqueantes: [B], veredicto: "yaResuelto" }).go().decisiones).toMatchObject([{ id: "b1", respuesta: "No" }]);
     expect(review({ veredicto: { choice: VERDICT_CHOICES.cerrar } }, { bloqueantes: [], veredicto: "yaResuelto" }).go).toThrow(new Stopped("ticket cerrado como ya resuelto"));
   });
-  test("a doubt with an option that reads like closing the task, or called like the verdict, is still a doubt", () => {
-    const odd = { ...B, id: "veredicto", opciones: [VERDICT_CHOICES.cerrar, "No"], efectos: ["e", "f"] };
-    expect(review({ veredicto: { choice: VERDICT_CHOICES.cerrar } }, { bloqueantes: [odd] }).go().decisiones[0]).toMatchObject({ respuesta: VERDICT_CHOICES.cerrar });
-  });
   test("a terminal is nobody's name", () => {
     const t = makeT3();
     const ask = () => ({ *[Symbol.iterator](): any { return { value: { choice: "A", answeredBy: "t3 workflow signal" } }; } });
