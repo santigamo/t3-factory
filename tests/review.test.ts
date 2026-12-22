@@ -6,7 +6,7 @@ import path from "node:path";
 import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel, securitySeat } from "../workflows/factory/stages/review/config.ts";
-import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
+import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, joinPrevious, mergeFixes, mergeVerdicts, numberFindings, reviewVerdict, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
@@ -699,6 +699,30 @@ describe("the stage with a round back", () => {
     const r = drive(s.payload, (n) => (n === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : n.startsWith("verificar") ? done({ veredictos: [verdict("H1", { tocaDiseno: true })] }) : clean), [], () => (s.write("src/a.ts", "touched\n"), { decisiones: [{ id: "H1", accion: "aceptar", nota: "ok" }] }));
     expect(r.out).toMatchObject({ veredicto: "limpia", aceptados: [{ id: "H1" }] });
   });
+  test("whoever compares the minors gets a second try", () => {
+    const s = setup();
+    roundPolicy(s, 1, { agreedMinors: 2 });
+    const r = drive(s.payload, (n) => (n === "revisor-uno" ? done({ hallazgos: [finding(), minor("ONE")], sinRevisar: [] }) : n === "revisor-dos" ? done({ hallazgos: [minor("TWO")], sinRevisar: [] }) : n.startsWith("verificar") ? done({ veredictos: [verdict("H1")] }) : n === "agrupar-menores" ? { outcome: "failed", reason: "x" } : done(same(["H2", "H3"]))));
+    expect(r.log.at(-1)!.name).toBe("reagrupar-menores");
+    expect(r.out.menoresArreglar).toMatchObject([{ id: "H2" }]);
+  });
+  test("a run waiting for a person since before minors stopped asking keeps the question and the answer", () => {
+    const s = setup();
+    roundPolicy(s, 1);
+    const steps: any[] = [];
+    const reply = (n: string) => (n === "revisor-uno" ? done({ hallazgos: [finding(), finding()], sinRevisar: [] }) : n.startsWith("verificar") ? done({ veredictos: [verdict("H1"), verdict("H2", { severidad: "minor", tocaDiseno: true })] }) : clean);
+    drive(s.payload, reply, steps);
+    const saved = Object.fromEntries(steps.filter(([n]) => ["preparar-inspeccion", "review-panel", "filter-findings"].includes(n)).map(([n, v]) => [n, structuredClone(v)]));
+    // As the version before wrote it: the minor among the open ones, and none of the new fields.
+    delete saved["preparar-inspeccion"].agreedMinors;
+    const old = saved["filter-findings"];
+    Object.assign(old, { confirmados: [...old.confirmados, ...old.rebajados.map(({ rebajado: _, ...h }: any) => h)], rebajados: [], menores: 0 });
+    delete old.menoresArreglar;
+    const again: any[] = [];
+    const r = drive(s.payload, reply, again, { decisiones: [{ id: "H2", accion: "aceptar", nota: "SO BE IT" }] }, saved);
+    expect(again.map(([n]) => n)).toEqual(["preguntar-hallazgos", "wait:decidir-hallazgos", "aplicar-decisiones"]);
+    expect(r.out).toMatchObject({ arreglar: [{ id: "H1" }], aceptados: [{ id: "H2", nota: "SO BE IT" }], menoresArreglar: [] });
+  });
   test("a flood of minors does not flood the verifier", () => {
     const many = Array.from({ length: 30 }, (_, i) => minor(`M${i}`));
     const r = minors({ uno: [finding(), ...many], dos: many });
@@ -783,7 +807,7 @@ describe("the stage with a round back", () => {
   // S1 is what the second pass finds; `dup`, the verifier's word on it; `h1`, whether the first one was fixed.
   const again = (h1: string, dup: any, over: any = { confirmados: [] }) => {
     const s = second(over);
-    return drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 2;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1", dup)] }) : fixed(h1)));
+    return drive(s.payload, (name) => (name === "revisor-dos" ? done({ hallazgos: [finding({ cita: "export const total = a + 2;" })], sinRevisar: [] }) : name === "verificar-hallazgos-1" ? done({ veredictos: [verdict("S1", dup)] }) : done({ arreglos: s.payload.segunda.arreglados.map((h: any) => ({ id: h.id, estado: h1, motivo: "m" })) })));
   };
   const open = (r: any) => [r.out.confirmados, r.out.sinComprobar, r.out.resueltos].map((l: any) => l.map((h: any) => `${h.id} ${h.enVuelta || ""}`.trim()));
   test("a failure of the first pass seen again is that one, not one more", () => {
@@ -797,11 +821,22 @@ describe("the stage with a round back", () => {
     // An optional minor is not one of them: it would hide a serious one under something that blocks nothing.
     const opt = again("resuelto", { duplicadoDe: "H5" }, { confirmados: [], arreglados: [{ ...f2("H1"), asiento: "dos" }, { ...f2("H5"), severidad: "minor", opcional: true }] });
     expect(opt.log.find((l) => l.name === "verificar-hallazgos-1")!.spec.brief.split("DE LA PRIMERA PASADA")[1]).not.toContain("- H5: ");
-    expect(open(opt)[0]).toEqual(["S1 nuevo"]);
+    expect(open(opt)).toEqual([["S1 nuevo"], [], ["H1", "H5"]]);
     // The ones nobody sent count too, with the seat that saw it again.
     const left = again("resuelto", { duplicadoDe: "H7" }, {});
     expect(open(left)).toEqual([["H7 sin_enviar"], [], ["H1"]]);
     expect(left.out.confirmados[0].tambien).toEqual(["dos"]);
+  });
+  test("said by several at once, or through another, it is still one, at its worst and where it came from", () => {
+    const h = (id: string, over = {}) => ({ ...finding(), id, asiento: id, tocaDiseno: false, ...over });
+    const join = (previos: any, items: any[], verdicts: any[]) => {
+      const r = joinPrevious({ confirmados: [], sinComprobar: [], resueltos: [], ...previos }, mergeVerdicts(items, verdicts), verdicts);
+      return [r.confirmados, r.sinComprobar, r.resueltos, r.menores].map((l: any) => l.map((x: any) => [x.id, x.severidad, x.tocaDiseno, x.enVuelta, x.tambien]));
+    };
+    // Opened again by S1, it also takes what S2 says as a minor.
+    expect(join({ resueltos: [h("H1")] }, [h("S1"), h("S2")], [verdict("S1", { duplicadoDe: "H1" }), verdict("S2", { duplicadoDe: "H1", severidad: "minor", tocaDiseno: true })])).toEqual([[["H1", "major", true, "sin_arreglar", ["S1", "S2"]]], [], [], []]);
+    expect(join({ confirmados: [h("H1", { severidad: "blocker" })] }, [h("S1"), h("S2")], [verdict("S1", { duplicadoDe: "H1" }), verdict("S2", { duplicadoDe: "S1" })])).toEqual([[["H1", "blocker", false, undefined, ["S1", "S2"]]], [], [], []]);
+    expect(join({ sinComprobar: [h("H9", { enVuelta: "sin_enviar" })] }, [h("S1")], [verdict("S1", { duplicadoDe: "H9" })])).toEqual([[["H9", "major", false, "sin_enviar", ["S1"]]], [], [], []]);
   });
   test("as a minor it settles nothing, and without a clear word it stays apart", () => {
     expect(open(again("no_comprobable", { duplicadoDe: "H1", severidad: "minor" }))).toEqual([[], ["H1 sin_arreglar"], []]);

@@ -124,6 +124,8 @@ const FAN_OUT = {
   "advise-blockers": { re: /^advise-blocker-/, label: (n) => advisorLabel(n), empty: [] },
   "review-panel": { re: /^(?:revisor|reintento)-/, label: (n) => n.replace(/^revisor-/, "").replace(/^reintento-(.*)$/, "$1 (reintento)"), empty: null },
   "filter-findings": { re: /^(?:re)?verificar-(?:hallazgos|arreglos)-/, label: (n) => `${n.includes("arreglos") ? "arreglos" : "verificador"} ${n.replace(/^\D+/, "")}${n.startsWith("re") ? " (reintento)" : ""}`, empty: null },
+  // It and its second try. The run goes on without its answer: that is not a failure of the run.
+  "agrupar-menores": { re: /^(?:re)?agrupar-menores$/, label: (n) => `menores${n.startsWith("re") ? " (reintento)" : ""}`, empty: null, optional: true },
 };
 
 // The turns of a step with an agent. One whose turns nobody kept (T3 drops them, the provider thread is gone)
@@ -134,12 +136,15 @@ export function turnsOf(step) {
   return [{ status: step.status === "running" ? "running" : "completed", usageStatus: "unavailable", inputTokens: null, startedAt: step.startedAt, durationMs: step.durationMs }];
 }
 
-function fanOutStep(steps, stepId, { re, label, empty }, over) {
+function fanOutStep(steps, stepId, { re, label, empty, optional }, over) {
   const subs = steps.filter((s) => re.test(s.name));
-  const consolidated = [...steps].reverse().find((s) => s.name === stepId) || null;
+  const failed = (s) => s.status === "failed";
+  const consolidated = optional
+    ? subs.findLast((s) => s.status === "completed") || (subs.length && subs.every(failed) ? { ...subs.at(-1), status: "completed", result: { sinRespuesta: true } } : subs.findLast((s) => !failed(s)) || null)
+    : [...steps].reverse().find((s) => s.name === stepId) || null;
   if (subs.length === 0) return consolidated;
   const anyRunning = subs.some((s) => s.status === "running");
-  const allFailed = subs.every((s) => s.status === "failed");
+  const allFailed = subs.every(failed);
   // The run ended before the group closed: it was left open, whatever some of them did.
   const status = anyRunning || (!consolidated && over) ? "running" : consolidated?.status || (allFailed ? "failed" : "completed");
   const startTimes = subs.map((s) => Date.parse(s.startedAt)).filter((n) => !Number.isNaN(n));
@@ -148,7 +153,8 @@ function fanOutStep(steps, stepId, { re, label, empty }, over) {
   const maxEndMs = endTimes.length === subs.length ? Math.max(...endTimes) : NaN;
   const durationMs = !Number.isNaN(startMs) && !Number.isNaN(maxEndMs) ? Math.max(0, maxEndMs - startMs) : consolidated?.durationMs ?? null;
   return {
-    ...(consolidated || { name: stepId, kind: "agent", attempts: 1 }),
+    ...(consolidated || { kind: "agent", attempts: 1 }),
+    name: stepId,
     status,
     startedAt: !Number.isNaN(startMs) ? new Date(startMs).toISOString() : consolidated?.startedAt,
     endedAt: !Number.isNaN(maxEndMs) ? new Date(maxEndMs).toISOString() : null,

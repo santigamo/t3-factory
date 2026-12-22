@@ -233,7 +233,10 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return `nivel ${r.nivel}, ${plural(r.seats?.length || 0, "revisor", "revisores")}`;
     case "review-panel":
       return `${r.asientos?.length ? `${plural(r.asientos.length, "revisor", "revisores")}, ` : ""}${plural(r.hallazgos || 0, "hallazgo", "hallazgos")}${r.descartados?.length ? `, ${plural(r.descartados.length, "descartado", "descartados")}` : ""}${r.asientos?.some((a) => !a.ok) ? `, sin respuesta de ${r.asientos.filter((a) => !a.ok).map((a) => a.id).join(", ")}` : ""}`;
+    case "agrupar-menores":
+      return r.sinRespuesta ? "sin respuesta: los menores se quedan en el informe" : "";
     case "aplicar-decisiones": {
+      if (r.arbolIntacto === false) return "no vuelve nada: el código cambió después de revisarlo";
       const parts = [r.arreglar?.length && `${plural(r.arreglar.length, "vuelve", "vuelven")} al Taller`, r.menoresArreglar?.length && `${plural(r.menoresArreglar.length, "menor", "menores")} de paso`, r.aceptados?.length && plural(r.aceptados.length, "aceptado", "aceptados")];
       return parts.filter(Boolean).join(", ") || "nada que arreglar";
     }

@@ -190,7 +190,8 @@ export function mergeVerdicts(hallazgos, verdicts) {
 export const fromRound = (list, enVuelta) => list.map((h) => ({ ...h, enVuelta }));
 
 // The second pass may see again a failure the first one found: it is that one, not a new one. Said of a doubt, it
-// settles it; said of one that passed for fixed, it opens it again (only if still serious).
+// settles it; said of one that passed for fixed, it opens it again (only if still serious). Never an optional minor:
+// a serious failure must not go by its name.
 export function joinPrevious(previos, nuevo, verdicts) {
   const says = saidOnce(verdicts);
   const old = new Map([...previos.confirmados, ...previos.sinComprobar, ...previos.resueltos].map((h) => [h.id, { ...h }]));
@@ -199,7 +200,7 @@ export function joinPrevious(previos, nuevo, verdicts) {
   const duplicados = [...nuevo.duplicados];
   const isNew = (h) => {
     const into = isSerious(h) || h.rebajado ? old.get(says.get(h.id)?.duplicadoDe) : null;
-    if (!into || (fixed.has(into.id) && !isSerious(h))) return true;
+    if (!into || into.opcional || (fixed.has(into.id) && !seen.has(into.id) && !isSerious(h))) return true;
     absorb(into, h);
     if (isSerious(h)) {
       into.comprobacion = h.comprobacion;

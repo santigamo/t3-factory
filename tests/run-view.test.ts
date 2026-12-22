@@ -256,6 +256,21 @@ describe("the steps a person reads", () => {
     expect(runStats(run, buildRunTrace(run, topology)).stages[0].rows.map((r: any) => r.label)).toEqual(["Decidir qué se arregla, menores"]);
     expect(stepLabel("reagrupar-menores")).toBe("Decidir qué se arregla");
   });
+  test("a first try that failed, or no answer at all, is not a failure of the run", () => {
+    const line = (first: string, again: string | null, decided: any = { arreglar: [{ id: "H1", nota: "" }] }) => {
+      const steps = [agent("agrupar-menores", null, [turn()], { status: first }), ...(again ? [agent("reagrupar-menores", again === "completed" ? { grupos: [] } : null, [turn()], { status: again })] : []), ...(decided ? [step("aplicar-decisiones", decided)] : [])].map((s) => ({ ...s, childRunId: "s" }));
+      const status = again === "running" ? "running" : "completed";
+      return linesOf(runOf(steps, [child("s", "review", { status })], { status }), "review").at(-1)!;
+    };
+    for (const again of ["completed", "failed"]) {
+      const l = line("failed", again);
+      expect([l.status, text(l), l.turns.length]).toEqual(["completed", "Decidir qué se arregla · 1 vuelve al Taller", 2]);
+    }
+    const none = line("failed", "failed").members.find((m: any) => m.id === "agrupar-menores")!;
+    expect(none.summary).toBe("sin respuesta: los menores se quedan en el informe");
+    expect(line("failed", "running", null).status).toBe("running");
+    expect(text(line("completed", null, { arbolIntacto: false, arreglar: [] }))).toContain("el código cambió después de revisarlo");
+  });
 
   test("the words next to a name: the state only when the icon is not enough", () => {
     expect(stepOutcome({ status: "waiting", summary: "x" })).toBe("te espera");
