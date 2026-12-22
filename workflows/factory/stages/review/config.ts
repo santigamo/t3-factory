@@ -18,13 +18,28 @@ export const SECURITY_MATCH = [
 ];
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
 
-// Who makes a model, whatever app serves it: "opencode-go/glm-5.3" -> "glm".
-export function modelFamily(model) {
+// Who makes each model, whatever app serves it ("opencode-go/glm-5.3": Zhipu). One nobody listed is not guessed:
+// taking two models of one maker for strangers would spoil the comparison without anybody noticing.
+const MAKERS = [
+  ["anthropic", /claude|opus|sonnet|haiku|fable/],
+  ["openai", /gpt|codex|^o\d/],
+  ["google", /gemini|gemma/],
+  ["mistral", /mi[sx]tral|devstral|codestral|magistral|pixtral/],
+  ["xai", /grok/],
+  ["zhipu", /glm/],
+  ["deepseek", /deepseek/],
+  ["alibaba", /qwen|qwq/],
+  ["moonshot", /kimi/],
+  ["minimax", /minimax/],
+  ["meta", /llama/],
+  ["cohere", /command/],
+  ["amazon", /nova/],
+  ["microsoft", /^phi/],
+  ["nvidia", /nemotron/],
+];
+export function makerOf(model) {
   const name = String(model || "").toLowerCase().split("/").pop();
-  if (/claude|opus|sonnet|haiku|fable/.test(name)) return "anthropic";
-  if (/gpt|codex|^o\d/.test(name)) return "openai";
-  if (/gemini|gemma/.test(name)) return "google";
-  return name.split(/[-:.\d]/)[0] || name;
+  return MAKERS.find(([, re]) => re.test(name))?.[0] ?? null;
 }
 
 export function validateReview(review, source, isValidModelChoice) {
@@ -45,7 +60,9 @@ export function validateReview(review, source, isValidModelChoice) {
     if (!plain(s)) throw bad("secondOpinion debe ser un objeto");
     keys(s, SECOND_KEYS, "secondOpinion");
     if (!Array.isArray(s.models) || !s.models.length || s.models.length > 4 || !s.models.every(isValidModelChoice)) throw bad("secondOpinion.models necesita entre 1 y 4 modelos (instanceId y model)");
-    if (s.models.some((m) => modelFamily(m.model) === modelFamily(review.verifier.model))) throw bad("secondOpinion.models no puede tener un modelo del mismo proveedor que verifier");
+    const unknown = [...s.models, review.verifier].find((m) => !makerOf(m.model));
+    if (unknown) throw bad(`secondOpinion no sabe quién fabrica "${unknown.model}": añádelo a MAKERS en stages/review/config.ts`);
+    if (s.models.some((m) => makerOf(m.model) === makerOf(review.verifier.model))) throw bad("secondOpinion.models no puede tener un modelo del mismo proveedor que verifier");
     if (s.max !== undefined && (!Number.isInteger(s.max) || s.max < 1 || s.max > 24)) throw bad("secondOpinion.max debe ser un entero entre 1 y 24: hallazgos por run");
   }
   const lensOk = (l) => typeof l === "string" && (Object.hasOwn(BUILTIN_LENSES, l) || (isLensFile(l) && (/^(?:\/|~\/)/.test(l) || normalizeRelPath(l).ok) && !l.endsWith("/")));
@@ -55,6 +72,7 @@ export function validateReview(review, source, isValidModelChoice) {
     if (!plain(s)) throw bad("security debe ser un objeto");
     keys(s, SECURITY_KEYS, "security");
     if (!isValidModelChoice(s.model)) throw bad("security necesita model (instanceId y model)");
+    if (review.secondOpinion && !makerOf(s.model.model)) throw bad(`secondOpinion no sabe quién fabrica "${s.model.model}" (security): añádelo a MAKERS en stages/review/config.ts`);
     if (s.match !== undefined && !patterns(s.match)) throw bad("security.match debe ser una lista de patrones relativos");
     if (s.level !== undefined && ![0, 1, 2].includes(s.level)) throw bad("security.level debe ser 0, 1 o 2: desde ese nivel entra siempre");
     if (s.lenses !== undefined && (!Array.isArray(s.lenses) || !s.lenses.length || !s.lenses.every(lensOk))) throw bad("security.lenses debe ser una lista de lentes");
@@ -80,6 +98,7 @@ export function validateReview(review, source, isValidModelChoice) {
       if (seat.id === FACTORY_SEAT || (review.security && seat.id === SECURITY_SEAT)) throw bad(`${where}: el id "${seat.id}" está reservado`);
       ids.add(seat.id);
       if (!isValidModelChoice(seat.model)) throw bad(`${where}: el seat "${seat.id}" necesita model (instanceId y model)`);
+      if (review.secondOpinion && !makerOf(seat.model.model)) throw bad(`secondOpinion no sabe quién fabrica "${seat.model.model}" (${where}): añádelo a MAKERS en stages/review/config.ts`);
       if (seat.trial !== undefined && typeof seat.trial !== "boolean") throw bad(`${where}: trial del seat "${seat.id}" debe ser true o false`);
       if (!Array.isArray(seat.lenses) || seat.lenses.length === 0) throw bad(`${where}: el seat "${seat.id}" necesita lenses`);
       for (const l of seat.lenses) {

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
-import { chooseLevel, modelFamily, securitySeat } from "../workflows/factory/stages/review/config.ts";
+import { chooseLevel, makerOf, securitySeat } from "../workflows/factory/stages/review/config.ts";
 import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, joinPrevious, mergeFixes, mergeVerdicts, numberFindings, PROBLEM_TYPES, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
 import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
@@ -107,8 +107,19 @@ describe("the review policy", () => {
     const judged = { ...REVIEW, verifier: model("claude-opus-9") };
     for (const s of [[], {}, second({ models: [] }), second({ models: [{}] }), second({ models: Array(5).fill(model("gpt-9")) }), second({ max: 0 }), second({ max: 25 }), second({ max: 1.5 }), second({ other: 1 }), second({ models: [model("gpt-9"), model("vertex/claude-sonnet-9")] })])
       expect(() => validatePolicy({ review: { ...judged, secondOpinion: s } as any })).toThrow(/secondOpinion/);
-    const fine = structuredClone(judged) as any;
-    fine.levels["1"].seats[0].trial = true;
+    // A maker nobody listed is not guessed, wherever the model is.
+    const odd = model("who-knows-1");
+    const named = { ...judged, levels: { "1": { seats: [{ ...seat("uno"), model: model("glm-9") }] }, "2": { seats: [{ ...seat("uno"), model: model("glm-9") }] } }, secondOpinion: second({}) } as any;
+    validatePolicy({ review: named });
+    for (const f of [(r: any) => (r.verifier = odd), (r: any) => (r.secondOpinion.models = [odd]), (r: any) => (r.levels["2"].seats[0].model = odd), (r: any) => (r.security = { model: odd })]) {
+      const r = structuredClone(named);
+      f(r);
+      expect(() => validatePolicy({ review: r })).toThrow(/no sabe quién fabrica "who-knows-1"/);
+      delete r.secondOpinion;
+      validatePolicy({ review: r });
+    }
+    const fine = structuredClone(named) as any;
+    fine.levels["1"].seats.push({ ...seat("dos"), model: model("kimi-9"), trial: true });
     validatePolicy({ review: { ...fine, checkMinors: true, secondOpinion: second({ max: 24 }) } });
   });
   test("the level only goes up from what the Tech Lead proposed", () => {
@@ -567,9 +578,9 @@ describe("what is kept to compare reviewers", () => {
   const minor = (titulo: string, over: any = {}) => finding({ severidad: "minor", titulo, ...over });
   // Real names: who made each model is read from them.
   const SEATS = [{ ...seat("uno"), model: model("claude-opus-9") }, { ...seat("dos"), model: model("gpt-9-astra") }];
-  const JUDGE = { verifier: model("claude-opus-9"), levels: { ...REVIEW.levels, "1": { seats: SEATS } } };
+  const JUDGE = { verifier: model("claude-opus-9"), levels: { "1": { seats: SEATS }, "2": { ...REVIEW.levels["2"], seats: SEATS } } };
   const SECOND = { models: [model("gemini-9-neon"), model("gpt-9-astra")], max: 6 };
-  function go({ more = {}, trial = false, fixRounds = 0, verdicts = [], second = [], uno = [], dos = [], fail = [] as string[], change = {} as any }: any) {
+  function go({ more = {}, trial = false, fixRounds = 0, verdicts = [], second = [], uno = [], dos = [], fail = [] as string[], change = {} as any, answer = null }: any) {
     const s = setup();
     const levels = trial ? { ...JUDGE.levels, "1": { seats: [SEATS[0], { ...SEATS[1], trial: true }] } } : JUDGE.levels;
     roundPolicy(s, fixRounds, { ...JUDGE, levels, ...more });
@@ -578,7 +589,7 @@ describe("what is kept to compare reviewers", () => {
       fail.some((f) => n.startsWith(f)) ? { outcome: "failed", reason: "quota" }
       : n.endsWith("-uno") ? done({ hallazgos: uno, sinRevisar: [] })
       : n.endsWith("-dos") ? done({ hallazgos: dos, sinRevisar: [] })
-      : done({ veredictos: n.startsWith("segunda") ? second : verdicts }), steps);
+      : done({ veredictos: n.startsWith("segunda") ? second : verdicts }), steps, answer);
     const read = (f: string) => JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts", f), "utf8"));
     return { log, out, steps, names: log.map((l) => l.name), brief: (n: string) => log.find((l) => l.name === n)!.spec.brief, record: read("revisores.json"), art: read("review.json"), s };
   }
@@ -592,9 +603,9 @@ describe("what is kept to compare reviewers", () => {
     const asked = on.brief("verificar-hallazgos-1").split("HALLAZGOS:")[1];
     expect(asked).not.toContain('"severidad"');
     expect(asked.indexOf("BIG")).toBeLessThan(asked.indexOf("ONE"));
-    // A flood of them does not become a flood of agents: 40 at most.
+    // Every one of them, or the last seats of the list would never be judged.
     const flood = go({ more: { checkMinors: true }, uno: Array.from({ length: 45 }, () => minor("X")) });
-    expect(flood.names.filter((n) => n.startsWith("verificar"))).toHaveLength(7);
+    expect(flood.names.filter((n) => n.startsWith("verificar"))).toHaveLength(8);
     expect(flood.out.menores).toBe(45);
     // Checked and still a minor: not one that was brought down.
     expect(on.art.menores).toMatchObject([{ id: "H1", comprobacion: "m", tocaDiseno: false }]);
@@ -640,11 +651,13 @@ describe("what is kept to compare reviewers", () => {
     expect(r.out).toEqual({ ...alone.out, commitSha: r.out.commitSha });
     const asked = r.log.filter((l) => l.name.startsWith("segunda-opinion"));
     expect(asked.map((l) => [l.name, l.spec.model.model, l.spec.timeout])).toEqual([["segunda-opinion-1", "gemini-9-neon", "10 minutes"]]);
+    expect(r.names.indexOf("segunda-opinion-1")).toBeGreaterThan(r.names.indexOf("verificar-hallazgos-1"));
     // The same words the verifier got: neither knows what the other said.
     expect(asked[0].spec.brief).toBe(r.brief("verificar-hallazgos-1"));
     expect(r.record.hallazgos.map((h: any) => [h.id, h.severidad, h.segunda.severidad, h.segunda.coincide])).toEqual([["H1", "major", "blocker", true], ["H2", "minor", "major", false], ["H3", null, null, null]]);
     expect(r.record.hallazgos[1]).toMatchObject({ asiento: "dos", llegoComo: "major", veredicto: "confirmado", segunda: { modelo: "gemini-9-neon", veredicto: "confirmado" } });
-    expect(r.record).toMatchObject({ version: 1, nivel: 1, verificador: { model: "claude-opus-9" }, asientos: [{ id: "uno", ok: true, modelo: { model: "claude-opus-9" }, lentes: ["datos"] }, { id: "dos" }], segundaOpinion: [{ modelo: "gemini-9-neon", ids: ["H1", "H2", "H3"], ok: true }] });
+    expect(r.record).toMatchObject({ version: 1, nivel: 1, verificador: { model: "claude-opus-9" }, asientos: [{ id: "uno", ok: true, modelo: { model: "claude-opus-9" }, lentes: ["datos"] }, { id: "dos" }], segundaOpinion: [{ modelo: { instanceId: "p", model: "gemini-9-neon" }, ids: ["H1", "H2", "H3"], ok: true }] });
+    expect(r.record).toHaveProperty("factoryCommit");
     // It fails: one try, and it is written down.
     const gone = go({ ...o, more: { secondOpinion: SECOND }, fail: ["segunda"] });
     expect(gone.names.filter((n) => n.includes("segunda"))).toHaveLength(1);
@@ -658,6 +671,45 @@ describe("what is kept to compare reviewers", () => {
     const r = go({ uno: [finding(), finding(), finding()], more: { secondOpinion: SECOND }, verdicts: [verdict("H1", { veredicto: "falso" }), verdict("H2", { veredicto: "falso" }), verdict("H3")], second: [verdict("H1", { veredicto: "falso" }), verdict("H2"), verdict("H3"), verdict("H3", { veredicto: "falso" }), verdict("H9")] });
     expect(r.record.hallazgos.map((h: any) => h.segunda.coincide)).toEqual([true, false, null]);
   });
+  test("a serious one that joins a minor is what the Taller reads, whichever way they were joined", () => {
+    const o = { more: { checkMinors: true }, fixRounds: 1, uno: [minor("LABEL", { arreglo: "FIX LABEL" })], dos: [finding({ titulo: "CHARGE", arreglo: "FIX CHARGE" })] };
+    for (const [a, b] of [[{}, { duplicadoDe: "H1" }], [{ duplicadoDe: "H2" }, {}]]) {
+      const r = go({ ...o, verdicts: [verdict("H1", { severidad: "minor", ...a }), verdict("H2", { severidad: "blocker", motivo: "SEEN", tipo: "datos", ...b })] });
+      expect(r.out.confirmados).toMatchObject([{ severidad: "blocker", titulo: "CHARGE", arreglo: "FIX CHARGE", comprobacion: "SEEN", tipo: "datos", llegoComo: "major" }]);
+      expect(r.out.confirmados[0].escenario).toContain("También: LABEL (src/a.ts:");
+      expect([r.out.confirmados[0].asiento, ...r.out.confirmados[0].tambien].sort()).toEqual(["dos", "uno"]);
+    }
+  });
+  test("a minor that has to do with something decided does not go, even if nobody could join them", () => {
+    const o = { more: { checkMinors: true, agreedMinors: 2 }, fixRounds: 1, uno: [finding(), finding({ titulo: "DECIDED" }), minor("SAME")], dos: [minor("SAME TOO")] };
+    const verdicts = (h2: any) => [verdict("H1"), verdict("H2", h2), verdict("H3", { severidad: "minor" }), verdict("H4", { severidad: "minor", duplicadoDe: "H3" })];
+    expect(go({ ...o, verdicts: verdicts({ veredicto: "no_comprobable" }) }).out.menoresArreglar).toMatchObject([{ id: "H3" }]);
+    // Whether it is left open or the person accepts it.
+    for (const answer of [null, { decisiones: [{ id: "H2", accion: "aceptar", nota: "LEAVE IT" }] }]) {
+      const r = go({ ...o, verdicts: verdicts({ veredicto: "no_comprobable", duplicadoDe: "H4" }), answer });
+      expect([r.out.arreglar.map((a: any) => a.id), r.out.menoresArreglar, r.out.aceptados.length]).toEqual([["H1"], [], answer ? 1 : 0]);
+    }
+  });
+  test("what somebody decided to leave is told to the Taller", () => {
+    const h = (id: string, over = {}) => ({ ...finding(), id, asiento: "uno", ...over });
+    expect(reviewFixFinding([h("H1")], "c", [h("H2", { titulo: "KEEP", nota: "BECAUSE" })]).split("dejar esto como está")[1]).toMatch(/\[H2\] KEEP .*BECAUSE/);
+    expect(reviewFixFinding([h("H1")], "c")).not.toContain("dejar esto como está");
+  });
+  test("who found the same failure does not judge it under another id", () => {
+    const o = { uno: [], dos: [finding({ titulo: "A" })], more: { secondOpinion: { models: [model("gemini-9-neon"), model("glm-9")], max: 6 }, levels: { ...JUDGE.levels, "1": { seats: [{ ...SEATS[0], model: model("gemini-9-pro") }, SEATS[1]] } } } };
+    const by = (x: any) => x.record.segundaOpinion.map((l: any) => [l.modelo.model, l.ids]);
+    expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H1"), verdict("H2")] }))).toEqual([["gemini-9-neon", ["H2"]], ["glm-9", ["H1"]]]);
+    expect(by(go({ ...o, uno: [finding()], verdicts: [verdict("H1"), verdict("H2", { duplicadoDe: "H1" })] }))).toEqual([["glm-9", ["H1", "H2"]]]);
+  });
+  test("both answers are kept whole, and so is what was said of the minors on the way out", () => {
+    const r = go({ uno: [finding(), finding()], more: { secondOpinion: SECOND }, verdicts: [verdict("H1"), verdict("H2")], second: [verdict("H1"), verdict("H2", { duplicadoDe: "H1" })] });
+    expect([r.record.hallazgos[1].duplicadoDe, r.record.hallazgos[1].segunda]).toMatchObject([null, { duplicadoDe: "H1", coincide: true }]);
+    const s = setup();
+    roundPolicy(s, 1, { agreedMinors: 2 });
+    const grupos = [{ ids: ["H2", "H3"], cierto: true, tocaDiseno: false, igualQue: null, motivo: "m" }];
+    drive(s.payload, (n) => (n === "revisor-uno" ? done({ hallazgos: [finding(), minor("A")], sinRevisar: [] }) : n === "revisor-dos" ? done({ hallazgos: [minor("B")], sinRevisar: [] }) : n === "agrupar-menores" ? done({ grupos }) : done({ veredictos: [verdict("H1")] })));
+    expect(JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/revisores.json"), "utf8"))).toMatchObject({ version: 1, menoresAgrupados: grupos, hallazgos: [{}, {}, {}] });
+  });
   test("the sample: never by who found it, serious first, and every reviewer in turn", () => {
     const h = (id: string, asiento: string, severidad = "minor") => ({ id, asiento, severidad });
     const seats = [{ id: "a", model: model("opencode-go/glm-9") }, { id: "b", model: model("gemini-9-neon") }, { id: "c", model: model("o9-mini") }];
@@ -670,7 +722,7 @@ describe("what is kept to compare reviewers", () => {
     const many = Array.from({ length: 14 }, (_, i) => h(`H${i + 1}`, "a", "major"));
     expect(secondOpinionLots(many, seats, { models: SECOND.models, max: 13 }).map((l: any) => l.items.length)).toEqual([6, 6, 1]);
     expect(secondOpinionLots(items, seats, null)).toEqual([]);
-    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder"].map(modelFamily)).toEqual(["glm", "deepseek", "anthropic", "openai", "openai", "google", "qwen"]);
+    expect(["opencode-go/glm-5.3", "deepseek-v4.1-flash", "vertex/Claude-Opus-9", "gpt-6", "o3-mini", "gemini-helium", "qwen3-coder", "mistralai/devstral-small", "mistral-large", "who-knows"].map(makerOf)).toEqual(["zhipu", "deepseek", "anthropic", "openai", "openai", "google", "alibaba", "mistral", "mistral", null]);
   });
   test("one on trial counts when it answers and is not missed when it does not", () => {
     const o = { trial: true, uno: [], dos: [finding()], verdicts: [verdict("H1")] };

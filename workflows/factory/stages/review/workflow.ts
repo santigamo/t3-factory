@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
-import { appendEventOnce, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
+import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
 import { agreedChecked, agreedMinors, applyDecisions, batches, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
@@ -154,11 +154,10 @@ export function defineReviewWorkflow(ctx) {
 
       // 4b. Blockers and majors, and the minors if the policy asks, are checked in the code by someone who did not
       // find them. The serious ones go first, in batches of their own as far as they fill them.
-      const toCheck = [...hallazgos.filter(isSerious), ...(plan.checkMinors ? hallazgos.filter((h) => !isSerious(h)).slice(0, MAX_MINORS) : [])];
+      const toCheck = [...hallazgos.filter(isSerious), ...(plan.checkMinors ? hallazgos.filter((h) => !isSerious(h)) : [])];
       const previos = segunda ? [...segunda.arreglados.filter((h) => !h.opcional), ...segunda.confirmados, ...segunda.sinComprobar] : [];
       const lots = batches(toCheck);
-      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion);
-      const checking = Effect.all(
+      const checked = yield* Effect.all(
         lots.map((batch, i) =>
           askTwice(`verificar-hallazgos-${i + 1}`, `reverificar-hallazgos-${i + 1}`, {
             project: payload.project,
@@ -172,9 +171,13 @@ export function defineReviewWorkflow(ctx) {
         { concurrency: 3 },
       );
 
-      // The same question, word for word, to somebody of another provider and at the same time. Written down and
-      // nothing else: one try, and its answer changes nothing in this run.
-      const doubting = Effect.all(
+      const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
+
+      // The same question, word for word, to somebody of another provider. After the verifier only because its word on
+      // which are the same says who may judge what; it is not told anything of it. Written down and nothing else: one
+      // try, and its answer changes nothing in this run.
+      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion, verdicts);
+      const doubted = yield* Effect.all(
         secondLots.map(({ model, items: batch }, i) =>
           agent.try(`segunda-opinion-${i + 1}`, {
             project: payload.project,
@@ -187,7 +190,6 @@ export function defineReviewWorkflow(ctx) {
         ),
         { concurrency: 2 },
       );
-      const [checked, doubted] = yield* Effect.all([checking, doubting], { concurrency: 2 });
 
       // Second pass: was each finding really fixed? Asked to the verifier, who did not write the fix.
       // A missing negative test is looked up again, not asked.
@@ -208,7 +210,6 @@ export function defineReviewWorkflow(ctx) {
       );
 
       // 4c. What stays open. A verifier's word counts only for its own batch.
-      const verdicts = checked.flatMap((r, i) => (r.outcome === "done" ? r.value.veredictos.filter((v) => lots[i].some((h) => h.id === v.id)) : []));
       const nuevo = mergeVerdicts(hallazgos, verdicts);
       const filtrado = yield* step(
         "filter-findings",
@@ -253,9 +254,9 @@ export function defineReviewWorkflow(ctx) {
             const segundas = secondLots.map(({ model, items: batch }, i) => {
               const ids = batch.map((h) => h.id);
               const res = doubted[i];
-              return { modelo: model.model, ids, error: res.outcome === "done" ? null : String(res.reason || "sin respuesta"), veredictos: res.outcome === "done" ? res.value.veredictos.filter((v) => ids.includes(v.id)) : [] };
+              return { modelo: model, ids, error: res.outcome === "done" ? null : String(res.reason || "sin respuesta"), veredictos: res.outcome === "done" ? res.value.veredictos.filter((v) => ids.includes(v.id)) : [] };
             });
-            writeArtifact(rootRunId, scopedArtifactPath("revisores.json", { iteration }), reviewRecord({ plan, asientos, items, drops: panel.descartados, verdicts, duplicados: nuevo.duplicados, segundas, commitSha: publish.commitSha }));
+            writeArtifact(rootRunId, scopedArtifactPath("revisores.json", { iteration }), reviewRecord({ factoryCommit: getLoadedFactoryCommit(), plan, asientos, items, drops: panel.descartados, verdicts, duplicados: nuevo.duplicados, segundas, commitSha: publish.commitSha }));
           }
           const { duplicados: _, ...rest } = whole;
           const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado || h.opcional), menores: whole.menores.length, descartados: whole.descartados.length };
@@ -298,11 +299,11 @@ export function defineReviewWorkflow(ctx) {
       const decidido = applyDecisions(filtrado, decisiones);
       const min = plan.agreedMinors ?? 0;
       const candidatos = decidido.arreglar.length && min && !plan.checkMinors ? nuevo.menores.filter((h) => !h.tocaDiseno).slice(0, MAX_MINORS) : [];
-      let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min) : [];
+      // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
+      const decididos = [...[...decidido.confirmados, ...decidido.sinComprobar].map((h) => ({ ...h, nota: (decidido.arreglar.find((a) => a.id === h.id) || {}).nota })), ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
+      let grupos = null;
+      let menoresArreglar = decidido.arreglar.length && min && plan.checkMinors ? agreedChecked(nuevo.menores, nuevo.duplicados, min, { verdicts, decididos }) : [];
       if (new Set(candidatos.flatMap((h) => [h.asiento, ...(h.tambien || [])])).size >= min && min) {
-        // Everything already decided, whatever it was: a minor must not undo what a person said of the same thing.
-        const notas = new Map(decidido.arreglar.map((a) => [a.id, a.nota]));
-        const decididos = [...[...decidido.confirmados, ...decidido.sinComprobar].map((h) => ({ ...h, nota: notas.get(h.id) })), ...decidido.aceptados, ...nuevo.menores.filter((h) => h.tocaDiseno)];
         const res = yield* askTwice("agrupar-menores", "reagrupar-menores", {
           project: payload.project,
           model: plan.verifier,
@@ -312,7 +313,10 @@ export function defineReviewWorkflow(ctx) {
           returns: schemas.MinorGroupsSchema,
         });
         // Without an answer they stay in the report, as always.
-        if (res.outcome === "done") menoresArreglar = agreedMinors(candidatos, res.value.grupos, min);
+        if (res.outcome === "done") {
+          grupos = res.value.grupos;
+          menoresArreglar = agreedMinors(candidatos, grupos, min);
+        }
       }
       return yield* step(
         "aplicar-decisiones",
@@ -326,6 +330,10 @@ export function defineReviewWorkflow(ctx) {
           const whole = readRunJson(rootRunId, join("artifacts", path)) || {};
           const { menores: _m, descartados: _d, rebajados: _r, ...rest } = result;
           writeArtifact(rootRunId, path, { ...whole, ...rest });
+          // What was said of the minors on the way out belongs with the rest of what is known of them.
+          const record = scopedArtifactPath("revisores.json", { iteration });
+          const kept = grupos && readRunJson(rootRunId, join("artifacts", record));
+          if (kept) writeArtifact(rootRunId, record, { ...kept, menoresAgrupados: grupos });
           appendEventOnce(rootRunId, `${run.id}:review.decided`, "review.decided", { iteration, arreglar: result.arreglar.map((a) => a.id), menores: result.menoresArreglar.map((h) => h.id), aceptados: result.aceptados.map((h) => h.id), decisiones: decisiones.length });
           return result;
         }),

@@ -252,7 +252,7 @@ T3.workflow(
           politica: ronda.politica,
           previa: ronda.impl,
           entrega: ronda.entrega,
-          implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha)] },
+          implExtra: { resumeWorktree: true, findings: [reviewFixFinding(enviados, anterior.commitSha, inspeccion.aceptados || [])] },
           valExtra: { diffBase: ronda.impl.checkout.baseSha, expectedHead: anterior.commitSha, prPrevio: { number: anterior.prNumber, url: anterior.prUrl, ...(anterior.bodySha ? { bodySha: anterior.bodySha } : {}) } },
         });
         // A check fixed in the first round is still something this run did.

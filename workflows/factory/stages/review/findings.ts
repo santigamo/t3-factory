@@ -3,7 +3,7 @@ import { gitTry } from "../../shared/git.ts";
 import { normalizeRelPath } from "../../shared/glob.ts";
 import { isContentPath } from "../preflight/apply-policy.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
-import { FACTORY_SEAT, modelFamily } from "./config.ts";
+import { FACTORY_SEAT, makerOf } from "./config.ts";
 
 export const VERIFY_BATCH = 6;
 export const MAX_MINORS = 40;
@@ -145,9 +145,20 @@ function saidOnce(verdicts) {
   return byId;
 }
 
-// The finding another one joins takes the highest severity, the design flag and every seat.
+// The finding another one joins keeps its id and takes the design flag, every seat and the text of the most serious
+// of the two: the Taller and whoever checks the fix read only one, and a minor's would leave the worst out. The
+// other one stays named in it.
 function absorb(into, dup) {
-  if (RANK[dup.severidad] > RANK[into.severidad]) into.severidad = dup.severidad;
+  const also = (h) => ` · También: ${h.titulo} (${h.archivo}:${h.linea})`;
+  if (RANK[dup.severidad] > RANK[into.severidad]) {
+    const was = { ...into };
+    for (const k of ["severidad", "titulo", "archivo", "linea", "cita", "escenario", "arreglo", "comprobacion", "tipo", "llegoComo"]) {
+      if (dup[k] === undefined) delete into[k];
+      else into[k] = dup[k];
+    }
+    into.escenario += also(was);
+  } else into.escenario += also(dup);
+  into.escenario = cut(into.escenario, 1500);
   into.tocaDiseno = into.tocaDiseno === true || dup.tocaDiseno === true;
   into.tambien = [...new Set([...(into.tambien || []), dup.asiento, ...(dup.tambien || [])])].filter((a) => a !== into.asiento);
   if (dup.llegoComo && isSerious({ severidad: dup.llegoComo }) && !into.llegoComo) into.llegoComo = dup.llegoComo;
@@ -306,19 +317,37 @@ export function agreedMinors(menores, grupos, min) {
   return out;
 }
 
+// Which findings somebody said are the same, whatever else was said of them: also a doubt, a false one or a pair that
+// could not be merged. `same(a, b)`.
+export function related(verdicts) {
+  const up = new Map();
+  const top = (id) => {
+    while (up.has(id)) id = up.get(id);
+    return id;
+  };
+  for (const v of verdicts) {
+    const [a, b] = [top(v.id), top(v.duplicadoDe || v.id)];
+    if (a !== b) up.set(a, b);
+  }
+  return (a, b) => top(a) === top(b);
+}
+
 // The same when the verifier already looked at every minor: they come merged and with its word (`tocaDiseno` is only
-// there when it spoke), so nobody has to be asked again.
-export function agreedChecked(menores, duplicados, min) {
+// there when it spoke), so nobody has to be asked again. One that has to do with something already decided stays out:
+// a person may have said to leave it.
+export function agreedChecked(menores, duplicados, min, { verdicts, decididos }) {
+  const same = related(verdicts);
   return menores
-    .filter((h) => h.tocaDiseno === false && 1 + (h.tambien || []).length >= min)
+    .filter((h) => h.tocaDiseno === false && 1 + (h.tambien || []).length >= min && !decididos.some((d) => same(d.id, h.id)))
     .map((h) => ({ ...h, juntos: duplicados.filter((d) => d.de === h.id).map((d) => d.id), opcional: true }));
 }
 
 // What somebody else judges again, to know how far the verifier can be trusted: serious ones first, then the
-// minors, one of each seat in turn so that no reviewer fills the sample. Never by the provider that found it, and
-// the policy keeps the verifier's own out. [{ model, items }]
-export function secondOpinionLots(items, seats, second) {
+// minors, one of each seat in turn so that no reviewer fills the sample. Never by who makes a model that found it or
+// found the same (`verdicts` says which are), and the policy keeps the verifier's own out. [{ model, items }]
+export function secondOpinionLots(items, seats, second, verdicts = []) {
   if (!second) return [];
+  const same = related(verdicts);
   const modelOf = new Map(seats.map((s) => [s.id, s.model.model]));
   const nth = new Map();
   const turn = items.map((h) => {
@@ -330,7 +359,8 @@ export function secondOpinionLots(items, seats, second) {
   const lots = second.models.map((model) => ({ model, items: [] }));
   let left = second.max;
   for (const h of sample) {
-    const lot = left > 0 && lots.find((l) => modelFamily(l.model.model) !== modelFamily(modelOf.get(h.asiento)));
+    const makers = new Set(items.filter((x) => same(x.id, h.id)).map((x) => makerOf(modelOf.get(x.asiento))));
+    const lot = left > 0 && lots.find((l) => !makers.has(makerOf(l.model.model)));
     if (!lot) continue;
     lot.items.push(h);
     left -= 1;
@@ -340,22 +370,24 @@ export function secondOpinionLots(items, seats, second) {
 
 // One row per finding as each reviewer gave it, before anything is merged: what a comparison of reviewers is made
 // from. Nothing in the run reads it.
-export function reviewRecord({ plan, asientos, items, drops, verdicts, duplicados, segundas, commitSha }) {
+export function reviewRecord({ factoryCommit, plan, asientos, items, drops, verdicts, duplicados, segundas, commitSha }) {
   const seat = new Map(plan.seats.map((s) => [s.id, s]));
   const said = saidOnce(verdicts);
   const again = saidOnce(segundas.flatMap((s) => s.veredictos));
-  const byWhom = new Map(segundas.flatMap((s) => s.ids.map((id) => [id, s.modelo])));
+  const byWhom = new Map(segundas.flatMap((s) => s.ids.map((id) => [id, s.modelo.model])));
   const dropped = new Map(drops.map((d) => [d.id, d.motivo]));
   const root = new Map(duplicados.map((d) => [d.id, d.de]));
   const word = (v, id) => {
-    if (!v) return { veredicto: "sin_comprobar", severidad: null, tipo: null, tocaDiseno: null, motivo: null };
+    if (!v) return { veredicto: "sin_comprobar", severidad: null, tipo: null, tocaDiseno: null, duplicadoDe: null, motivo: null };
     const twoThings = v.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== id;
     const yes = v.veredicto === "confirmado";
-    return { veredicto: twoThings ? "sin_comprobar" : v.veredicto, severidad: yes ? v.severidad : null, tipo: problemType(v.tipo), tocaDiseno: yes ? v.tocaDiseno : null, motivo: cut(v.motivo, 500) };
+    return { veredicto: twoThings ? "sin_comprobar" : v.veredicto, severidad: yes ? v.severidad : null, tipo: problemType(v.tipo), tocaDiseno: yes ? v.tocaDiseno : null, duplicadoDe: v.duplicadoDe || null, motivo: cut(v.motivo, 500) };
   };
   const clear = (w) => w.veredicto === "falso" || w.veredicto === "confirmado";
   return {
     version: 1,
+    // The factory that did this review: another one may be installed while the run waits.
+    factoryCommit,
     commitSha,
     nivel: plan.nivel,
     verificador: plan.verifier,
@@ -376,7 +408,8 @@ export function reviewRecord({ plan, asientos, items, drops, verdicts, duplicado
         segunda: segunda && {
           modelo: byWhom.get(h.id),
           ...segunda,
-          // Whether both say it is true and, if so, whether both call it serious. null: one of them did not say.
+          // Whether both say it is true and, if so, whether both call it serious; nothing about its kind or whose
+          // duplicate it is, which are above. null: one of them did not say.
           coincide: clear(primera) && clear(segunda) ? primera.veredicto === segunda.veredicto && (primera.veredicto === "falso" || isSerious(primera) === isSerious(segunda)) : null,
         },
       };
