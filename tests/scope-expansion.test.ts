@@ -703,6 +703,18 @@ describe("what a person opened, next to the rest of the plan", () => {
     const e = drive(late, { first: ask("a.test.ts"), turns: [() => ask("b.test.ts"), () => (late.write("infra/a.ts", "1\n"), DONE)], answer: yes });
     e.out();
     expect(e.log.at(-1)).toBe("aplicar-ampliacion-3");
+    // On its last turn it is not told to ask: that would end the run.
+    const last = (...abre: string[]) => {
+      const x = repo();
+      const politica = abre.length ? open(x.politica, ...abre) : x.politica;
+      const l = drive({ ...x, politica }, { first: ask("src/other.ts"), advice: { outcome: "done", value: { decisiones: [{ path: "src/other.ts", veredicto: "consecuencia_directa", explicacion: "e" }] } }, turns: [() => (x.write("infra/a.ts", "1\n"), DONE), () => DONE], answer: yes });
+      l.out();
+      expect(l.calls.at(-1)!.name).toBe("implement-ampliado-2");
+      return l.calls.at(-1)!.spec.brief;
+    };
+    expect(last("infra/")).toContain('pon esa prueba en uno dentro de ["infra/"]');
+    expect(last()).toContain("di en `resumen` qué prueba falta");
+    expect(last() + last("infra/")).not.toContain("pídelo con");
   });
   test("a protected file in an opened zone is asked for even where the worker may not ask", () => {
     const r = repo();
@@ -742,6 +754,17 @@ describe("what a person opened, next to the rest of the plan", () => {
     const { items } = judgeRound({ fuera: [LIST], politica: r.politica, riskRules: RULES, measure: (p: string) => measurePath(r.dir, r.checkout.baseSha, p) });
     expect(items[0]).toMatchObject({ via: "asesor", razon: expect.stringContaining("permisos"), huella: expect.any(String) });
     expect(items[0].diff).toContain("new mode 100755");
+    // Nor along with one, nor in a new file. The text of a file can say anything.
+    const via = (p: string) => judgeRound({ fuera: [p], politica: r.politica, riskRules: RULES, measure: (x: string) => measurePath(r.dir, r.checkout.baseSha, x) }).items[0].via;
+    editList(r);
+    expect(via(LIST)).toBe("asesor");
+    r.write("run.test.ts", "x\n");
+    expect(via("run.test.ts")).toBe("juez");
+    fs.chmodSync(path.join(r.dir, "run.test.ts"), 0o755);
+    expect(via("run.test.ts")).toBe("asesor");
+    fs.chmodSync(path.join(r.dir, LIST), 0o644);
+    r.write(LIST, `${fs.readFileSync(path.join(r.dir, LIST), "utf8")}new mode 1\n`);
+    expect(via(LIST)).toBe("juez");
   });
   test("what was opened is not held against the worker, nor told as if somebody had to decide", () => {
     const r = repo();

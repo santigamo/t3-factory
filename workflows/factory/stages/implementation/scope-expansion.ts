@@ -107,7 +107,7 @@ export function judgePath({ path, diff = "", medida = null }, { politica, riskRu
   const lines = medida || diffLines(diff);
   const total = lines.added.length + lines.removed.length;
   if (total === 0 && !medida) return dudoso("sin diff que medir");
-  if (total === 0 && medida.diff) return dudoso("cambia algo que no es el texto (permisos, por ejemplo)");
+  if (medida?.permisos) return dudoso("cambia los permisos del archivo");
   if (total > cfg.maxLinesPerFile) return dudoso(`${total} líneas (máximo automático: ${cfg.maxLinesPerFile})`);
   const weak = weakensTests(lines);
   if (weak) return dudoso(weak);
@@ -116,7 +116,7 @@ export function judgePath({ path, diff = "", medida = null }, { politica, riskRu
 }
 
 // What really changed in one file of the worktree. `borrado` also covers what cannot be read as text
-// lines: binaries, links and anything that is not a plain file.
+// lines: binaries, links and anything that is not a plain file. `permisos`: a new mode, or a new file that can be run.
 export function measurePath(cwd, baseSha, path, untracked = listUntrackedPaths(cwd)) {
   const abs = join(cwd, path);
   const st = lstatSync(abs, { throwIfNoEntry: false });
@@ -125,7 +125,7 @@ export function measurePath(cwd, baseSha, path, untracked = listUntrackedPaths(c
     const buf = opaque ? Buffer.alloc(0) : readFileSync(abs);
     if (opaque || buf.includes(0)) return { added: ["(no es un archivo de texto)"], removed: [], borrado: true, diff: "(no es un archivo de texto)" };
     const text = buf.toString("utf8");
-    return { added: text.replace(/\n$/, "").split(/\r?\n/), removed: [], borrado: false, diff: text };
+    return { added: text.replace(/\n$/, "").split(/\r?\n/), removed: [], borrado: false, permisos: (st.mode & 0o111) !== 0, diff: text };
   }
   const diff = gitBuf(cwd, ["diff", "-U3", "--no-renames", "--no-color", "--no-ext-diff", baseSha, "--", path]).toString("utf8");
   // Only hunks: a removed line that starts with "--" must not pass for a file header.
@@ -135,7 +135,7 @@ export function measurePath(cwd, baseSha, path, untracked = listUntrackedPaths(c
     if (l.startsWith("+")) lines.added.push(l.slice(1));
     else if (l.startsWith("-")) lines.removed.push(l.slice(1));
   }
-  return { ...lines, borrado: diff !== "" && (/^Binary files /m.test(diff) || !existsSync(abs) || opaque), diff };
+  return { ...lines, borrado: diff !== "" && (/^Binary files /m.test(diff) || !existsSync(abs) || opaque), permisos: /^new mode /m.test(at < 0 ? diff : diff.slice(0, at)), diff };
 }
 
 const sizeOf = (m) => m.added.length + m.removed.length;
@@ -265,8 +265,9 @@ export function buildExpansionAdvisorPrompt(payload, checkout, items) {
   );
 }
 
-// `exige`: the run asks for a negative test since these came in, and the worker has never been told.
-export function buildExpandedBrief(items, politica, nota, exige = false) {
+// `exige`: the run asks for a negative test since these came in, and the worker has never been told. `puedePedir`: it
+// has a turn left to ask for more files.
+export function buildExpandedBrief(items, politica, nota, { exige = false, puedePedir = Boolean(politica.scopeExpansion) } = {}) {
   const added = items.filter((it) => !it.medida).map((it) => `- \`${it.path}\``);
   const intro = added.length
     ? `Se amplía tu alcance. Ahora también puedes editar:\n${added.join("\n")}\n`
@@ -281,9 +282,11 @@ export function buildExpandedBrief(items, politica, nota, exige = false) {
     (nota ? `\nNOTA DE LA PERSONA QUE LO APROBÓ (vinculante): ${nota}\n` : "") +
     `\nToca en ellas solo lo que pediste, sin quitar ni relajar comprobaciones, y termina la tarea. El resto de reglas no cambia. allowedPaths completo: ${JSON.stringify(politica.allowedPaths)}\n` +
     (exige ? `Con lo que entra, el cambio pasa a exigir una prueba negativa que aún no has declarado. ${NEGATIVE_TEST_RULE}\n` : politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
-    (sinTest ? (politica.scopeExpansion
+    (sinTest ? (puedePedir
           ? "Ningún archivo de test está en tu alcance: si te hace falta uno para esa prueba, pídelo con `ampliaciones`.\n"
-          : `Ningún archivo de test está en tu alcance: pon esa prueba en uno dentro de ${JSON.stringify((politica.zonasAbiertas || []).map((z) => z.patron))}.\n`) : "") +
+          : politica.zonasAbiertas?.length
+            ? `Ningún archivo de test está en tu alcance y ya no puedes pedir más: pon esa prueba en uno dentro de ${JSON.stringify(politica.zonasAbiertas.map((z) => z.patron))}.\n`
+            : "Ningún archivo de test está en tu alcance y ya no puedes pedir más: di en `resumen` qué prueba falta y dónde iría.\n") : "") +
     "Devuelve el objeto JSON completo actualizado, con lo hecho en todo el run y no solo en este turno."
   );
 }
@@ -424,7 +427,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
       res = yield* agent.try(`implement-ampliado${suffix(n)}`, {
         thread: res.thread,
         timeout,
-        brief: buildExpandedBrief(items, politica, nota, exige),
+        brief: buildExpandedBrief(items, politica, nota, { exige, puedePedir: Boolean(cfg) && n < MAX_EXPANSION_TURNS }),
         returns: schemas.WorkerResultSchema,
       });
       if (res.outcome === "failed") return { res, politica };
