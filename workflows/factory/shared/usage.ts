@@ -15,6 +15,8 @@ export function costModulePath(moduleUrl = import.meta.url) {
   }
 }
 
+const everyNumber = (v) => (typeof v === "number" ? Number.isFinite(v) : v === null || typeof v !== "object" || Object.values(v).every(everyNumber));
+
 const readJson = (p) => {
   try {
     return JSON.parse(readFileSync(p, "utf8"));
@@ -26,13 +28,16 @@ const readJson = (p) => {
 export async function runUsage(rootRunId, { runsRoot = getRunsRoot(), costModule = costModulePath() } = {}) {
   try {
     const metrics = readJson(join(getRunDir(rootRunId, runsRoot), "artifacts", "metrics.json"));
-    const turns = (metrics?.steps || []).flatMap((s) => s?.metrics?.turnsDetail || []);
-    if (!turns.length || !costModule || !existsSync(costModule)) return null;
+    if (!costModule || !existsSync(costModule)) return null;
     const { setPrices, statsOf } = await import(pathToFileURL(costModule).href);
+    const { turnsOf } = await import(pathToFileURL(join(dirname(costModule), "format.js")).href);
+    // An agent whose turns T3 dropped still ran: it counts as one that told nothing, as in the page.
+    const turns = (metrics?.steps || []).flatMap((s) => turnsOf({ ...s, hasThread: Boolean(s?.threadId), durationMs: Date.parse(s?.endedAt) - Date.parse(s?.startedAt) || null }));
+    if (!turns.length) return null;
     setPrices(readJson(join(runsRoot, "prices.json"))?.models);
     const s = statsOf(turns);
     if (!s) return null;
-    return {
+    const used = {
       turnos: s.turns,
       modelos: s.models,
       agentesMs: s.durationMs,
@@ -42,6 +47,8 @@ export async function runUsage(rootRunId, { runsRoot = getRunsRoot(), costModule
       incompleto: s.incomplete,
       coste: s.cost?.usd == null ? null : { usd: Math.round(s.cost.usd * 10000) / 10000, minimo: s.cost.floor },
     };
+    // A damaged price gives no number, and T3 would refuse it as the result of a step.
+    return everyNumber(used) ? used : null;
   } catch {
     return null;
   }

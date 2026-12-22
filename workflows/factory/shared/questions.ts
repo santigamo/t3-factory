@@ -21,7 +21,8 @@ export function questionNames(grupo, ids) {
   const used = new Set();
   return ids.map((id, i) => {
     const slug = String(id).replace(/[^A-Za-z0-9_-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || String(i + 1);
-    const name = used.has(slug) ? `${slug}-${i + 1}` : slug;
+    let name = slug;
+    for (let k = 2; used.has(name); k++) name = `${slug}-${k}`;
     used.add(name);
     return `${grupo}.${name}`;
   });
@@ -73,8 +74,8 @@ function* askOne({ T3, Option }, { name, title, kind, choices, body, data }) {
   return { choice, ...read, quien: read.enviadaPor || (answeredBy === "t3 workflow signal" ? null : answeredBy) || null };
 }
 
-// Every question of a group at once; the answers in the order they were given. `parar(choice)`: why that answer ends
-// the run, or null. It ends right there, whatever is still open: T3 closes the rest.
+// Every question of a group at once; the answers in the order they were given. `parar(choice, pregunta)`: why that
+// answer ends the run, or null. It ends right there, whatever is still open: T3 closes the rest.
 export function* askGroup(ctx, { grupo, rootRunId, kind, preguntas, parar = () => null }) {
   const { T3, Effect } = ctx;
   const names = questionNames(grupo, preguntas.map((p) => p.id));
@@ -83,7 +84,7 @@ export function* askGroup(ctx, { grupo, rootRunId, kind, preguntas, parar = () =
       Effect.gen(function* () {
         const data = { version: 1, rootRunId, grupo, id: String(p.id), indice: i + 1, total: preguntas.length, horas: ASK_HOURS, ...(p.data || {}) };
         const answer = yield* askOne(ctx, { ...p, name: names[i], kind, data });
-        const why = answer ? parar(answer.choice) : null;
+        const why = answer ? parar(answer.choice, p) : null;
         if (why) return yield* T3.stop(why);
         return answer;
       }),
@@ -94,20 +95,24 @@ export function* askGroup(ctx, { grupo, rootRunId, kind, preguntas, parar = () =
 
 // The three questions, in words. The text is what a phone shows: it has to be enough to decide.
 const lines = (...l) => l.filter(Boolean).join("\n\n");
+const sentence = (s) => (s && !/[.!?…]$/.test(s.trim()) ? `${s.trim()}.` : (s || "").trim());
+// T3's own list cuts long options and what each one changes: then they go in the text too, at its end.
+export const OPTIONS_TITLE = "**Opciones:**";
+const longChoices = (choices) => (choices.some((c) => c.value.length > 40 || (c.description || "").length > 90) ? [OPTIONS_TITLE, choices.map((c) => `- **${c.value}**${c.description ? `: ${c.description}` : ""}`).join("\n")].join("\n") : "");
 
 export function blockerQuestion(b, advice = null) {
   const fixed = Array.isArray(b.optionIds) && b.optionIds.length > 0;
   // Copied from the Tech Lead's when the advisor failed: not a second opinion.
   const real = advice && advice.ok === true && !advice.sustituida ? advice : null;
   const choices = b.opciones.map((value, i) => {
-    const description = [b.efectos?.length === b.opciones.length ? b.efectos[i] : "", value === b.recomendada ? (fixed ? "Opción por defecto." : "La recomienda el Tech Lead.") : "", real && value === real.opcionRecomendada ? "La recomienda el asesor." : ""].filter(Boolean).join(" ");
+    const description = [b.efectos?.length === b.opciones.length ? sentence(b.efectos[i]) : "", value === b.recomendada ? (fixed ? "Opción por defecto." : "La recomienda el Tech Lead.") : "", real && value === real.opcionRecomendada ? "La recomienda el asesor." : ""].filter(Boolean).join(" ");
     return description ? { value, description } : { value };
   });
   return {
     id: b.id,
     title: b.pregunta,
     choices: [...choices, ...(fixed ? [] : [{ value: OWN, description: "Escríbela tal como debe aplicarla el implementador.", requireReason: true }]), { value: STOP }],
-    body: lines(b.hoy && `**Hoy:** ${b.hoy}`, b.consecuenciaSiFalla && `**Si se elige mal:** ${b.consecuenciaSiFalla}`, real?.explicacion && `**Asesor:** ${real.explicacion}`, b.contexto && `**Detalle técnico:** ${b.contexto}`),
+    body: lines(b.hoy && `**Hoy:** ${b.hoy}`, b.consecuenciaSiFalla && `**Si se elige mal:** ${b.consecuenciaSiFalla}`, real?.explicacion && `**Asesor:** ${real.explicacion}`, b.contexto && `**Detalle técnico:** ${b.contexto}`, longChoices(choices)),
     data: { duda: b, ...(advice ? { asesor: advice } : {}) },
   };
 }

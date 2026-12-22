@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import * as ui from "../apps/factory-ui/src/lib/answers.js";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
-import { askGroup, blockerQuestion, FINDING_CHOICES, findingQuestion, OWN, questionNames, readReason, SCOPE_CHOICES, scopeQuestion, STOP, VERDICT_CHOICES, verdictQuestion, writeReason } from "../workflows/factory/shared/questions.ts";
+import { askGroup, blockerQuestion, FINDING_CHOICES, findingQuestion, OPTIONS_TITLE, OWN, questionNames, readReason, SCOPE_CHOICES, scopeQuestion, STOP, VERDICT_CHOICES, verdictQuestion, writeReason } from "../workflows/factory/shared/questions.ts";
 import { runUsage } from "../workflows/factory/shared/usage.ts";
 import { makeHumanReviewNode } from "../workflows/factory/stages/preflight/human-review.ts";
 import { checkAsk } from "./ask-double.ts";
@@ -21,8 +21,8 @@ describe("what is asked", () => {
   test("a doubt: its options with what each changes and who recommends it, one's own words, and stopping", () => {
     const q = blockerQuestion(B, ADV);
     expect(asT3(q)).toEqual(["Sí", "No", OWN, STOP]);
-    expect(q.choices[0].description).toBe("ea La recomienda el Tech Lead.");
-    expect(q.choices[1].description).toBe("eb La recomienda el asesor.");
+    expect(q.choices[0].description).toBe("ea. La recomienda el Tech Lead.");
+    expect(q.choices[1].description).toBe("eb. La recomienda el asesor.");
     expect(q.choices[2]).toMatchObject({ requireReason: true });
     for (const s of ["TODAY", "BAD", "CTX", "ADVISOR SAYS"]) expect(q.body).toContain(s);
     expect(q.data).toEqual({ duda: B, asesor: ADV });
@@ -30,10 +30,19 @@ describe("what is asked", () => {
   test("an advisor that failed or was replaced by the Tech Lead's pick recommends nothing", () => {
     for (const bad of [{ ...ADV, ok: false }, { ...ADV, sustituida: true }]) {
       const q = blockerQuestion(B, bad);
-      expect([q.choices[1].description, q.body.includes("ADVISOR SAYS")]).toEqual(["eb", false]);
+      expect([q.choices[1].description, q.body.includes("ADVISOR SAYS")]).toEqual(["eb.", false]);
     }
     // Effects that do not line up with the options would be told of the wrong one.
     expect(blockerQuestion({ ...B, efectos: ["only one"] }).choices.slice(0, 2)).toEqual([{ value: "Sí", description: "La recomienda el Tech Lead." }, { value: "No" }]);
+  });
+  test("long options go in the text as well, at its end: T3's list cuts them", () => {
+    expect(blockerQuestion(B, ADV).body).not.toContain(OPTIONS_TITLE);
+    for (const over of [{ opciones: ["o".repeat(41), "No"] }, { efectos: ["e".repeat(91), "eb"] }]) {
+      const b = { ...B, recomendada: "No", ...over };
+      const [, list] = blockerQuestion(b).body.split(`\n\n${OPTIONS_TITLE}\n`);
+      expect(list.split("\n")).toEqual([`- **${b.opciones[0]}**: ${b.efectos[0]}.`, "- **No**: eb. La recomienda el Tech Lead."]);
+    }
+    expect(blockerQuestion({ ...B, efectos: ["¿Seguro?", "eb"] }).choices[0].description).toBe("¿Seguro? La recomienda el Tech Lead.");
   });
   test("one about a PR has only its own options, and nobody's recommendation", () => {
     const q = blockerQuestion(PR);
@@ -66,6 +75,8 @@ describe("what is asked", () => {
   });
   test("names are safe for T3 and never repeat, whatever a model called them", () => {
     expect(questionNames("g", ["b1", "b1", "¿Qué tal?", "a/b c", "", "x".repeat(90)])).toEqual(["g.b1", "g.b1-2", "g.Qu-tal", "g.a-b-c", "g.5", `g.${"x".repeat(40)}`]);
+    // The name made up for one can be the one another has.
+    expect(questionNames("g", ["b-3", "b?", "b!", "b"])).toEqual(["g.b-3", "g.b", "g.b-2", "g.b-4"]);
   });
 });
 
@@ -90,6 +101,8 @@ describe("the reason of an answer", () => {
     expect(writeReason({ nota: "n" })).toBe("n");
   });
   test("the page uses the same words as the factory", () => {
+    const py = fs.readFileSync(path.join(import.meta.dir, "../apps/factory-ui/server.py"), "utf8");
+    expect(py).toContain(`CLOSE_CHOICE = ${JSON.stringify(VERDICT_CHOICES.cerrar)}\nSTOP_CHOICES = {${JSON.stringify(STOP)}, ${JSON.stringify(SCOPE_CHOICES.parar)}}`);
     expect([ui.STOP, ui.OWN, ui.CLOSE, ui.GO_ON, ui.FINDING, ui.SCOPE]).toEqual([STOP, OWN, VERDICT_CHOICES.cerrar, VERDICT_CHOICES.implementar, FINDING_CHOICES, SCOPE_CHOICES]);
   });
 });
@@ -124,9 +137,9 @@ describe("the human review", () => {
     expect(review({ veredicto: { choice: VERDICT_CHOICES.implementar }, b1: { choice: "No" } }, { bloqueantes: [B], veredicto: "yaResuelto" }).go().decisiones).toMatchObject([{ id: "b1", respuesta: "No" }]);
     expect(review({ veredicto: { choice: VERDICT_CHOICES.cerrar } }, { bloqueantes: [], veredicto: "yaResuelto" }).go).toThrow(new Stopped("ticket cerrado como ya resuelto"));
   });
-  test("an option a model called like ours is still that option", () => {
-    const odd = { ...B, opciones: [OWN, "No"], efectos: ["e", "f"] };
-    expect(review({ b1: { choice: OWN, reason: "a note" } }, { bloqueantes: [odd] }).go().decisiones[0]).toEqual({ id: "b1", pregunta: "Q?", respuesta: OWN, nota: "a note" });
+  test("a doubt with an option that reads like closing the task, or called like the verdict, is still a doubt", () => {
+    const odd = { ...B, id: "veredicto", opciones: [VERDICT_CHOICES.cerrar, "No"], efectos: ["e", "f"] };
+    expect(review({ veredicto: { choice: VERDICT_CHOICES.cerrar } }, { bloqueantes: [odd] }).go().decisiones[0]).toMatchObject({ respuesta: VERDICT_CHOICES.cerrar });
   });
   test("a terminal is nobody's name", () => {
     const t = makeT3();
@@ -137,12 +150,15 @@ describe("the human review", () => {
 });
 
 describe("what the page sends", () => {
-  const qs = [{ wait: "g.v", id: "veredicto" }, { wait: "g.1", id: "b1" }, { wait: "g.2", id: "b2" }];
+  const qs = [{ wait: "g.v", id: "veredicto", factory: { veredicto: "yaResuelto" } }, { wait: "g.1", id: "b1" }, { wait: "g.2", id: "b2" }];
   test("one answer per open question, or the only one that ends the run", () => {
     const dec = { b1: { choice: "Sí", note: "n" }, b2: { custom: true, choice: " MINE ", note: "", calidad: "necesario" } };
     expect(ui.reviewAnswers(qs, "implementar", dec)).toEqual([{ wait: "g.v", choice: ui.GO_ON }, { wait: "g.1", choice: "Sí", reason: "n" }, { wait: "g.2", choice: OWN, reason: '{"respuesta":" MINE ","calidad":"necesario"}' }]);
     expect(ui.reviewAnswers(qs, "parar", dec)).toEqual([{ wait: "g.v", choice: STOP }]);
     expect(ui.reviewAnswers(qs, "cerrar", dec)).toEqual([{ wait: "g.v", choice: ui.CLOSE }]);
+    // The verdict was answered elsewhere: there is nothing left to close with. And a doubt called like it is a doubt.
+    expect([Boolean(ui.canClose(qs)), Boolean(ui.canClose(qs.slice(1))), Boolean(ui.canClose(undefined))]).toEqual([true, false, false]);
+    expect(ui.reviewAnswers([{ wait: "g.v", id: "veredicto", factory: { duda: {} } }], "implementar", { veredicto: { choice: "No" } })).toEqual([{ wait: "g.v", choice: "No" }]);
   });
   test("findings: paths only to fix, nothing with one left open", () => {
     const f = [{ wait: "d.H1", id: "H1" }, { wait: "d.H2", id: "H2" }, { wait: "d.H3", id: "H3" }];
@@ -157,11 +173,11 @@ describe("what the run used, for T3 to show", () => {
   const dirs: string[] = [];
   afterEach(() => { while (dirs.length) fs.rmSync(dirs.pop()!, { recursive: true, force: true }); });
   const turn = (over = {}) => ({ model: "m-1", status: "completed", usageStatus: "complete", startedAt: "2026-06-01T00:00:00Z", durationMs: 1000, inputTokens: 1000, cachedInputTokens: 600, cacheCreationTokens: 0, outputTokens: 100, ...over });
-  const used = (turns: any[], prices: any = { "m-1": [{ fresh: 10, read: 1, output: 50 }] }) => {
+  const used = (turns: any[], prices: any = { "m-1": [{ fresh: 10, read: 1, output: 50 }] }, more: any[] = []) => {
     const runsRoot = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-use-"));
     dirs.push(runsRoot);
     fs.mkdirSync(path.join(runsRoot, "r1/artifacts"), { recursive: true });
-    fs.writeFileSync(path.join(runsRoot, "r1/artifacts/metrics.json"), JSON.stringify({ steps: [{ metrics: { turnsDetail: turns } }, { metrics: null }] }));
+    fs.writeFileSync(path.join(runsRoot, "r1/artifacts/metrics.json"), JSON.stringify({ steps: [{ metrics: { turnsDetail: turns } }, { metrics: null }, ...more] }));
     if (prices) fs.writeFileSync(path.join(runsRoot, "prices.json"), JSON.stringify({ models: prices }));
     return runUsage("r1", { runsRoot });
   };
@@ -173,6 +189,11 @@ describe("what the run used, for T3 to show", () => {
     expect(await used([turn(), turn({ inputTokens: null, usageStatus: "unavailable" })])).toMatchObject({ incompleto: true, coste: { minimo: true } });
     expect(await used([turn()], null)).toMatchObject({ coste: null, tokens: { entrada: 1000 } });
     expect(await used([])).toBeNull();
+    // An agent whose turns T3 dropped: one turn more that told nothing, as the page counts it.
+    const lost = { name: "implement", status: "completed", threadId: "t", startedAt: "2026-06-01T00:00:00Z", endedAt: "2026-06-01T00:00:05Z", metrics: null };
+    expect(await used([turn()], undefined, [lost])).toMatchObject({ turnos: 2, agentesMs: 6000, incompleto: true, coste: { minimo: true } });
+    // T3 would pause the run over a number that is not one.
+    expect(await used([turn()], { "m-1": [{ fresh: "bad", read: 1, output: 50 }] })).toBeNull();
     expect(await runUsage("../x", { runsRoot: "/nowhere" })).toBeNull();
     expect(await runUsage("r1", { runsRoot: "/nowhere", costModule: "/nope.js" })).toBeNull();
   });

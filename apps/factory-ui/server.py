@@ -709,11 +709,16 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
 
 
 # One question per doubt, `<group>.<id>`, and a step `<group>` with all the answers: the page shows the group, once.
+# The answers that end a run (workflows/factory/shared/questions.ts; a test keeps both the same).
+CLOSE_CHOICE = "Cerrar como ya resuelto"
+STOP_CHOICES = {"Parar el run", "No ampliar y parar"}
 QUESTION_RE = re.compile(r"^([a-z]+(?:-[a-z]+)+(?:-\d)?)\.([A-Za-z0-9_-]+)$")
 
 
-def fold_questions(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The questions of a group as the single wait they are for whoever reads the run."""
+def fold_questions(steps: list[dict[str, Any]], run_ended: str | None = None) -> list[dict[str, Any]]:
+    """The questions of a group as the single wait they are for whoever reads the run.
+
+    `run_ended`: when the run did. T3 leaves the questions it closes then as still running."""
     groups: dict[str, list[dict[str, Any]]] = {}
     for s in steps:
         m = QUESTION_RE.match(s["name"]) if s.get("kind") == "ask" else None
@@ -735,23 +740,26 @@ def fold_questions(steps: list[dict[str, Any]]) -> list[dict[str, Any]]:
         placed.add(name)
         qs = groups[name]
         said = next((x for x in steps if x["name"] == name), None)
-        started = min(q["startedAt"] or "" for q in qs) or None
+        started = min((q["startedAt"] for q in qs if q["startedAt"]), default=None)
         if said:
             # From the first question to the last answer, as long as the person took.
             out.append({**said, "kind": "wait", "startedAt": started, "durationMs": iso_diff_ms(started, said.get("endedAt"))})
-        elif any(q["status"] == "running" for q in qs):
+        elif not run_ended and any(q["status"] == "running" for q in qs):
             out.append({**qs[0], "name": name, "kind": "wait", "status": "running", "startedAt": started, "endedAt": None, "durationMs": None, "result": None})
         else:
-            # An answer that ended the run, or time ran out: nothing was put together.
-            ended = max(q["endedAt"] or "" for q in qs) or None
-            stopped = any(isinstance(q.get("result"), dict) and q["result"].get("choice") for q in qs)
-            out.append({**qs[0], "name": name, "kind": "wait", "startedAt": started, "endedAt": ended, "durationMs": iso_diff_ms(started, ended), "result": {"accion": "parar", "decisiones": []} if stopped else None})
+            # An answer that ended the run, or time ran out, or it was cancelled: nothing was put together.
+            ended = max((x for x in (q["endedAt"] or run_ended for q in qs) if x), default=None)
+            said_by_one = {q["result"].get("choice") for q in qs if isinstance(q.get("result"), dict)}
+            action = "cerrar" if CLOSE_CHOICE in said_by_one else "parar" if said_by_one & STOP_CHOICES else None
+            broken = next((q["status"] for q in qs if q["status"] not in ("completed", "running")), None)
+            status = "completed" if action else broken or ("cancelled" if any(q["status"] == "running" for q in qs) else "completed")
+            out.append({**qs[0], "name": name, "kind": "wait", "status": status, "startedAt": started, "endedAt": ended, "durationMs": iso_diff_ms(started, ended), "result": {"accion": action, "decisiones": []} if action else None})
     return out
 
 
 def closed_question(out: str) -> bool:
     """T3 keeps an answer nobody waits for instead of refusing it: whoever sent it must not think it counted."""
-    return out.strip().startswith("Kept until")
+    return out.strip() != "Delivered."
 
 
 def group_waits(waits: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -964,7 +972,7 @@ def load_runs(workflow_filter: str | None = None, root_id: str | None = None, in
         runs: list[dict[str, Any]] = []
         for r in run_rows:
             rid = r["run_id"]
-            steps = fold_questions(steps_by_run.get(rid, []))
+            steps = fold_questions(steps_by_run.get(rid, []), r["ended_at"])
             total_in = sum((s["metrics"] or {}).get("inputTokens") or 0 for s in steps)
             total_cached = sum((s["metrics"] or {}).get("cachedInputTokens") or 0 for s in steps)
             total_out = sum((s["metrics"] or {}).get("outputTokens") or 0 for s in steps)
@@ -2289,7 +2297,7 @@ class FactoryUIHandler(BaseHTTPRequestHandler):
                 return self.send_json(HTTPStatus.BAD_REQUEST, {"error": "Faltan runId, group o answers"})
             for i, a in enumerate(answers):
                 value = {"choice": a["choice"], **({"reason": a["reason"]} if isinstance(a.get("reason"), str) and a["reason"].strip() else {})}
-                code, out, err = run_t3_cli(["workflow", "signal", json.dumps(value, ensure_ascii=False), "--run", run_id, "--wait", a["wait"], "--id", f"{run_id}:{a['wait']}"])
+                code, out, err = run_t3_cli(["workflow", "signal", json.dumps(value, ensure_ascii=False), "--run", run_id, "--wait", a["wait"]])
                 sent = f" (se enviaron {i} de {len(answers)})" if i else ""
                 if code != 0:
                     return self.send_json(HTTPStatus.BAD_GATEWAY, {"error": f"{err or out or 'Error enviando la respuesta'}{sent}"})

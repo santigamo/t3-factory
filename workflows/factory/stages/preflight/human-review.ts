@@ -16,11 +16,11 @@ export function isValidDecision(b, dec) {
   return b.opciones.includes(dec.respuesta);
 }
 
-const CALIDAD = new Set(["necesario", "resoluble_agente", "incorrecto"]);
+export const CALIDADES = ["necesario", "resoluble_agente", "incorrecto"];
 
 // What a person answered to a blocker, as the decision the rest of the run reads.
 export function decisionOf(b, a) {
-  const own = a.choice === OWN && !b.opciones.includes(OWN);
+  const own = a.choice === OWN;
   const optionId = hasFixedOptions(b) ? b.optionIds.find((o) => o.label === a.choice)?.id : undefined;
   return {
     id: b.id,
@@ -30,7 +30,7 @@ export function decisionOf(b, a) {
     ...(optionId ? { optionId } : {}),
     ...(own ? { personalizada: true } : {}),
     nota: own && !a.respuesta ? "" : a.nota,
-    ...(CALIDAD.has(a.calidad) ? { calidad: a.calidad } : {}),
+    ...(CALIDADES.includes(a.calidad) ? { calidad: a.calidad } : {}),
   };
 }
 
@@ -51,7 +51,8 @@ export function makeHumanReviewNode({ T3, Effect, Option, schemas }) {
       rootRunId,
       kind: "plan",
       preguntas,
-      parar: (choice) => (choice === STOP ? PARADO : choice === VERDICT_CHOICES.cerrar ? "ticket cerrado como ya resuelto" : null),
+      // A blocker can have an option that reads like closing the task: there it is just its answer.
+      parar: (choice, p) => (choice === STOP ? PARADO : choice === VERDICT_CHOICES.cerrar && p.data.veredicto ? "ticket cerrado como ya resuelto" : null),
     });
     if (respuestas.some((r) => !r)) return yield* stop(PARADO);
     const quien = [...new Set(respuestas.map((r) => r.quien).filter(Boolean))].join(", ");

@@ -11,7 +11,8 @@
 // Prints one JSON object. Exit: 0 somebody has to act (or, in `status`, it was read), 3 the time ran out
 // with the run still going, 1 error, 2 wrong usage.
 import { execFileSync } from "node:child_process";
-import { OWN, writeReason } from "../workflows/factory/shared/questions.ts";
+import { FINDING_CHOICES, OWN, writeReason } from "../workflows/factory/shared/questions.ts";
+import { CALIDADES } from "../workflows/factory/stages/preflight/human-review.ts";
 import { runStatus, waitForAttention } from "../workflows/factory/shared/run-status.ts";
 
 const USAGE = "Uso: runs status <rootRunId> | wait <rootRunId> [--timeout <minutos, 1-1440>] [--every <segundos, 5-600>] [--skip <clave>] | answer <rootRunId> --wait <pregunta> --choice <opción> [--note <texto>] [--own <respuesta>] [--open <ruta>]... [--quality <calidad>]";
@@ -32,7 +33,8 @@ for (let i = 0; i < rest.length; i++) {
   else {
     const value = m[2] ?? rest[++i];
     if (!FLAGS[cmd].includes(m[1])) usage(`opción desconocida: --${m[1]}`);
-    if (!value || value.startsWith("--")) usage(`--${m[1]} necesita un valor`);
+    // After `=` anything goes: a note can start with two dashes.
+    if (!value || (m[2] === undefined && value.startsWith("--"))) usage(`--${m[1]} necesita un valor`);
     if (m[1] === "open") (opts.open ??= []).push(value);
     else if (opts[m[1]] !== undefined) usage(`--${m[1]} está repetida`);
     else opts[m[1]] = value;
@@ -82,14 +84,18 @@ function answer(rootRunId) {
   if (!q) throw new Error(`"${opts.wait}" no está abierta${asked ? `. Abiertas: ${asked.dudas.map((d) => d.wait).join(", ")}` : ""}`);
   const choice = opts.own !== undefined ? OWN : opts.choice;
   if (!q.opciones.includes(choice)) throw new Error(`"${choice}" no es una de las opciones: ${q.opciones.map((o) => `"${o}"`).join(", ")}`);
+  if (opts.open && choice !== FINDING_CHOICES.arreglar) throw new Error(`--open solo vale con "${FINDING_CHOICES.arreglar}"`);
+  if (opts.quality && (asked.grupo !== "revision-humana" || q.id === "veredicto")) throw new Error("--quality solo vale en las dudas del plan");
+  if (q.conMotivo?.includes(choice) && !(opts.own ?? opts.note)?.trim()) throw new Error(`"${choice}" necesita el motivo de la persona: --note`);
   const reason = writeReason({ respuesta: opts.own, nota: opts.note, abre: opts.open, calidad: opts.quality });
-  if (q.conMotivo?.includes(choice) && !reason) throw new Error(`"${choice}" necesita el motivo de la persona: --note`);
-  const said = execFileSync("t3", ["workflow", "signal", JSON.stringify({ choice, ...(reason ? { reason } : {}) }), "--run", asked.run, "--wait", q.wait, "--id", `${asked.run}:${q.wait}`], { encoding: "utf8", timeout: 60000, stdio: ["ignore", "pipe", "pipe"] }).trim();
-  if (said.startsWith("Kept until")) throw new Error(`"${q.wait}" se cerró antes de llegar la respuesta`);
+  const said = execFileSync("t3", ["workflow", "signal", JSON.stringify({ choice, ...(reason ? { reason } : {}) }), "--run", asked.run, "--wait", q.wait], { encoding: "utf8", timeout: 60000, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  // Anything else means that somebody answered first or it expired: T3 keeps the answer for nobody.
+  if (said !== "Delivered.") throw new Error(`"${q.wait}" se cerró antes de llegar la respuesta: no ha contado`);
   return { ok: true, wait: q.wait, choice, ...(reason ? { reason } : {}), quedan: asked.dudas.filter((d) => d.wait !== q.wait).map((d) => d.wait) };
 }
 
 if (cmd === "answer" && (!opts.wait || (opts.own === undefined) === (opts.choice === undefined))) usage("answer necesita --wait y una de las dos: --choice o --own");
+if (opts.quality && !CALIDADES.includes(opts.quality)) usage(`--quality es una de: ${CALIDADES.join(", ")}`);
 
 try {
   if (cmd === "answer") console.log(JSON.stringify(answer(ids[0]), null, 2));

@@ -167,7 +167,7 @@ describe("the command", () => {
   const fake = (over: any = {}) => {
     const sent = path.join(home, "sent");
     const j = (v: any) => JSON.stringify(v).replaceAll("'", "'\\''");
-    const names = ["decidir-hallazgos.H2", "decidir-hallazgos.H3"];
+    const names = ["H2", "H3"].map((id) => `${over.grupo || "decidir-hallazgos"}.${id}`);
     const request = { title: "Q", choices: ["Arreglar", "Aceptar así", "Otra respuesta"], choiceDetails: [{ value: "Aceptar así", requireReason: true }], data: { factory: { id: "H2" } } };
     const show = { root: root("waiting", ["review", "c"]), c: { run: run("c", "review", "waiting"), steps: names.map((n) => step(n, "running", "ask")) } };
     return {
@@ -189,7 +189,7 @@ describe("the command", () => {
     const f = fake();
     const r = call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar", "--note", "keep it", "--open", "packages/db/", "--open", "src/x.ts"], f.t3);
     expect([r.stderr, r.status]).toEqual(["", 0]);
-    expect(f.sent()).toEqual([JSON.stringify({ choice: "Arreglar", reason: JSON.stringify({ nota: "keep it", abre: ["packages/db/", "src/x.ts"] }) }), "--run", "c", "--wait", "decidir-hallazgos.H2", "--id", "c:decidir-hallazgos.H2"]);
+    expect(f.sent()).toEqual([JSON.stringify({ choice: "Arreglar", reason: JSON.stringify({ nota: "keep it", abre: ["packages/db/", "src/x.ts"] }) }), "--run", "c", "--wait", "decidir-hallazgos.H2"]);
     expect(JSON.parse(r.stdout)).toMatchObject({ ok: true, quedan: ["decidir-hallazgos.H3"] });
     call(["answer", "root", "--wait", "decidir-hallazgos.H3", "--own", "MINE"], f.t3);
     expect(JSON.parse(f.sent()![0])).toEqual({ choice: "Otra respuesta", reason: "MINE" });
@@ -204,11 +204,28 @@ describe("the command", () => {
     expect(no("--wait", "decidir-hallazgos.H2", "--choice", "arreglar")).toEqual([1, expect.stringContaining("no es una de las opciones")]);
     expect(no("--wait", "decidir-hallazgos.H2", "--choice", "Aceptar así")).toEqual([1, expect.stringContaining("necesita el motivo")]);
     expect(f.sent()).toBeNull();
-    const late = fake({ said: "Kept until a run waits for it." });
-    expect(call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar"], late.t3).stderr).toContain("se cerró antes");
+    // A path or a judgement is not the reason a person has to give.
+    expect(no("--wait", "decidir-hallazgos.H2", "--choice", "Aceptar así", "--open", "a/")).toEqual([1, expect.stringContaining("--open solo vale")]);
+    expect(no("--wait", "decidir-hallazgos.H2", "--choice", "Arreglar", "--quality", "necesario")).toEqual([1, expect.stringContaining("--quality solo vale")]);
+    expect(f.sent()).toBeNull();
+    const plan = fake({ grupo: "revision-humana" });
+    const doubt = (...args: string[]) => call(["answer", "root", "--wait", "revision-humana.H2", ...args], plan.t3);
+    expect(doubt("--choice", "Aceptar así", "--quality", "necesario").stderr).toContain("necesita el motivo");
+    expect(plan.sent()).toBeNull();
+    expect([doubt("--own", "M", "--quality", "necesario").status, JSON.parse(plan.sent()![0]).reason]).toEqual([0, '{"respuesta":"M","calidad":"necesario"}']);
+    for (const said of ["Kept until a run waits for it.", "Already delivered."]) {
+      const r = call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar"], fake({ said }).t3);
+      expect([r.status, r.stdout, r.stderr]).toEqual([1, "", expect.stringContaining("se cerró antes")]);
+    }
+  });
+  test("a note can start with two dashes, after an equals sign", () => {
+    const f = fake();
+    expect(call(["answer", "root", "--wait", "decidir-hallazgos.H2", "--choice", "Arreglar", "--note=--flag must stay"], f.t3).status).toBe(0);
+    expect(JSON.parse(f.sent()![0]).reason).toBe("--flag must stay");
+    expect(call(["answer", "root", "--wait", "x.y", "--choice", "--note"], f.t3).status).toBe(2);
   });
   test("a wrong call is told apart from a run that failed", () => {
-    for (const args of [[], ["watch", "root"], ["wait"], ["wait", "a", "b"], ["wait", "a;b"], ["wait", "root", "--timeout", "0"], ["wait", "root", "--every"], ["status", "root", "--timeout", "5"], ["answer", "root", "--choice", "A"], ["answer", "root", "--wait", "x.y"], ["answer", "root", "--wait", "x.y", "--choice", "A", "--own", "B"], ["answer", "root", "--wait", "x.y", "--wait", "x.z", "--choice", "A"]]) {
+    for (const args of [[], ["watch", "root"], ["wait"], ["wait", "a", "b"], ["wait", "a;b"], ["wait", "root", "--timeout", "0"], ["wait", "root", "--every"], ["status", "root", "--timeout", "5"], ["answer", "root", "--choice", "A"], ["answer", "root", "--wait", "x.y"], ["answer", "root", "--wait", "x.y", "--choice", "A", "--own", "B"], ["answer", "root", "--wait", "x.y", "--wait", "x.z", "--choice", "A"], ["answer", "root", "--wait", "x.y", "--choice", "A", "--quality", "meh"]]) {
       expect(call(args, "echo no >&2; exit 1").status).toBe(2);
     }
   });

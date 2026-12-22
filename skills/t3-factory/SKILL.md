@@ -117,8 +117,9 @@ node --experimental-strip-types scripts/runs.ts answer <rootRunId> --wait <dudas
 
 - It refuses a question that is not open and an option that is not there, and says in `quedan` which ones are left.
 - Their own words instead of an option: `--own "<their answer>"` in place of `--choice`, only when «Otra respuesta» is among the options.
+- `--note="…"`, with `=`, when their words start with two dashes.
 - `--open <path>` (repeatable) only when fixing a finding (4c). `--quality necesario|resoluble_agente|incorrecto`, only when the human says it of a doubt of the plan: it is data for measuring the factory later.
-- With `t3 workflow signal`, the value is `{"choice":"…","reason":"…"}`, `--run` is `pregunta.run` and `reason` is the note in plain words. T3 keeps an answer to a question that is closed, without an error («Kept until a run waits for it»): it did not count.
+- With `t3 workflow signal`, the value is `{"choice":"…","reason":"…"}`, `--run` is `pregunta.run`, `--wait` is `dudas[].wait` and `reason` is the note in plain words. Only «Delivered.» means that it counted: T3 gives no error for a question already answered or closed.
 - **Never** answer without the human's explicit answer.
 
 ## 4. Relay `revision-humana`

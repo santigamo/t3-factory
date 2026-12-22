@@ -31,10 +31,13 @@ export function findingAnswers(questions, choice) {
   });
 }
 
+export const canClose = (questions) => (questions || []).find((q) => q.factory?.veredicto);
+
 // `accion`: implementar, cerrar or parar. The last two end the run with a single answer.
 export function reviewAnswers(questions, accion, decisions) {
   const list = questions || [];
-  const verdict = list.find((q) => q.id === "veredicto");
+  // By what it asks: a doubt can be called anything.
+  const verdict = canClose(list);
   if (accion === "parar") return list.slice(0, 1).map((q) => ({ wait: q.wait, choice: STOP }));
   if (accion === "cerrar") return verdict ? [{ wait: verdict.wait, choice: CLOSE }] : [];
   return list.map((q) => {

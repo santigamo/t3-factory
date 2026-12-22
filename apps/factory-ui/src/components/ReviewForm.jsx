@@ -3,7 +3,7 @@ import { Check, ChevronRight, ExternalLink, LoaderCircle, MessageCircleQuestion 
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { cn } from "@/lib/utils";
-import { reviewAnswers, sendAnswers } from "@/lib/answers.js";
+import { canClose, reviewAnswers, sendAnswers } from "@/lib/answers.js";
 import { askedOf, normalizeBloqueantes } from "@/lib/format.js";
 import { MiniMarkdown } from "@/lib/miniMarkdown.jsx";
 import { conclusionOf, consensusNote, consensusOf, optionTag, realAdvice, shouldPreselect } from "@/lib/review.js";
@@ -751,7 +751,7 @@ export default function ReviewForm({ run, val, politica, conflictos, asesorias, 
         <Button variant="destructive" disabled={submitting} onClick={() => send("parar")}>
           Parar
         </Button>
-        {isYaResuelto && (
+        {isYaResuelto && canClose(waitObj.questions) && (
           <Button disabled={submitting} onClick={() => send("cerrar")}>
             Cerrar como resuelto
           </Button>

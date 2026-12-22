@@ -602,9 +602,20 @@ class PausedSummary(unittest.TestCase):
         half = server.fold_questions([before, both[0], ask("revision-humana.b2", 2)])
         self.assertEqual([(s["name"], s["status"], s["startedAt"], s["endedAt"]) for s in half[1:]], [("revision-humana", "running", at(1), None)])
         # An answer that ended the run leaves nothing put together; nobody answering, not even that.
-        self.assertEqual(server.fold_questions([both[0], ask("revision-humana.b2", 2, 10)])[0]["result"], {"accion": "parar", "decisiones": []})
+        self.assertEqual(server.fold_questions([both[0], ask("revision-humana.b2", 2, 10, {"choice": "Parar el run"})])[0]["result"], {"accion": "parar", "decisiones": []})
         self.assertIsNone(server.fold_questions([ask("ampliar-alcance-2.decision", 2, 10)])[0]["result"])
         self.assertEqual(server.fold_questions([ask("ampliar-alcance-2.decision", 2, 10)])[0]["name"], "ampliar-alcance-2")
+        self.assertEqual(server.fold_questions([ask("ampliar-alcance.decision", 2, 10, {"choice": "No ampliar y parar"})])[0]["result"]["accion"], "parar")
+        self.assertEqual(server.fold_questions([ask("revision-humana.veredicto", 2, 10, {"choice": "Cerrar como ya resuelto"})])[0]["result"]["accion"], "cerrar")
+        # T3 leaves as running the questions it closes with the run: nothing waits there any more.
+        stop = ask("revision-humana.b1", 1, 9, {"choice": "Parar el run"})
+        over = server.fold_questions([stop, ask("revision-humana.b2", 2)], at(9))[0]
+        self.assertEqual((over["status"], over["endedAt"], over["durationMs"], over["result"]["accion"]), ("completed", at(9), 8 * 60000, "parar"))
+        # Answered one and then cancelled the run: that is not stopping it with an answer.
+        for left, status in ((ask("revision-humana.b2", 2), "cancelled"), ({**ask("revision-humana.b2", 2, 20), "status": "failed"}, "failed")):
+            gone = server.fold_questions([both[0], left], at(20))[0]
+            self.assertEqual((gone["status"], gone["endedAt"], gone["result"]), (status, at(20), None))
+        self.assertEqual(server.fold_questions([{**both[0], "startedAt": None}, ask("revision-humana.b2", 2)])[0]["startedAt"], at(2))
         # A run from before: its wait as it was. Nor is somebody else's question touched.
         old = [before, {**step("revision-humana", 3), "kind": "wait"}, ask("approval", 4), {**step("a-b.c", 5), "kind": "agent"}]
         self.assertEqual(server.fold_questions(old), old)
@@ -631,7 +642,7 @@ class PausedSummary(unittest.TestCase):
             def send_json(self, status, data):
                 self.said = (int(status), data)
         old = (server.run_t3_cli, server.append_feedback, server.is_local_request)
-        said = {"g-g.late": (0, "Kept until a run waits for it.\n", ""), "g-g.bad": (1, "", "NO")}
+        said = {"g-g.late": (0, "Kept until a run waits for it.\n", ""), "g-g.bad": (1, "", "NO"), "g-g.twice": (0, "Already delivered.\n", "")}
         server.run_t3_cli = lambda args: (sent.append(args), said.get(args[6], (0, "Delivered.\n", "")))[1]
         server.append_feedback = lambda root, entry: fed.append((root, entry))
         server.is_local_request = lambda _h: True
@@ -641,15 +652,16 @@ class PausedSummary(unittest.TestCase):
                 p.do_POST()
                 return p.said
             self.assertEqual(post({"wait": "g-g.1", "choice": "A", "reason": "n"}, {"wait": "g-g.2", "choice": "B", "reason": " "})[0], 200)
-            self.assertEqual([(json.loads(a[2]), a[3:]) for a in sent], [({"choice": "A", "reason": "n"}, ["--run", "c", "--wait", "g-g.1", "--id", "c:g-g.1"]), ({"choice": "B"}, ["--run", "c", "--wait", "g-g.2", "--id", "c:g-g.2"])])
+            self.assertEqual([(json.loads(a[2]), a[3:]) for a in sent], [({"choice": "A", "reason": "n"}, ["--run", "c", "--wait", "g-g.1"]), ({"choice": "B"}, ["--run", "c", "--wait", "g-g.2"])])
             self.assertEqual((fed[0][0], fed[0][1]["wait"], fed[0][1]["decisiones"]), ("r", "g-g", [{"id": "1"}]))
             late = post({"wait": "g-g.1", "choice": "A"}, {"wait": "g-g.late", "choice": "A"}, {"wait": "g-g.3", "choice": "A"})
             self.assertEqual((late[0], "ya no está abierta" in late[1]["error"], "1 de 3" in late[1]["error"]), (409, True, True))
             self.assertEqual(post({"wait": "g-g.bad", "choice": "A"}), (502, {"error": "NO"}))
-            self.assertEqual((len(sent), len(fed)), (5, 1))
+            self.assertEqual(post({"wait": "g-g.twice", "choice": "Parar el run"})[0], 409)
+            self.assertEqual((len(sent), len(fed)), (6, 1))
             for bad in ([], [{"wait": "other.1", "choice": "A"}], [{"wait": "g-g.1"}], ["x"]):
                 self.assertEqual(post(*bad)[0], 400)
-            self.assertEqual(len(sent), 5)
+            self.assertEqual(len(sent), 6)
         finally:
             server.run_t3_cli, server.append_feedback, server.is_local_request = old
 
