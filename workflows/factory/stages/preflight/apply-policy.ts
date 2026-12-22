@@ -106,6 +106,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "ciRequiredChecks",
   "parkedPrDays",
   "activePrConflicts",
+  "activePrAskPaths",
   "cleanup",
 ]);
 
@@ -242,6 +243,9 @@ export function validatePolicy(policy, source = "inline") {
   if (policy.cleanup !== undefined) validateCleanup(policy.cleanup, source, isValidModelChoice);
   if (policy.activePrConflicts !== undefined && !["ask", "advisor"].includes(policy.activePrConflicts)) {
     throw new Error(`Política inválida en ${source}: activePrConflicts debe ser "ask" o "advisor".`);
+  }
+  if (policy.activePrAskPaths !== undefined && (!Array.isArray(policy.activePrAskPaths) || !policy.activePrAskPaths.every((g) => typeof g === "string" && normalizeRelPath(g).ok))) {
+    throw new Error(`Política inválida en ${source}: activePrAskPaths debe ser una lista de patrones relativos.`);
   }
   if (policy.parkedPrDays !== undefined && (!Number.isInteger(policy.parkedPrDays) || policy.parkedPrDays < 1 || policy.parkedPrDays > 365)) {
     throw new Error(`Política inválida en ${source}: parkedPrDays debe ser un entero entre 1 y 365 (días sin actividad de un PR en borrador).`);

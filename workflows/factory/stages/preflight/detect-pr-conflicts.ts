@@ -8,7 +8,7 @@ export function isParked(pr, days, now = Date.now()) {
   return Number.isInteger(days) && days > 0 && pr.draft === true && Number.isFinite(last) && now - last >= days * 86400000;
 }
 
-export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = null, forge = "github", parkedPrDays = null) {
+export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = null, forge = "github", parkedPrDays = null, askPaths = null) {
   const allowed = (Array.isArray(allowedPaths) ? allowedPaths : [])
     .map((p) => normalizeRelPath(p))
     .filter((n) => n.ok)
@@ -16,7 +16,7 @@ export function detectPrConflicts(projectDir, allowedPaths, excludePrNumber = nu
   if (allowed.length === 0) {
     return { status: "clear", error: null, openPrCount: 0, conflicts: [] };
   }
-  const raw = detectOpenPrConflicts({ projectDir, allowedPaths: allowed, excludePrNumber, forge });
+  const raw = detectOpenPrConflicts({ projectDir, allowedPaths: allowed, excludePrNumber, forge, askPaths });
   if (raw.status !== "conflict") return raw;
   // Normalize & re-check overlap with glob matching
   const conflicts = [];

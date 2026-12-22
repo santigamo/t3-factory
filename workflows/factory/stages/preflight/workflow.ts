@@ -144,7 +144,7 @@ export function settledByAdvisor({ veredicto, bloqueantes, conflictosPr, asesori
   const a = asesorias.find((x) => x.blockerId === "pr-conflict");
   const parallel = PR_CONFLICT_OPTIONS.find((o) => o.id === "parallel");
   if (!a || a.ok !== true || a.sustituida || a.confianza !== "alta" || a.opcionRecomendada !== parallel.label) return null;
-  if (!parked && a.veredicto !== "sobrebloqueo") return null;
+  if (!parked && (a.veredicto !== "sobrebloqueo" || conflictosPr.conflicts.some((c) => c.zona))) return null;
   return { id: "pr-conflict", optionId: parallel.id, respuesta: parallel.label, explicacion: a.explicacion, prs: conflictosPr.conflicts.map((c) => c.number) };
 }
 
@@ -372,6 +372,7 @@ export function definePreflightWorkflow(ctx) {
             politicaInicial.prNumber,
             politicaInicial.forge || "github",
             repoPolicy.parkedPrDays ?? null,
+            repoPolicy.activePrAskPaths ?? null,
           ),
         ),
       );

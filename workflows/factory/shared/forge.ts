@@ -1,7 +1,20 @@
 // Minimal Forge port (GitHub via `gh`, or `none` for local/non-GitHub repos).
 import { execFileSync } from "node:child_process";
+import { matchGuard } from "./glob.ts";
 
-export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumber = null, forge = "github" }) {
+// GitHub's list gives no more files than this per PR.
+const PR_FILES_MAX = 100;
+
+// Do the plan and the PR both touch one of the areas the policy never leaves to the advisor? Not only the same
+// file: two migrations with different names clash too. A list that may be cut counts as yes.
+function sharedAskArea(askPaths, planned, files) {
+  if (!askPaths?.length) return null;
+  const hit = askPaths.find((g) => planned.some((p) => matchGuard(g, p)) && files.some((f) => matchGuard(g, f)));
+  if (hit) return hit;
+  return files.length >= PR_FILES_MAX ? `${PR_FILES_MAX}+` : null;
+}
+
+export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumber = null, forge = "github", askPaths = null }) {
   if (forge === "none") {
     return { status: "clear", error: null, openPrCount: 0, conflicts: [] };
   }
@@ -62,6 +75,7 @@ export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumbe
     const overlapping = files.filter((p) => allowed.has(p));
     if (overlapping.length > 0) {
       const otherPaths = files.filter((p) => !allowed.has(p)).slice(0, 30);
+      const zona = sharedAskArea(askPaths, [...allowed], files);
       conflicts.push({
         number: pr.number,
         title: String(pr.title || ""),
@@ -70,6 +84,7 @@ export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumbe
         otherPaths,
         draft: pr.isDraft === true,
         updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
+        ...(zona ? { zona } : {}),
       });
     }
   }

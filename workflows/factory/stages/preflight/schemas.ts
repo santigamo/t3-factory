@@ -100,6 +100,8 @@ export function makePreflightSchemas(Schema, shared) {
         updatedAt: Schema.optional(Schema.NullOr(Schema.String)),
         // A draft without activity for the policy's `parkedPrDays`.
         parked: Schema.optional(Schema.Boolean),
+        // Area of the policy's `activePrAskPaths` that the plan and this PR both touch: a person decides.
+        zona: Schema.optional(Schema.String),
       }),
     ),
   });

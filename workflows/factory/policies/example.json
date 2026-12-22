@@ -63,6 +63,7 @@
   },
   "parkedPrDays": 7,
   "activePrConflicts": "ask",
+  "activePrAskPaths": ["**/migrations/**", ".github/workflows/**", "pnpm-lock.yaml"],
   "riskRules": [
     {
       "match": [

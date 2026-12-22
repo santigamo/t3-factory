@@ -87,8 +87,24 @@ describe("a live PR on the same files", () => {
     await c.go();
     expect(c.ran).toContain("revision-humana");
   });
+  const mig = { files: [{ path: "src/a.ts" }, ...Array.from({ length: 40 }, (_, i) => ({ path: `src/z${i}.ts` })), { path: "db/migrations/2.sql" }], isDraft: false, updatedAt: ago(0) };
+  const planOf = (...allowedPaths: string[]) => ({ ...HANDOFF, allowedPaths });
+  test.each([
+    ["the same protected file", { prs: [pr({ isDraft: false })], ask: ["src/a.ts"] }, true],
+    ["different files of one protected area, past the listed ones", { prs: [pr(mig)], handoff: planOf("src/a.ts", "db/migrations/1.sql"), ask: ["db/migrations/**"] }, true],
+    ["a protected area only the PR touches", { prs: [pr(mig)], ask: ["db/migrations/**"] }, false],
+    ["a different protected area each", { prs: [pr(mig)], handoff: planOf("src/a.ts", "ci/x.yml"), ask: ["db/migrations/**", "ci/**"] }, false],
+    ["a PR with more files than GitHub lists", { prs: [pr({ ...mig, files: [{ path: "src/a.ts" }, ...Array.from({ length: 99 }, (_, i) => ({ path: `src/z${i}.ts` }))] })], ask: ["db/migrations/**"] }, true],
+    ["a parked draft, which has its own rule", { prs: [pr()], ask: ["src/a.ts"] }, false],
+  ])("activePrAskPaths with %s", async (_n, { ask, ...over }: any, asked) => {
+    const c = check({ policy: { activePrConflicts: "advisor", parkedPrDays: 3, activePrAskPaths: ask }, ...over });
+    await c.go();
+    expect(c.ran.includes("revision-humana")).toBe(asked);
+  });
   test("the policy takes only its two words", () => {
     for (const v of ["ask", "advisor"]) validatePolicy({ activePrConflicts: v as any });
+    validatePolicy({ activePrAskPaths: ["db/**"] });
+    for (const v of ["db/**", ["/abs/**"], [3]]) expect(() => validatePolicy({ activePrAskPaths: v as any })).toThrow(/activePrAskPaths/);
     for (const v of ["always", true, null]) expect(() => validatePolicy({ activePrConflicts: v as any })).toThrow(/activePrConflicts/);
   });
 });
