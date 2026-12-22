@@ -6,7 +6,7 @@ import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
-import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, restoreIndex, restorePhoto } from "./cleanup.ts";
+import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, settleIndex, restorePhoto } from "./cleanup.ts";
 import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
 
@@ -188,7 +188,7 @@ export function defineValidationWorkflow(ctx) {
                 const archivos = undoing ? undoing.intento : cleanedFiles(cwd, foto);
                 let after = null;
                 if (!problem) {
-                  restoreIndex(cwd, foto);
+                  settleIndex(cwd, foto, archivos);
                   after = takeDiff();
                   if (!after.ok) problem = `el diff dejó de ser válido: ${after.violations.join(" | ").slice(0, 300)}`;
                 }

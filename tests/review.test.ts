@@ -439,7 +439,7 @@ describe("the security reviewer", () => {
     const at = (nivel: number, changedPaths: string[], over = {}) => securitySeat({ security: { ...SEC, ...over } }, { nivel, changedPaths });
     expect(at(1, ["src/a.ts"])).toBeNull();
     expect(at(2, ["src/a.ts"])).toMatchObject({ seat: { id: "seguridad", model: SEC.model, lenses: ["seguridad"] }, motivo: expect.stringContaining("nivel 2") });
-    for (const p of ["apps/api/src/auth/login.ts", "src/userPermissions.ts", "packages/access/rules.ts", "db/migrations/1.sql", ".github/workflows/ci.yml", "hooks/stripeWebhook.ts"]) expect(at(0, [p])!.motivo).toContain(p);
+    for (const p of ["apps/api/src/auth/login.ts", "src/userPermissions.ts", "packages/access/rules.ts", "db/migrations/1.sql", ".github/workflows/ci.yml", "hooks/stripeWebhook.ts", "src/middleware/rate-limit.ts"]) expect(at(0, [p])!.motivo).toContain(p);
     // The repo's own list replaces the default one.
     expect(at(1, ["src/auth/x.ts"], { match: ["pay/**"] })).toBeNull();
     expect(at(1, ["pay/x.ts"], { match: ["pay/**"] })).not.toBeNull();

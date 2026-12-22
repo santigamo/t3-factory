@@ -12,7 +12,7 @@ export const FACTORY_SEAT = "factory";
 // Where a mistake tends to be a security one, in any repo. A policy's `match` replaces it.
 export const SECURITY_MATCH = [
   "**/auth/**", "**/access/**", "**/permissions/**", "**/security/**", "**/*auth*", "**/*login*", "**/*session*", "**/*permission*", "**/*access*", "**/*token*", "**/*secret*", "**/*crypt*",
-  "**/*webhook*", "**/middleware*", "**/*upload*", "**/migrations/**", "**/*.sql", ".github/workflows/**", "**/Dockerfile*", "**/*.tf",
+  "**/*webhook*", "**/middleware*", "**/middleware/**", "**/*upload*", "**/migrations/**", "**/*.sql", ".github/workflows/**", "**/Dockerfile*", "**/*.tf",
 ];
 export const DEFAULT_REVIEW_TIMEOUT = "20 minutes";
 

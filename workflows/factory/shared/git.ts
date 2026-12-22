@@ -1,5 +1,7 @@
 // Shared deterministic git helpers (0 tokens, shell-free).
 import { execFileSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { resolve } from "node:path";
 
 // Never wait on a credential prompt: the factory runs unattended.
 const GIT_ENV = { ...process.env, GIT_TERMINAL_PROMPT: "0" };
@@ -41,4 +43,13 @@ export function splitNullPaths(buf) {
 
 export function listUntrackedPaths(cwd, timeout = 15000) {
   return splitNullPaths(gitBuf(cwd, ["ls-files", "--others", "--exclude-standard", "-z"], timeout));
+}
+
+const OPERATION = ["MERGE_HEAD", "MERGE_MSG", "MERGE_MODE", "AUTO_MERGE", "SQUASH_MSG", "CHERRY_PICK_HEAD", "REVERT_HEAD", "REBASE_HEAD", "rebase-merge", "rebase-apply", "sequencer"];
+
+// Forgets a merge, rebase or cherry-pick somebody left half way. Files, index and branch stay as they are:
+// only the next commit changes, which would otherwise take the other branch as a second parent.
+export function dropGitOperation(cwd) {
+  const paths = git(cwd, ["rev-parse", ...OPERATION.flatMap((n) => ["--git-path", n])]).split("\n");
+  for (const p of paths) rmSync(resolve(cwd, p), { recursive: true, force: true });
 }

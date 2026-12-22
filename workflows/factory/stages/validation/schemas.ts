@@ -38,7 +38,7 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     motivo: Schema.NullOr(Schema.String),
     archivos: Schema.Array(Schema.String),
     lineas: Schema.Number,
-    foto: Schema.Struct({ arbol: Schema.String, indice: Schema.String, head: Schema.String, rama: Schema.String }),
+    foto: Schema.Struct({ arbol: Schema.String, indice: Schema.String, head: Schema.String, rama: Schema.String, ignorados: Schema.Array(Schema.String), repos: Schema.Array(Schema.String) }),
   });
   const CleanupReportSchema = Schema.Struct({ resumen: Schema.String, cambios: Schema.Array(Schema.Struct({ path: Schema.String, que: Schema.String })) });
   const CleanupOutcomeSchema = Schema.Struct({

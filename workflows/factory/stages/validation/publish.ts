@@ -8,7 +8,7 @@ import { buildTemplateBody } from "../../shared/pr-template.ts";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
 import { resolve } from "node:path";
-import { git, gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
+import { dropGitOperation, git, gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
 import { describeFindings, diffFindings, sensitivePathFindings, textFindings } from "../../shared/publish-guard.ts";
 
 const NO_HOOKS = ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false"];
@@ -143,6 +143,8 @@ export function commitVerifiedChange({ cwd, expectedHead, changedPaths, title, s
     if (/^:\d{6} 160000 |^:160000 /m.test(raw)) throw new Error("El cambio toca un submódulo: no se publica.");
     const leaks = diffFindings(out(["diff", "--cached", "-U0", "--no-color", "--no-ext-diff", expectedHead], 60000).toString("utf8"));
     if (leaks.length) throw new Error(`No se publica: ${describeFindings(leaks)}.`);
+    // One parent, always: a merge an agent left open would add its branch to the PR.
+    dropGitOperation(cwd);
     try {
       gitIn(cwd, ["commit", "--no-verify", "-F", "-"], { env, input: commitMessage({ title, summary, rootRunId, iteration }) });
     } catch (err) {

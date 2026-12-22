@@ -45,7 +45,7 @@ function repo(policy: any = {}) {
   write("src/a.ts", BASE);
   write("src/other.ts", "export const o = 1;\n");
   write("src/a.test.ts", "test('a', () => {});\n");
-  write(".gitignore", "ignored/\n");
+  write(".gitignore", "ignored/\n.env\n");
   write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, forge: "none", cleanup: { model: MODEL, minLines: 1 }, ...policy }));
   g("add", "-A");
   g("commit", "-qm", "base");
@@ -54,7 +54,9 @@ function repo(policy: any = {}) {
   write("src/a.ts", DIRTY);
   write("src/b.ts", "// file b\nexport const z = 1;\n");
   write("src/a.test.ts", "test('a', () => { expect(1).toBe(1); });\n");
-  return { dir, g, write, read, baseSha, politica };
+  // What `git merge` leaves when it stops: another commit waiting to be the second parent of the next one.
+  const openMerge = () => fs.writeFileSync(path.join(dir, ".git/MERGE_HEAD"), `${g("commit-tree", `${baseSha}^{tree}`, "-p", baseSha, "-m", "theirs")}\n`);
+  return { dir, g, write, read, baseSha, politica, openMerge };
 }
 // A check that fails while `src/a.ts` has no comment left: the cleanup "broke" something.
 const NEEDS_COMMENT = { label: "needs", bin: "node", args: ["-e", "process.exit(require('fs').readFileSync('src/a.ts','utf8').includes('// now') ? 0 : 1)"] };
@@ -113,9 +115,19 @@ describe("the cleanup before the checks", () => {
     ["a detached HEAD", (r: any) => r.g("checkout", "-q", "--detach"), /cambió de rama/],
     ["a repo inside, empty", (r: any) => (r.write("nested/x.ts", "x\n"), r.g("init", "-q", "nested")), /repositorio dentro/],
     ["a repo inside, with commits", (r: any) => (r.write("nested/x.ts", "x\n"), r.g("init", "-q", "nested"), r.g("-C", "nested", "add", "-A"), r.g("-C", "nested", "-c", "user.name=n", "-c", "user.email=e", "commit", "-qm", "x")), /repositorio dentro/],
+    ["a repo in a tracked folder", (r: any) => (tidy(r), r.g("init", "-q", "src")), /repositorio dentro/],
+    ["a loose .git file", (r: any) => (tidy(r), r.write("fake/deep/.git", "gitdir: /nowhere\n")), /repositorio dentro/],
+    ["ignored files forced into the index", (r: any) => (r.write("src/other.ts", "export const o = 2;\n"), r.g("add", "-f", ".env", "ignored", "newpkg/ignored")), /no le tocaban: src\/other\.ts$/],
+    ["ignore rules taken away", (r: any) => r.write(".gitignore", ""), /no le tocaban: \.gitignore$/],
+    ["a repo around ignored files", (r: any) => r.g("init", "-q", "newpkg"), /repositorio dentro/],
+    ["a new file next to ignored ones", (r: any) => r.write("newpkg/new.ts", "x\n"), /no le tocaban: newpkg\/new\.ts$/],
+    ["a merge left half way", (r: any) => (tidy(r), r.write("src/other.ts", "export const o = 2;\n"), r.openMerge()), /no le tocaban/],
     ["a half-done job", (r: any) => (tidy(r), { outcome: "failed", reason: "timeout" }), /no terminó/],
   ])("%s undoes it whole", async (_n, act, why) => {
     const r = repo();
+    // Ignored files that were already there: in no tree, so nothing could bring them back.
+    const ignored = [".env", "ignored/deep/a.txt", "newpkg/ignored/dep.js"];
+    for (const p of ignored) r.write(p, "mine\n");
     const t = start(r, (x) => { const v = act(x); return v?.outcome ? v : undefined; });
     const out = await t.go();
     expect(out.limpieza).toMatchObject({ estado: "descartada", archivos: [] });
@@ -125,6 +137,34 @@ describe("the cleanup before the checks", () => {
     expect([r.g("branch", "--show-current"), r.g("status", "--porcelain")]).toEqual(["feat/x", ""]);
     expect(r.g("diff", "--name-only", r.baseSha, "HEAD").split("\n").sort()).toEqual(["src/a.test.ts", "src/a.ts", "src/b.ts"]);
     expect(t.art("changes.patch")).toContain("now we add b");
+    for (const p of ignored) expect(r.read(p)).toBe("mine\n");
+    for (const p of ["src/.git", "fake/deep/.git", "newpkg/.git", "newpkg/new.ts", "nested/.git", ".git/MERGE_HEAD"]) expect(fs.existsSync(path.join(r.dir, p))).toBe(false);
+    expect(r.g("rev-list", "--parents", "-n", "1", "HEAD").split(" ").length).toBe(2);
+  });
+
+  test.each([
+    ["removes a file the Taller had staged", (r: any) => fs.rmSync(path.join(r.dir, "src/b.ts")), ["src/a.test.ts", "src/a.ts"]],
+    ["takes one back to its base", (r: any) => r.write("src/a.ts", BASE), ["src/a.test.ts", "src/b.ts"]],
+    ["edits an old one and a new one", (r: any) => (tidy(r), r.write("src/b.ts", "export const z = 1;\n")), ["src/a.test.ts", "src/a.ts", "src/b.ts"]],
+    // Its lines would count as growth, and the file would go out in the PR.
+    ["forces an ignored file into the index", (r: any) => (tidy(r), r.write(".env", "S=1\n".repeat(50)), r.g("add", "-f", ".env")), ["src/a.test.ts", "src/a.ts", "src/b.ts"]],
+  ])("a cleanup that %s is published as it is", async (_n, act, files) => {
+    for (const staged of [true, false]) {
+      const r = repo();
+      r.write(".env", "S=1\n".repeat(50));
+      if (staged) r.g("add", "-A");
+      const out = await start(r, (x) => void act(x)).go();
+      expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "aplicada" } });
+      expect(r.g("diff", "--name-only", r.baseSha, "HEAD").split("\n").sort()).toEqual(files);
+      expect(r.g("status", "--porcelain")).toBe("");
+    }
+  });
+
+  test("a merge left open by a cleanup that stays does not reach the PR", async () => {
+    const r = repo();
+    const out = await start(r, (x) => void (tidy(x), x.openMerge())).go();
+    expect(out).toMatchObject({ status: "committed_local", limpieza: { estado: "aplicada" } });
+    expect(r.g("rev-parse", "HEAD^@")).toBe(r.baseSha);
   });
 
   test("a check that fails with it in undoes it, and the change gets its own checks", async () => {
@@ -255,14 +295,28 @@ describe("the cleanup before the checks", () => {
     const pol = { scopeExpansions: [{ path: "src/b.ts" }] };
     expect(cleanableFiles(r.dir, ["src/a.ts", "src/b.ts", "src/other.ts", "README.md", "src/__tests__/x.ts", "data.json"], pol)).toEqual(["src/a.ts"]);
     // Tests in any language, and what they lean on.
-    const tests = ["pkg/a_test.go", "spec/a_spec.rb", "app/AuthTest.kt", "tests/double.ts", "src/testing/fake.ts", "lib/test_a.rb", "x/__mocks__/y.ts"];
-    const code = ["src/latest.ts", "src/contest/a.ts", "src/attest.go"];
+    const tests = ["pkg/a_test.go", "spec/a_spec.rb", "app/AuthTest.kt", "tests/double.ts", "src/testing/fake.ts", "lib/test_a.rb", "x/__mocks__/y.ts", "Sources/Fixtures/a.swift", "src/conftest.py"];
+    const code = ["src/latest.ts", "src/contest/a.ts", "src/attest.go", "src/Latest.kt"];
     for (const p of [...tests, ...code]) r.write(p, "x\n");
     expect(cleanableFiles(r.dir, [...tests, ...code], {})).toEqual(code);
   });
 });
 
 describe("the photo", () => {
+  test("a submodule that was there is not the cleanup's, and stays", () => {
+    const r = repo();
+    const sub = tmp("t3f-sub-");
+    const s = (...a: string[]) => execFileSync("git", ["-c", "user.name=n", "-c", "user.email=e", ...a], { cwd: sub, stdio: "pipe" });
+    s("init", "-q");
+    s("commit", "-q", "--allow-empty", "-m", "x");
+    r.g("-c", "protocol.file.allow=always", "submodule", "add", "-q", sub, "vendor/lib");
+    const photo = photoOf(r.dir);
+    expect(photo.repos).toEqual(["vendor/lib/.git"]);
+    tidy(r);
+    restorePhoto(r.dir, photo);
+    expect(fs.existsSync(path.join(r.dir, "vendor/lib/.git"))).toBe(true);
+    expect(r.read("src/a.ts")).toBe(DIRTY);
+  });
   test("brings back edits, deletions, new files and the index, and leaves ignored files alone", () => {
     const r = repo();
     r.g("add", "src/b.ts");
@@ -273,7 +327,9 @@ describe("the photo", () => {
     r.write("new/deep.ts", "x\n");
     r.write("ignored/keep", "x\n");
     r.g("add", "-A");
+    r.openMerge();
     restorePhoto(r.dir, photo);
+    expect(fs.existsSync(path.join(r.dir, ".git/MERGE_HEAD"))).toBe(false);
     expect(r.read("src/a.ts")).toBe(DIRTY);
     expect(r.g("status", "--porcelain")).toBe(status);
     expect(fs.existsSync(path.join(r.dir, "new/deep.ts"))).toBe(false);
@@ -288,7 +344,7 @@ describe("the photo", () => {
     r.g("add", "src/other.ts");
     r.write("src/other.ts", "export const o = 8;\n");
     await nextSecond();
-    expect(r.g("cat-file", "blob", `${treeOf(r.dir)}:src/other.ts`)).toBe("export const o = 8;");
+    for (const from of [undefined, r.g("write-tree")]) expect(r.g("cat-file", "blob", `${treeOf(r.dir, from)}:src/other.ts`)).toBe("export const o = 8;");
   });
   test("the executable bit and links survive", () => {
     const r = repo();

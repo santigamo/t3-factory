@@ -34,7 +34,7 @@ const QUESTIONS = [
   },
 ];
 
-const openWait = (steps) => steps.findLast((s) => s.kind === "wait" && s.status === "running" && QUESTIONS.some((q) => q.re.test(s.name)));
+const openWait = (steps) => steps.findLast((s) => s.kind === "wait" && (s.status === "running" || s.status === "waiting") && QUESTIONS.some((q) => q.re.test(s.name)));
 const ms = (iso) => Date.parse(iso || "") || 0;
 
 function finalSummary(rootRunId) {

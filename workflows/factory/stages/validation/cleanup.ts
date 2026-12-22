@@ -2,9 +2,9 @@
 // only make the change smaller, in the code files the change already touches, and never decides anything:
 // what it leaves is measured, and the worktree goes back to its photo when it oversteps or a check fails.
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, rmSync, statSync, utimesSync } from "node:fs";
+import { copyFileSync, existsSync, readdirSync, rmSync, statSync, utimesSync } from "node:fs";
 import { join, resolve } from "node:path";
-import { git, gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
+import { dropGitOperation, git, gitBuf, gitTry, splitNullPaths } from "../../shared/git.ts";
 import { TEST_FILE_RE } from "./verify-diff.ts";
 
 export const CLEANUP_DEFAULTS = { minLines: 30, timeout: "10 minutes" };
@@ -33,8 +33,9 @@ function withIndex(cwd, fn) {
   }
 }
 
-// The files as they are, as a git tree. The worktree and its index are not touched.
-export function treeOf(cwd) {
+// The files as they are, as a git tree. The worktree and its index are not touched. `indice` (a photo's):
+// start from what was tracked then, so that a later `git add -f` does not bring ignored files in.
+export function treeOf(cwd, indice = null) {
   return withIndex(cwd, (run, file) => {
     // From a copy of the real index: git already knows which files did not change.
     const index = resolve(cwd, git(cwd, ["rev-parse", "--git-path", "index"]));
@@ -43,27 +44,88 @@ export function treeOf(cwd) {
     // the same second, so it keeps the original's date, a little earlier.
     const date = Math.floor(statSync(index).mtimeMs / 1000) - 1;
     utimesSync(file, date, date);
+    if (indice) run(["read-tree", "--reset", indice]);
     run(["add", "-A"]);
     return run(["write-tree"]).toString("utf8").trim();
   });
 }
 
 const branchOf = (cwd) => git(cwd, ["branch", "--show-current"]);
-export const photoOf = (cwd) => ({ arbol: treeOf(cwd), indice: git(cwd, ["write-tree"]), head: git(cwd, ["rev-parse", "HEAD"]), rama: branchOf(cwd) });
 
-// A repo created inside the worktree: git lists it as a folder, and cannot take a photo of it.
-const nestedRepos = (cwd) => listUntrackedPaths(cwd).filter((p) => p.endsWith("/"));
+// Ignored files (`.env`, `node_modules/`) are in no tree: nothing could bring them back, so the photo lists
+// them and undoing never deletes them. A folder a rule ignores is one entry, ending in "/".
+function ignoredIn(cwd) {
+  const found = [];
+  let pending = splitNullPaths(gitBuf(cwd, ["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"], 60000));
+  while (pending.length) {
+    const byRule = matchedByRule(cwd, pending);
+    found.push(...pending.filter((p) => byRule.has(p)));
+    // Git also gives as one a folder that only happens to hold ignored files: a new file there is not ignored.
+    pending = pending
+      .filter((p) => !byRule.has(p) && p.endsWith("/"))
+      .flatMap((p) => readdirSync(join(cwd, p), { withFileTypes: true }).map((e) => `${p}${e.name}${e.isDirectory() ? "/" : ""}`));
+  }
+  return found;
+}
+function matchedByRule(cwd, paths) {
+  try {
+    return new Set(splitNullPaths(execFileSync("git", ["check-ignore", "-z", "--stdin"], { cwd, input: `${paths.join("\0")}\0`, timeout: 60000, maxBuffer: 50 * 1024 * 1024, stdio: ["pipe", "pipe", "pipe"] })));
+  } catch (err) {
+    if (err?.status === 1) return new Set(); // none
+    throw err;
+  }
+}
+const wasIgnored = (photo) => {
+  const all = new Set(photo.ignorados);
+  return (p) => all.has(p) || p.split("/").some((_, i, parts) => i > 0 && all.has(`${parts.slice(0, i).join("/")}/`));
+};
 
-// Only the index: an agent that ran `git add` leaves it as it was.
-export const restoreIndex = (cwd, photo) => void git(cwd, ["read-tree", photo.indice]);
+// Every `.git` below the root (a repo, a submodule, a linked worktree), wherever it is: git does not list
+// one inside a folder it already tracks.
+function gitEntries(cwd, ignorados) {
+  const skip = new Set(ignorados);
+  const found = [];
+  const walk = (rel) => {
+    for (const e of readdirSync(join(cwd, rel), { withFileTypes: true })) {
+      const p = `${rel}${e.name}`;
+      if (e.name === ".git") rel && found.push(p);
+      else if (e.isDirectory() && !skip.has(`${p}/`)) walk(`${p}/`);
+    }
+  };
+  walk("");
+  return found;
+}
+const newRepos = (cwd, photo) => gitEntries(cwd, photo.ignorados).filter((p) => !photo.repos.includes(p));
+
+export function photoOf(cwd) {
+  const ignorados = ignoredIn(cwd);
+  return { arbol: treeOf(cwd), indice: git(cwd, ["write-tree"]), head: git(cwd, ["rev-parse", "HEAD"]), rama: branchOf(cwd), ignorados, repos: gitEntries(cwd, ignorados) };
+}
+
+const restoreIndex = (cwd, photo) => void git(cwd, ["read-tree", "--reset", photo.indice]);
+
+// The index of a cleanup that stays: as the Taller left it, except for the files it changed. Those go in as
+// they are now, or one the Taller had staged and the cleanup removed would still count as part of the change.
+export function settleIndex(cwd, photo, files) {
+  restoreIndex(cwd, photo);
+  if (files.length) execFileSync("git", ["update-index", "--add", "--remove", "-z", "--stdin"], { cwd, input: `${files.join("\0")}\0`, timeout: 60000, stdio: ["pipe", "pipe", "pipe"] });
+}
 
 const changedBetween = (cwd, a, b) => splitNullPaths(gitBuf(cwd, ["diff-tree", "-r", "--name-only", "-z", "--no-renames", a, b], 30000));
 
-// Files, index, branch and HEAD back to the photo: also what an agent created, deleted, staged, committed
-// or checked out. A branch it created is left alone: nothing uses it.
+function changedSince(cwd, photo) {
+  const ignored = wasIgnored(photo);
+  return changedBetween(cwd, photo.arbol, treeOf(cwd, photo.indice)).filter((p) => !ignored(p));
+}
+
+// Files, index, branch and HEAD back to the photo: also what an agent created, deleted, staged, committed,
+// checked out or left half merged. It deletes single files that were not there, never a folder. A branch it
+// created is left alone: nothing uses it.
 export function restorePhoto(cwd, photo) {
-  for (const p of nestedRepos(cwd)) rmSync(join(cwd, p), { recursive: true, force: true });
-  const changed = changedBetween(cwd, photo.arbol, treeOf(cwd));
+  dropGitOperation(cwd);
+  // Only what makes it a repo: its files are then like any other.
+  for (const p of newRepos(cwd, photo)) rmSync(join(cwd, p), { recursive: true, force: true });
+  const changed = changedSince(cwd, photo);
   const branch = `refs/heads/${photo.rama}`;
   if (gitTry(cwd, ["rev-parse", branch]).stdout !== photo.head) git(cwd, ["update-ref", branch, photo.head]);
   if (branchOf(cwd) !== photo.rama) git(cwd, ["symbolic-ref", "HEAD", branch]);
@@ -72,12 +134,12 @@ export function restorePhoto(cwd, photo) {
     withIndex(cwd, (run) => {
       run(["read-tree", photo.arbol]);
       const there = new Set(splitNullPaths(run(["ls-files", "-z"])));
-      for (const p of changed) if (!there.has(p)) rmSync(join(cwd, p), { recursive: true, force: true });
+      for (const p of changed) if (!there.has(p)) rmSync(join(cwd, p), { force: true });
       const back = changed.filter((p) => there.has(p));
       if (back.length) run(["checkout-index", "-f", "-z", "--stdin"], `${back.join("\0")}\0`);
     });
   }
-  const now = treeOf(cwd);
+  const now = treeOf(cwd, photo.indice);
   if (now !== photo.arbol) throw new Error(`No se pudo deshacer la limpieza (${changedBetween(cwd, photo.arbol, now).slice(0, 5).join(", ")}).`);
 }
 
@@ -97,8 +159,10 @@ export function churn(cwd, base, tree, only = null) {
 // --- what it may touch, and what it may leave ----------------------------------------------------------
 
 // Tests and their helpers, in any language, by name or by folder.
-const TEST_RE = /(?:^|\/)(?:__tests__|tests?|specs?|testing|__mocks__|fixtures)\/|(?:_test|_spec|\.test|\.spec)\.\w+$|(?:^|\/)test_[^/]+$|(?:Tests?|Spec)\.(?:java|kt|cs|swift|php)$/;
-const isTest = (p) => TEST_FILE_RE.test(p) || TEST_RE.test(p);
+const TEST_RE = /(?:^|\/)(?:__tests__|tests?|specs?|testing|__mocks__|fixtures)\/|(?:_test|_spec|\.test|\.spec)\.\w+$|(?:^|\/)(?:test_[^/]+|conftest\.py)$/i;
+// Their capital letter is what tells `AuthTest.kt` from `Latest.kt`.
+const TEST_CLASS_RE = /(?:Tests?|Spec)\.(?:java|kt|cs|swift|php)$/;
+const isTest = (p) => TEST_FILE_RE.test(p) || TEST_RE.test(p) || TEST_CLASS_RE.test(p);
 
 // Code the change touches. Not its tests (a "simpler" test can stop testing), nor files a judge approved
 // during the run for an exact edit.
@@ -121,20 +185,20 @@ export function cleanupProblem(cwd, { diffBase, foto, archivos, answered }) {
   if (!answered) return "el agente no terminó";
   if (branchOf(cwd) !== foto.rama) return "cambió de rama";
   if (git(cwd, ["rev-parse", "HEAD"]) !== foto.head) return "hizo un commit";
-  if (nestedRepos(cwd).length) return "creó un repositorio dentro del worktree";
-  const now = treeOf(cwd);
+  if (newRepos(cwd, foto).length) return "creó un repositorio dentro del worktree";
+  const now = treeOf(cwd, foto.indice);
   const own = new Set(archivos);
-  const outside = changedBetween(cwd, foto.arbol, now).filter((p) => !own.has(p));
+  const outside = changedSince(cwd, foto).filter((p) => !own.has(p));
   if (outside.length) return `tocó archivos que no le tocaban: ${outside.slice(0, 5).join(", ")}`;
   const before = churn(cwd, diffBase, foto.arbol).total;
   const after = churn(cwd, diffBase, now).total;
   return after > before ? `hizo crecer el cambio (de ${before} a ${after} líneas)` : null;
 }
 
-// What it touched, for the record. A nested repo has no photo: only its folder.
+// What it touched, for the record. A tree cannot tell a new repo's files: only the repo.
 export const cleanedFiles = (cwd, foto) => {
-  const nested = nestedRepos(cwd);
-  return nested.length ? nested : changedBetween(cwd, foto.arbol, treeOf(cwd));
+  const repos = newRepos(cwd, foto);
+  return repos.length ? repos : changedSince(cwd, foto);
 };
 
 export function buildCleanupPrompt({ task, checkout, diffBase, archivos }) {

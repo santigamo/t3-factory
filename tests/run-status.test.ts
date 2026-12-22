@@ -43,7 +43,9 @@ describe("where a run is", () => {
     ["decidir-hallazgos", "review", "hallazgos-pendientes.json", { hallazgos: [{ id: "H1", titulo: "BAD" }] }, { id: "H1", pregunta: "BAD" }, "root:decidir-hallazgos:c", "sección 4c "],
   ])("%s asks a person: what, where to answer and with which file", (wait, workflow, file, content, item, signalId, section) => {
     writeArtifact("root", file, content as any);
-    const s: any = runStatus("root", shower({ root: root("waiting", [workflow, "c"]), c: { run: run("c", workflow, "waiting"), steps: [step(wait, "running", "wait")] } }));
+    const asking = (status: string): any => runStatus("root", shower({ root: root("waiting", [workflow, "c"]), c: { run: run("c", workflow, "waiting"), steps: [step(wait, status, "wait")] } }));
+    const s = asking("running");
+    expect(asking("waiting").estado).toBe("espera_persona");
     expect(s).toMatchObject({ estado: "espera_persona", atencion: true, clave: `pregunta:c:${wait}`, paso: wait, pregunta: { wait, run: "c", signalId, dudas: [item] } });
     expect(s.pregunta.archivos).toEqual([path.join(home, "factory-runs/root/artifacts", file)]);
     expect(s.siguiente).toContain(section);
