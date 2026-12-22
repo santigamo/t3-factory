@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { git, gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
-import { appendEventOnce, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
+import { appendEventOnce, keepArtifact, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
 import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, settleIndex, restorePhoto } from "./cleanup.ts";
@@ -106,8 +106,11 @@ export function defineValidationWorkflow(ctx) {
       yield* title(`Pruebas [local]: ${ticket}${iteration > 1 ? ` (iter ${iteration})` : ""}`);
       yield* tags(["factory", "validation", `R${politica.riskLevel}`]);
 
-      // The diff as it is now, checked against the plan, with its patch and report on disk.
+      const attempt = payload.attempt ?? 1;
+      // The diff as it is now, checked against the plan, with its patch and report on disk. The names always
+      // have the latest; what the first pass saw stays next to it.
       const takeDiff = () => {
+        if (attempt > 1) for (const name of ["changes.patch", "diff.json"]) keepArtifact(rootRunId, scopedArtifactPath(name, { iteration }), scopedArtifactPath(`a1-${name}`, { iteration }));
         const result = verifyDiff(implementation.checkout, politica, implementation.worker, { diffBase, expectedHead });
         const { patch, warnings: patchWarnings } = capturePatch(implementation.checkout.path, diffBase, result.untrackedPaths);
         result.warnings.push(...patchWarnings);
@@ -144,7 +147,6 @@ export function defineValidationWorkflow(ctx) {
 
       // 3a'. Limpieza, once, on the change as the Taller first left it: never on a fix (of a check or of the
       // review), which must stay as small as what it fixes.
-      const attempt = payload.attempt ?? 1;
       const cwd = implementation.checkout.path;
       const limpiezaPath = scopedArtifactPath("limpieza.json", { iteration });
       let limpieza = null;
@@ -266,6 +268,7 @@ export function defineValidationWorkflow(ctx) {
           iteration,
           ...(attempt > 1 ? { attempt } : {}),
           ok: checks.ok,
+          ...(checks.sinLimpieza ? { sinLimpieza: checks.sinLimpieza.command } : {}),
           commands: checks.results.map((r) => ({
             command: r.command,
             ok: r.ok,

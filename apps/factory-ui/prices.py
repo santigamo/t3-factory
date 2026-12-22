@@ -10,7 +10,9 @@ from __future__ import annotations
 
 import fcntl
 import json
+import math
 import os
+import re
 import tempfile
 import threading
 import time
@@ -108,13 +110,13 @@ def merge_history(models: dict[str, Any], fresh: dict[str, dict[str, Any]], day:
 def clean_history(models: Any) -> dict[str, list[dict[str, Any]]]:
     """What is usable of a saved file: a damaged model is dropped, not the page or the rest."""
     out = {}
-    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and v >= 0
+    number = lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v) and v >= 0
     for name, prices in models.items() if isinstance(models, dict) else []:
         good = [
             p
             for p in (prices if isinstance(prices, list) else [])
             if isinstance(p, dict) and p.get("fresh") and p.get("output") and all(number(p[k]) for k in FIELDS.values() if k in p)
-            and isinstance(p.get("from", ""), str)
+            and ("from" not in p or re.fullmatch(r"\d{4}-\d{2}-\d{2}", str(p["from"])))
         ]
         if good:
             out[name] = good

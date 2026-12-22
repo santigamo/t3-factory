@@ -130,7 +130,7 @@ class Keeping(unittest.TestCase):
     def test_a_damaged_model_is_dropped_and_the_rest_goes_on(self):
         self.path.parent.mkdir(parents=True)
         good = {"fresh": 2, "output": 4}
-        self.path.write_text(json.dumps({"models": {"m": good, "ok": [good, {**good, "from": "2026-01-01"}], "n": [None, {"fresh": "2", "output": 4}, {**good, "from": 3}], "e": []}}))
+        self.path.write_text(json.dumps({"models": {"m": good, "ok": [good, {**good, "from": "2026-01-01"}], "n": [None, {"fresh": "2", "output": 4}, {**good, "from": 3}, {**good, "from": "zz"}, {**good, "read": float("inf")}], "e": []}}))
         self.assertEqual(self.prices().saved()["models"], {"ok": [good, {**good, "from": "2026-01-01"}]})
         self.assertEqual(self.ask(self.prices())["models"]["m"], [PRICE])
         for junk in ("[]", '{"models": []}', "null"):

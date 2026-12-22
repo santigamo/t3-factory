@@ -9,7 +9,7 @@ function prBlock(pr) {
     "DESCRIPCIÓN DEL PR (se escribió con el plan, antes de implementar):\n" +
     `${JSON.stringify({ resumen, ...(secciones?.length ? { secciones } : {}) }, null, 1)}\n` +
     "Al terminar, compárala con lo que has hecho de verdad:\n" +
-    `- Si algo ya no es cierto (un enfoque que cambiaste, una cifra, cuántas veces probaste algo), devuelve en \`pr\` solo lo que hay que corregir, entero y en su mismo idioma: \`resumen\` (máximo ${PR_SUMMARY_MAX_CHARS} caracteres)${secciones?.length ? ` y \`secciones\`, cada una con su \`titulo\` exacto y su \`texto\` (máximo ${PR_SECTION_MAX_CHARS} caracteres, sin encabezados)` : ""}. Si todo sigue siendo cierto, no devuelvas \`pr\`.\n` +
+    `- Si algo ya no es cierto (un enfoque que cambiaste, una cifra, cuántas veces probaste algo, o algo que se anuncia como previsto y ya está hecho), devuelve en \`pr\` solo lo que hay que corregir, entero y en su mismo idioma: \`resumen\` (máximo ${PR_SUMMARY_MAX_CHARS} caracteres)${secciones?.length ? ` y \`secciones\`, cada una con su \`titulo\` exacto y su \`texto\` (máximo ${PR_SECTION_MAX_CHARS} caracteres, sin encabezados)` : ""}. Si todo sigue siendo cierto, no devuelvas \`pr\`.\n` +
     "- En `desvios`, cada punto en que te apartaste del plan, de un default o de una nota del Tech Lead: `plan` (qué decía), `hecho` (qué hiciste) y `motivo`, una frase cada uno y en ese mismo idioma. Sin desvíos, `[]`.\n" +
     (secciones?.length
       ? "- Se publica tal cual: nada de rutas de esta máquina, secretos ni datos de clientes.\n\n"

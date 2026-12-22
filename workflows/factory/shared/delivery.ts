@@ -5,7 +5,7 @@ import { describeFindings, textFindings } from "./publish-guard.ts";
 
 const MAX_DEVIATIONS = 10;
 const MAX_TESTS = 12;
-const HIDDEN = "[no se muestra: puede llevar un dato sensible]";
+export const HIDDEN = "[no se muestra: puede llevar un dato sensible]";
 // Looked at whole, and only then cut: half a secret no longer looks like one.
 const clean = (t, max) => {
   const whole = String(t ?? "").replace(/\s+/g, " ").trim();
@@ -68,6 +68,26 @@ export function deliveryBlocks({ desvios = [], pruebas = [] }) {
     desvios: desvios.length ? `**Changed from the plan**\n\n${[list(changes), hidden ? `- ${hidden} more, not shown here` : ""].filter(Boolean).join("\n")}` : "",
     pruebas: tests.some(Boolean) ? `Run by the implementer:\n\n${list(tests)}` : "",
   };
+}
+
+// The Taller's report when it worked in several turns (it asked for more files and went on): the last one rules,
+// but what the earlier ones ran, changed from the plan or corrected is not lost.
+export function mergeReports(prev, next) {
+  const sections = new Map([...(prev?.pr?.secciones || []), ...(next?.pr?.secciones || [])].map((s) => [String(s.titulo).trim(), s]));
+  const pr = { ...prev?.pr, ...next?.pr, ...(sections.size ? { secciones: [...sections.values()] } : {}) };
+  const desvios = [...(prev?.desvios || []), ...(next?.desvios || [])];
+  return {
+    ...next,
+    pruebasEjecutadas: [...new Set([...(prev?.pruebasEjecutadas || []), ...(next?.pruebasEjecutadas || [])])],
+    ...(desvios.length ? { desvios } : {}),
+    ...(Object.keys(pr).length ? { pr } : {}),
+  };
+}
+
+// For a text a person still has to read: whole if it fits, and cut only where that cannot leave half a secret.
+export function cutSafely(t, max) {
+  const whole = String(t ?? "").trim();
+  return whole.length > max && textFindings(whole, "", { prose: true }).length ? HIDDEN : whole.slice(0, max);
 }
 
 // The text to publish. Pieces that are fine alone can look like a secret together, and what the Taller added must

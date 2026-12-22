@@ -4,7 +4,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { costOf, fmtCost, priceOf, setPrices, statsOf, turnCost } from "../apps/factory-ui/src/lib/cost.js";
 import { modelName } from "../apps/factory-ui/src/lib/format.js";
-import { buildRunTrace, displaySteps, earlierPasses, modelLabel, runStats, stepElapsedMs, stepOutcome, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
+import { artifactLabel, artifactsForStep, buildRunTrace, displaySteps, earlierPasses, modelLabel, runStats, stepElapsedMs, stepOutcome, stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
 import { STEP_GROUPS, stepGroup, stepLabel } from "../apps/factory-ui/src/lib/runList.js";
 
 const topology = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "../workflows/factory/topology.json"), "utf8"));
@@ -296,7 +296,13 @@ describe("the run's table", () => {
     expect(stats.total!.cost!.usd).toBeCloseTo(sum);
     expect(stats.total!.turns).toBe(7);
     expect(stats.total!.cost!.floor).toBe(true);
-    for (const s of trace.stages) expect(s.cost).toEqual(stats.stages.find((x: any) => x.id === s.id)?.cost ?? null);
+    // The page's line is about the pass it shows, like its time; the statistics add them all up.
+    const line = (id: string) => trace.stages.find((s: any) => s.id === id)!.cost;
+    expect(line("preflight")).toEqual(stats.stages[0].cost);
+    expect(line("implementation")).toBeNull();
+    const before = earlierPasses(run, topology).map((p: any) => p.trace.stages[0]);
+    expect(before.map((s: any) => [s.id, s.cost?.usd > 0])).toEqual([["implementation", true], ["review", true]]);
+    expect(before[0].cost).toEqual(costOf([turn(), turn()]));
     // Going back to the Taller hides the review that asked for it, not what it cost.
     expect(trace.stages.some((s: any) => s.id === "review")).toBe(false);
   });
@@ -333,7 +339,19 @@ describe("the run's table", () => {
     const c = (childRunId: string, ok: boolean) => ({ ...step("checks", { ok, results: [{ ok, command: "bun test" }] }), childRunId });
     const fixed = runOf([w("i", { estado: "implementado" }), c("v", false), w("i2", { estado: "implementado" }), c("v2", true)], fix);
     expect(named(fixed).map((x: any) => x[0])).toEqual(["02 Taller, primera pasada", "03 Pruebas, primera pasada"]);
-    expect(earlierPasses(fixed, topology)[1].trace.stages[0].steps[0].status).toBe("failed");
+    const firstChecks = earlierPasses(fixed, topology)[1].trace.stages[0].steps[0];
+    expect([firstChecks.status, firstChecks.overwritten]).toEqual(["failed", true]);
+    expect(earlierPasses(failedBack, topology)[0].trace.stages[0].steps[0].overwritten).toBe(false);
+    // A second pass of the round back writes in its own folder: the first round's files are still its own.
+    const later = [...back.map((c) => ({ ...c, status: "completed" })), child("v2", "validation", { parentWait: "validation-r2", startedAt: at(300) }), child("i3", "implementation", { parentWait: "implementation-fix-r2", startedAt: at(400) }), child("v3", "validation", { parentWait: "validation-fix-r2", startedAt: at(500) })];
+    const both = runOf([...["i", "i2", "i3"].map((id) => w(id, { estado: "implementado" })), ...["v", "v2", "v3"].map((id) => c(id, true))], later);
+    expect(earlierPasses(both, topology).map((p: any) => [p.key, p.trace.stages[0].steps[0].overwritten])).toEqual([["i", false], ["v", false], ["i2", true], ["v2", true]]);
+    // The second pass wrote its diff over the first one's: only its own copy is offered.
+    const files = (...n: string[]) => n.map((p) => ({ path: `artifacts/${p}` }));
+    expect(artifactsForStep("verify-diff", files("changes.patch", "a1-changes.patch"), true)).toEqual(["artifacts/a1-changes.patch"]);
+    expect(artifactsForStep("verify-diff", files("changes.patch"), true)).toEqual([]);
+    expect(artifactsForStep("verify-diff", files("changes.patch", "a1-changes.patch"))).toEqual(["artifacts/changes.patch"]);
+    expect(artifactLabel("artifacts/a1-changes.patch")).toBe("Ver diff, primera pasada");
     expect(earlierPasses(runOf(pre(), [child("p", "pre-check")]), topology)).toEqual([]);
   });
   test("a stage opened on its own has its numbers too", () => {

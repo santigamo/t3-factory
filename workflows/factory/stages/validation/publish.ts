@@ -4,7 +4,7 @@
 // are reused. Repo hooks never run here: the repo's own checks already ran in `checks`, and hooks
 // (beads, husky, lefthook) may mutate the tree, prompt or take minutes.
 import { execFileSync } from "node:child_process";
-import { deliveryBlocks } from "../../shared/delivery.ts";
+import { deliveryBlocks, HIDDEN } from "../../shared/delivery.ts";
 import { buildTemplateBody } from "../../shared/pr-template.ts";
 import { createHash } from "node:crypto";
 import { rmSync } from "node:fs";
@@ -249,7 +249,7 @@ export function buildPrBody({ summary, changedPaths, checks, negativeTestStatus,
     const entero = String(e.motivo || "").replace(/\s+/g, " ").trim();
     const motivo = entero.slice(0, 300);
     // A reason with a local path or a secret is left out: it must not stop the whole PR (final.json has it).
-    const publicable = conMotivo && motivo && textFindings(entero, "", { prose: true }).length === 0;
+    const publicable = conMotivo && motivo && !entero.includes(HIDDEN) && textFindings(entero, "", { prose: true }).length === 0;
     return `- \`${e.path}\` (approved by ${by[e.por]})${publicable ? `: ${motivo}` : ""}`;
   });
   const widenedBlock = widened.length ? `**Added to the plan during the work**\n\n${widened.join("\n")}` : "";

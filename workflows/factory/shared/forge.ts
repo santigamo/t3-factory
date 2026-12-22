@@ -74,7 +74,7 @@ export function detectOpenPrConflicts({ projectDir, allowedPaths, excludePrNumbe
         draft: pr.isDraft === true,
         updatedAt: typeof pr.updatedAt === "string" ? pr.updatedAt : null,
         // Its branch lives in another repo: nothing here can start from it.
-        ...(pr.isCrossRepository === true ? { fork: true } : {}),
+        ...(typeof pr.isCrossRepository === "boolean" ? { fork: pr.isCrossRepository } : {}),
         ...(files.length >= PR_FILES_MAX ? { cortado: true } : {}),
       });
     }

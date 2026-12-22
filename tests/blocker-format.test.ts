@@ -98,6 +98,12 @@ describe("what the review form asks", () => {
     expect(ids()).toEqual([good.id, "pr-conflict"]);
     expect(ids(null)).toEqual([good.id, "pr-conflict"]);
   });
+  test("a question is not lost when T3 cut the step it came from", () => {
+    const asked = [{ ...good, id: "b9" }, { id: "pr-conflict", pregunta: "P?", opciones: ["E"], efectos: ["1"], optionIds: [{ id: "enqueue", label: "E" }], recomendada: "E" }];
+    const list = normalizeBloqueantes(null, null, asked);
+    expect(list.map((b: any) => [b.id, b.pregunta, b.opciones])).toEqual([["b9", good.pregunta, good.opciones], ["pr-conflict", "P?", ["E"]]]);
+    expect(list[0].optionIds).toBeUndefined();
+  });
   test("the options about another PR are the ones the run takes", () => {
     const optionIds = [{ id: "enqueue", label: "E" }, { id: "parallel", label: "P" }];
     const [b] = normalizeBloqueantes({ bloqueantes: [] }, conflict, [{ id: "pr-conflict", optionIds, opciones: ["E", "P"], efectos: ["1", "2"], contexto: "C" }]);

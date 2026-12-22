@@ -144,6 +144,9 @@ class Usage(unittest.TestCase):
         self.assertIsNone(m["inputTokens"])
         self.assertIsNone(m["outputTokens"])
         self.assertEqual(m["usageStatus"], "unavailable")
+        db.turn("th2", "r2", 1, 1, ttu={"usageStatus": "unavailable", "inputTokens": 0, "cachedInputTokens": 0, "outputTokens": 0, "reasoningTokens": 0})
+        t = db.metrics([step("a", "th2", 0, 10, turn_id="r2")])[("wf", "a")]["turnsDetail"][0]
+        self.assertEqual([t[k] for k in ("inputTokens", "cachedInputTokens", "outputTokens", "reasoningTokens")], [None] * 4)
 
     def test_mixed_usage_is_partial(self):
         db = Db()
@@ -565,6 +568,12 @@ class PausedSummary(unittest.TestCase):
                 out = server.fill_frozen_metrics(run)
                 self.assertEqual([s["metrics"] for s in out["childSteps"]], [kept, None, None, live])
                 self.assertEqual(out["children"][0]["steps"][0]["metrics"], kept)
+                # The list too: what nobody kept is said, not left out.
+                used = lambda steps: (lambda u: (u["inputTokens"], u["usageIncomplete"]))(server.usage_from_steps(steps))
+                full = {"turnsDetail": [{"inputTokens": 100, "status": "completed"}], "usageStatus": "complete"}
+                self.assertEqual(used([step("a", metrics=full)]), (100, False))
+                self.assertEqual(used([step("a", metrics=full), step("gone")]), (100, True))
+                self.assertEqual(used([step("a", metrics=full), step("now", status="running"), step("never", hasThread=False)]), (100, False))
                 # What the review asks, as the run wrote it.
                 self.assertIsNone(server.asked_blockers({"rootRunId": "root1"}, "child"))
                 (art / "blockers.json").write_text(json.dumps([{"id": "b1"}, 3, {"x": 1}]))
@@ -590,6 +599,24 @@ class PausedSummary(unittest.TestCase):
         self.assertEqual(ask({})[:2], (2, ["b1", "pr-conflict"]))
         self.assertEqual(ask({"asked": [{"id": "b1"}]})[:2], (1, ["b1"]))
         self.assertEqual(ask({"asked": [{"id": "pr-conflict", "opciones": ["x", "y"]}]}), (1, ["pr-conflict"], ["x", "y"]))
+        # T3 cut the step it came from: the question is still there.
+        steps[:] = steps[:1]
+        self.assertEqual(ask({"asked": [{"id": "pr-conflict", "opciones": ["x"]}]}), (1, ["pr-conflict"], ["x"]))
+
+    def test_rebuilt_checks_say_the_cleanup_was_undone(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            old, server.FACTORY_RUNS_DIR = server.FACTORY_RUNS_DIR, pathlib.Path(tmp)
+            try:
+                (pathlib.Path(tmp) / "root1").mkdir()
+                ev = {"event": "validation.checks", "eventKey": "c:validation.checks", "ok": True, "commands": []}
+                write = lambda e: (pathlib.Path(tmp) / "root1" / "events.jsonl").write_text(json.dumps(e) + "\n")
+                write({**ev, "sinLimpieza": "bun test"})
+                self.assertEqual(server._checks_from_events("root1", "c")["sinLimpieza"], {"command": "bun test"})
+                write(ev)
+                self.assertNotIn("sinLimpieza", server._checks_from_events("root1", "c"))
+            finally:
+                server.FACTORY_RUNS_DIR = old
 
     def test_check_logs_by_pass_prefer_the_retry(self):
         m = server.CHECK_LOG_RE.match("artifacts/checks/a2-3-check-retry.log")

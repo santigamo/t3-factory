@@ -176,12 +176,19 @@ describe("a decision that came with the launch", () => {
     const both = { status: "conflict", conflicts: [{ number: 1 }, { number: 2 }] };
     const stack = [{ id: "pr-conflict", prs: [1, 2], opcion: "stack" }];
     expect(decidedAtLaunch(stack, both)).toEqual([]);
-    expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1 }] })).toMatchObject([{ optionId: "stack", nota: "" }]);
+    expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1, fork: false }] })).toMatchObject([{ optionId: "stack", nota: "" }]);
+    // Where its branch lives is not known.
+    expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1 }] })).toEqual([]);
     expect(decidedAtLaunch(stack, { status: "conflict", conflicts: [{ number: 1, fork: true }] })).toEqual([]);
     expect(decidedAtLaunch(undefined, both)).toEqual([]);
     const c = check({ prs: [pr({ isCrossRepository: true })], policy: {}, previas: [{ ...previas[0], opcion: "stack" }] });
     await c.go();
     expect(c.ran).toContain("revision-humana");
+  });
+  test("a PR of this repo can be stacked on when it was said", async () => {
+    const c = check({ prs: [pr({ isCrossRepository: false })], policy: {}, previas: [{ ...previas[0], opcion: "stack" }] });
+    expect((await c.go()).politica.baseBranch).toBe("feat/old");
+    expect(c.ran).not.toContain("revision-humana");
   });
   test("the last word about each PR counts, and two that do not agree are asked", () => {
     const both = { status: "conflict", conflicts: [{ number: 7 }, { number: 198 }] };
@@ -254,6 +261,12 @@ describe("a parked PR on the same files", () => {
   test("a live PR's other files still need a person to open", async () => {
     const out = await check({ prs: [pr({ isDraft: false })] }).go();
     expect(out.politica.hardStayClearPaths).toEqual(["src/shared.ts"]);
+  });
+
+  test("what an older version found is asked, as that version did, whatever the policy says now", () => {
+    const old = { status: "conflict", conflicts: [{ number: 1, title: "t", branch: "b", overlappingPaths: ["a.ts"], otherPaths: [] }] };
+    expect(settledByAdvisor({ veredicto: "implementar", bloqueantes: [{ id: "pr-conflict" }], conflictosPr: old, asesorias: [{ ...advice(), ok: true }] })).toBeNull();
+    expect(decidedAtLaunch(undefined, old)).toEqual([]);
   });
 
   test("an opinion that is not the advisor's own settles nothing, whatever it says", () => {

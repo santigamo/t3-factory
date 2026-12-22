@@ -421,8 +421,8 @@ export function buildRunTrace(run, topology) {
     visible = visible.filter((s, i) => s.live || s.status === "waiting" || i > lastRan);
     return {
       id: stage.id,
-      // Every pass, not only the one shown.
-      cost: costOf(rowsOfStage(run, stage.id).flatMap((r) => r.turns)),
+      // Of the pass shown, like its time: the others have their own line, and the statistics add them up.
+      cost: costOf(rowsOfStage(run, stage.id, child?.runId).flatMap((r) => r.turns)),
       label: STAGE_LABEL[stage.id] || stage.label,
       status,
       steps: visible,
@@ -466,7 +466,9 @@ export function earlierPasses(run, topology) {
       const stage = trace.stages.find((s) => s.id === id);
       if (!stage?.steps.length) return null;
       const round = isRework(c) ? first + 1 : first;
-      const steps = stage.steps.map((s) => ({ ...s, pass: isCheckFix(c) ? 2 : 1, round: reworkOf(run) ? round : null }));
+      // A second pass of the same round wrote its files over this one's.
+      const overwritten = !isCheckFix(c) && (run.children || []).some((x) => x.workflow === c.workflow && isCheckFix(x) && isRework(x) === isRework(c));
+      const steps = stage.steps.map((s) => ({ ...s, pass: isCheckFix(c) ? 2 : 1, round: reworkOf(run) ? round : null, overwritten }));
       const which = isRework(c) ? (isCheckFix(c) ? "arreglo de checks de la vuelta" : "vuelta tras la inspección") : isCheckFix(c) ? "arreglo de checks" : "primera pasada";
       return { key: c.runId, trace: { stages: [{ ...stage, label: `${stage.label}, ${which}`, steps }], focusStepId: null } };
     })
@@ -579,10 +581,10 @@ function rowName(name) {
 }
 
 // Every step with an agent, one by one and in every pass: a round back and a retry cost too.
-function rowsOfStage(run, stageId) {
+function rowsOfStage(run, stageId, childRunId = null) {
   const childOf = new Map((run?.children || []).map((c) => [c.runId, c]));
   return allStepsOf(run)
-    .filter((s) => turnsOf(s).length && (STAGE_OF_CHILD[childOf.get(s.childRunId)?.workflow] || STAGE_OF_CHILD[s.group] || STAGE_OF_CHILD[run.workflow]) === stageId)
+    .filter((s) => turnsOf(s).length && (!childRunId || s.childRunId === childRunId) && (STAGE_OF_CHILD[childOf.get(s.childRunId)?.workflow] || STAGE_OF_CHILD[s.group] || STAGE_OF_CHILD[run.workflow]) === stageId)
     .sort((a, b) => (Date.parse(a.startedAt) || 0) - (Date.parse(b.startedAt) || 0))
     .map((s) => {
       const child = childOf.get(s.childRunId);
@@ -672,6 +674,7 @@ export function artifactLabel(path) {
   const { iteration, rel } = splitArtifact(path);
   const suffix = iteration > 1 ? ` · intento ${iteration}` : "";
   if (ARTIFACT_LABEL[rel]) return ARTIFACT_LABEL[rel] + suffix;
+  if (rel.startsWith("a1-") && ARTIFACT_LABEL[rel.slice(3)]) return `${ARTIFACT_LABEL[rel.slice(3)]}, primera pasada${suffix}`;
   const m = /^checks\/(a\d+-)?\d+-(.+?)(-retry)?\.log$/.exec(rel);
   if (m) return `Log de ${m[2]}${m[3] ? " (reintento)" : ""}${m[1] ? " · tras el arreglo" : ""}${suffix}`;
   return path;
@@ -686,7 +689,8 @@ function newestIteration(artifacts, test) {
   return best;
 }
 
-export function artifactsForStep(stepId, artifacts) {
+// `overwritten`: a step of a first pass whose files a second one replaced. Only its own copies (`a1-…`) are its.
+export function artifactsForStep(stepId, artifacts, overwritten = false) {
   const paths = (artifacts || []).map((a) => a.path);
   if (stepId === "checks") {
     const it = newestIteration(artifacts, (rel) => rel.startsWith("checks/"));
@@ -697,7 +701,8 @@ export function artifactsForStep(stepId, artifacts) {
   }
   const out = [];
   // Every round of a scope widening shares its files.
-  for (const name of STEP_ARTIFACTS[stepId] || STEP_ARTIFACTS[stepId.replace(/-\d$/, "")] || []) {
+  for (const last of STEP_ARTIFACTS[stepId] || STEP_ARTIFACTS[stepId.replace(/-\d$/, "")] || []) {
+    const name = overwritten && stepId === "verify-diff" ? `a1-${last}` : last;
     const it = newestIteration(artifacts, (rel) => rel === name);
     const hit = paths.find((p) => {
       const { iteration, rel } = splitArtifact(p);

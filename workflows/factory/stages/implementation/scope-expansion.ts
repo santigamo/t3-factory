@@ -8,6 +8,7 @@
 // What the worker says it will do only routes the request. After every turn the real diff is measured: an
 // approval of the judge or the advisor that no longer fits what was approved is decided again on what is
 // really there. A person approves the path, as if it had been in the plan.
+import { cutSafely, mergeReports } from "../../shared/delivery.ts";
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -165,7 +166,7 @@ export function judgeRound({ peticiones = [], politica, riskRules, measure }) {
     if (verdict.via === "juez") autoUsed += 1;
     items.push({
       path: n.path,
-      motivo: String(p.motivo || "").slice(0, 600),
+      motivo: cutSafely(p.motivo, 600),
       diff: String(edited ? medida.diff : p.diff || "").slice(0, 6000),
       ...verdict,
       medida: false,
@@ -367,6 +368,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
       // Only earlier approvals were looked at again: the worker is done, unless a person left it a note.
       if (!pide && !(nota && admiteNota(pide, n))) return { res, politica };
 
+      const before = res.value;
       res = yield* agent.try(`implement-ampliado${suffix(n)}`, {
         thread: res.thread,
         timeout,
@@ -375,7 +377,7 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
       });
       if (res.outcome === "failed") return { res, politica };
       // T3 may not repeat the thread on a follow-up turn: keep the one it ran in.
-      if (!res.thread) res = { ...res, thread: first.thread };
+      res = { ...res, value: mergeReports(before, res.value), ...(res.thread ? {} : { thread: first.thread }) };
     }
   });
 }

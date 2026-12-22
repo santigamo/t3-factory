@@ -547,7 +547,7 @@ export default function StepBody({ step, run, artifacts: all, worktreeBranch, on
   const files = members.flatMap((m) => {
     // Check logs get their own buttons next to each command; without a readable result, list them here.
     const listed = m.id === "checks" && Array.isArray(m.result?.results) && m.result.results.length > 0;
-    return listed || m.status === "waiting" ? [] : artifactsForStep(m.id, artifactsOfRound(all, m.round));
+    return listed || m.status === "waiting" ? [] : artifactsForStep(m.id, artifactsOfRound(all, m.round), m.overwritten);
   });
   const readable = files.filter((p) => !p.endsWith(".json"));
   const json = files.filter((p) => p.endsWith(".json"));

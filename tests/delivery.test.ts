@@ -1,7 +1,7 @@
 // What the PR says once the work is done.
 import { describe, expect, test } from "bun:test";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
-import { deliveryBlocks, foldDelivery, initialDelivery, publishableText } from "../workflows/factory/shared/delivery.ts";
+import { cutSafely, deliveryBlocks, foldDelivery, initialDelivery, mergeReports, publishableText } from "../workflows/factory/shared/delivery.ts";
 import { textFindings } from "../workflows/factory/shared/publish-guard.ts";
 import { applyPolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildWorkerPrompt } from "../workflows/factory/stages/implementation/worker.ts";
@@ -27,6 +27,10 @@ describe("the Taller corrects the PR's text", () => {
     ["a secret", { secciones: [{ titulo: "Why", texto: `ghp_${"a".repeat(36)}` }] }, /Why.*no es publicable/],
     ["a password inside JSON", { resumen: 'it sent {"password": "hunter2hunter2"}' }, /no es publicable/],
     ["an authorization header", { resumen: "with Authorization: Bearer abc123def456ghi789" }, /no es publicable/],
+    ["an authorization header without digits", { resumen: "with Authorization: Bearer abcdefghijklmnopqrstuv" }, /no es publicable/],
+    ["a path in a Markdown link", { resumen: "see [it](x) or </Users/example/private.txt>" }, /no es publicable/],
+    ["a path after a comma or a bracket", { resumen: "a,/home/example/x [/Users/example/y]" }, /no es publicable/],
+    ["a Windows path", { resumen: "see C:\\Users\\example\\x.txt" }, /no es publicable/],
     ["a file URL of this machine", { resumen: "see file:///Users/someone/private.log" }, /no es publicable/],
     ["a heading", { secciones: [{ titulo: "Why", texto: "x\n## Mine" }] }, /encabezados/],
     ["too long", { resumen: "x".repeat(601) }, /demasiado largo/],
@@ -47,8 +51,24 @@ describe("the Taller corrects the PR's text", () => {
     expect(desvios).toBe("**Changed from the plan**\n\n- 1 more, not shown here");
     expect(pruebas).toBe("Run by the implementer:\n\n- bun test a");
   });
+  test("a reason a person has to read is whole when it fits, and never cut through a secret", () => {
+    const token = `ghp_${"a1".repeat(18)}`;
+    expect(cutSafely("  the test in /Users/someone/x.ts fixes the list ", 600)).toBe("the test in /Users/someone/x.ts fixes the list");
+    expect(cutSafely(`${" ".repeat(50)}${"x".repeat(580)} ${token}`, 600)).toStartWith("[no se muestra");
+    expect(cutSafely("y".repeat(700), 600)).toHaveLength(600);
+    const body = buildPrBody({ summary: "S", changedPaths: [], checks: { results: [] }, riskLevel: 1, rootRunId: "r", iteration: 1, secciones: PR.secciones, seccionChecks: "Validation", ampliaciones: [{ path: "a.ts", por: "asesor", motivo: cutSafely(`${"x".repeat(580)} ${token}`, 600) }] });
+    expect(body).toContain("- `a.ts` (approved by advisor)\n");
+  });
+  test("several turns of the Taller are one report", () => {
+    const first = { estado: "ampliar", resumen: "a", pruebasEjecutadas: ["t1", "t2"], desvios: [D()], pr: { resumen: "R1", secciones: [{ titulo: "Why", texto: "1" }] } };
+    expect(mergeReports(first, { estado: "implementado", resumen: "b", pruebasEjecutadas: ["t2", "t3"], pr: { secciones: [{ titulo: "Why", texto: "2" }, { titulo: "Validation", texto: "3" }] } })).toEqual({
+      estado: "implementado", resumen: "b", pruebasEjecutadas: ["t1", "t2", "t3"], desvios: [D()],
+      pr: { resumen: "R1", secciones: [{ titulo: "Why", texto: "2" }, { titulo: "Validation", texto: "3" }] },
+    });
+    expect(mergeReports({ pruebasEjecutadas: [] }, { estado: "implementado", pruebasEjecutadas: [] })).toEqual({ estado: "implementado", pruebasEjecutadas: [] });
+  });
   test("ordinary words about tokens are not secrets", () => {
-    for (const resumen of ["Refresh the token before it expires.", "Basic authentication is no longer used here.", "The bearer of a valid session keeps it."]) {
+    for (const resumen of ["Refresh the token before it expires.", "Basic authentication is no longer used here.", "The bearer of a valid session keeps it.", "Open https://example.com/home/start and /api/users/list.", "Ratio 3:1, or a:b, and HH:MM.", "src/home/index.ts and ./Users/list.ts moved."]) {
       expect(foldDelivery(initialDelivery(PR), { pr: { resumen } }).avisos).toEqual([]);
     }
   });

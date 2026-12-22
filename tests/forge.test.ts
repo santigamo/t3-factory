@@ -77,6 +77,8 @@ describe("reviewBlockers: what the human review asks", () => {
     expect(b.optionIds.map((o) => o.id)).toEqual(["enqueue", "parallel"]);
     expect([b.opciones, b.efectos.length]).toEqual([b.optionIds.map((o) => o.label), 2]);
     expect(b.efectos[1]).toContain("Las dos avanzan a la vez");
+    // Known to be from here, or a run from before the field: offered.
+    for (const c of [{ fork: false }, {}]) expect(reviewBlockers([], { status: "conflict", openPrCount: 1, conflicts: [{ number: 42, ...c, overlappingPaths: ["a.ts"] }] })[0].optionIds).toHaveLength(3);
   });
 
   test("adds the unknown-PR blocker when gh could not check, even with no Tech Lead blockers", () => {

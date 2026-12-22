@@ -633,6 +633,9 @@ def turn_metrics_for_steps(conn: sqlite3.Connection, step_rows: list[Any], stric
                 status = ttu.get("usageStatus") if isinstance(ttu.get("usageStatus"), str) else (
                     "complete" if has_usage else "pending" if running else "unavailable"
                 )
+                if status == "unavailable":
+                    # Zeros under "unavailable" are not a count.
+                    has_usage, inp, cached, outp = False, None, None, None
                 if not has_usage and running and _int(tu.get("inputTokens")) is not None:
                     # A live turn has no totals yet: show the running snapshot.
                     inp, cached, outp = _int(tu.get("inputTokens")), _int(tu.get("cachedInputTokens")), _int(tu.get("outputTokens"))
@@ -1132,6 +1135,8 @@ def usage_from_steps(steps: list[dict[str, Any]]) -> dict[str, Any] | None:
     for s in steps or []:
         m = s.get("metrics") if isinstance(s.get("metrics"), dict) else None
         if not m:
+            # An agent worked here and nobody kept its turns.
+            incomplete = incomplete or bool(s.get("hasThread") and s.get("status") != "running")
             continue
         if m.get("usageStatus") in ("unavailable", "partial"):
             incomplete = True
@@ -1185,18 +1190,41 @@ def asked_blockers(run_input: Any, run_id: str) -> list[dict[str, Any]] | None:
     return [b for b in data if isinstance(b, dict) and b.get("id")] if isinstance(data, list) else None
 
 
-def fill_frozen_metrics(run: dict[str, Any]) -> dict[str, Any]:
-    """The turns T3 no longer has, from the copy the factory froze: a step must not lose what it cost."""
-    data = _own_json(((run.get("input") or {}) if isinstance(run.get("input"), dict) else {}).get("rootRunId") or run.get("runId"), "metrics.json")
-    frozen = {
+_FROZEN_STEPS_CACHE: dict[str, tuple[float, dict[tuple[Any, Any], dict[str, Any]]]] = {}
+
+
+def _frozen_steps(root_run_id: Any) -> dict[tuple[Any, Any], dict[str, Any]]:
+    """(run, step) -> the metrics frozen in metrics.json, cached by the file's mtime (the list polls)."""
+    path = _own_artifact(root_run_id, "metrics.json")
+    try:
+        mtime = path.stat().st_mtime if path else None
+    except OSError:
+        mtime = None
+    if mtime is None:
+        return {}
+    hit = _FROZEN_STEPS_CACHE.get(root_run_id)
+    if hit and hit[0] == mtime:
+        return hit[1]
+    data = _own_json(root_run_id, "metrics.json")
+    value = {
         (s.get("runId"), s.get("name")): s["metrics"]
         for s in (data.get("steps") if isinstance(data, dict) else None) or []
         if isinstance(s, dict) and isinstance(s.get("metrics"), dict) and s["metrics"].get("turnsDetail")
     }
+    _FROZEN_STEPS_CACHE[root_run_id] = (mtime, value)
+    return value
+
+
+def fill_frozen_metrics(run: dict[str, Any]) -> dict[str, Any]:
+    """The turns T3 no longer has, from the copy the factory froze: a step must not lose what it cost."""
+    lost = lambda s: s.get("hasThread") and not s.get("metrics") and s.get("status") != "running"
+    if not any(lost(s) for s in run.get("childSteps") or run.get("steps") or []):
+        return run
+    frozen = _frozen_steps(((run.get("input") or {}) if isinstance(run.get("input"), dict) else {}).get("rootRunId") or run.get("runId"))
 
     def walk(node: dict[str, Any]) -> None:
         for s in [*(node.get("steps") or []), *(node.get("childSteps") or [])]:
-            if s.get("hasThread") and not s.get("metrics"):
+            if lost(s):
                 s["metrics"] = frozen.get((s.get("childRunId") or node.get("runId"), s.get("name")))
         for c in node.get("children") or []:
             walk(c)
@@ -1346,11 +1374,15 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
     # The questions really asked, when the run left them written.
     asked = next((w["asked"] for w in run.get("openWaits") or [] if isinstance(w.get("asked"), list)), None)
     if asked is not None:
-        by_id = {b["id"]: b for b in asked}
+        # From the file, not from the steps: T3 cuts long results and a question must not get lost.
         review_blockers = [
-            {**b, "opciones": [str(o) for o in by_id[b["id"]].get("opciones") or []]} if str(b["id"]).startswith("pr-conflict") else b
-            for b in review_blockers
-            if b["id"] in by_id
+            {
+                "id": b["id"],
+                "pregunta": str(b.get("pregunta") or "")[:400],
+                "opciones": [str(o) for o in b.get("opciones") or []],
+                "recomendada": b.get("recomendada"),
+            }
+            for b in asked
         ]
     review_advice = [
         {k: a.get(k) for k in ("blockerId", "opcionRecomendada", "ok", "sustituida", "veredicto", "confianza")}
@@ -1418,7 +1450,7 @@ def summarize_run(run: dict[str, Any]) -> dict[str, Any]:
 def load_run_summaries(workflow_filter: str | None = None) -> dict[str, Any]:
     # Metrics are cheap here (one pass over T3's turn tables) and the list shows each run's token use.
     data = load_runs(workflow_filter, include_metrics=True)
-    out: dict[str, Any] = {"runs": redact_value([summarize_run(r) for r in data.get("runs", [])]), "projects": data.get("projects", [])}
+    out: dict[str, Any] = {"runs": redact_value([summarize_run(fill_frozen_metrics(r)) for r in data.get("runs", [])]), "projects": data.get("projects", [])}
     if data.get("error"):
         out["error"] = data["error"]
     return out
@@ -1525,7 +1557,8 @@ def _checks_from_events(root_run_id: str, child_run_id: str | None) -> dict[str,
             except (ValueError, OSError):
                 pass
         results.append(item)
-    return {"ok": bool(event.get("ok")), "results": results}
+    undone = event.get("sinLimpieza")
+    return {"ok": bool(event.get("ok")), "results": results, **({"sinLimpieza": {"command": undone}} if isinstance(undone, str) else {})}
 
 
 def repair_truncated_checks(run: dict[str, Any]) -> dict[str, Any]:

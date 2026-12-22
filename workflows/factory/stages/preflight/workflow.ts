@@ -141,8 +141,8 @@ export function decidedAtLaunch(previas, conflictosPr) {
   const all = [...said.values()];
   const d = all.at(-1);
   if (!d || said.size < prs.length || all.some((x) => x.opcion !== d.opcion)) return [];
-  // Stacking is on one branch, and of this repo.
-  if (d.opcion === "stack" && (prs.length > 1 || conflictosPr.conflicts[0].fork)) return [];
+  // Stacking is on one branch, and one known to be of this repo.
+  if (d.opcion === "stack" && (prs.length > 1 || conflictosPr.conflicts[0].fork !== false)) return [];
   return [
     {
       id: d.id,

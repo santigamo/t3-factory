@@ -431,6 +431,21 @@ describe("the round trip, rule by rule", () => {
     const d = drive(r, { first: ask(LIST), turns: [() => ({ __outcome: { outcome: "failed", reason: "timeout" } })] });
     expect(d.out().res).toMatchObject({ outcome: "failed", reason: "timeout" });
   });
+  test("what each turn ran and changed adds up in the report", () => {
+    const r = repo();
+    const says = (v: any, t: string) => ({ ...v, pruebasEjecutadas: [t], desvios: [{ plan: "p", hecho: t, motivo: "m" }] });
+    const d = drive(r, { first: says(ask("a.test.ts"), "one"), turns: [() => says(ask("b.test.ts"), "two"), () => says(DONE, "three")] });
+    const v = d.out().res.value;
+    expect(v).toMatchObject({ estado: "implementado", pruebasEjecutadas: ["one", "two", "three"] });
+    expect(v.desvios.map((x: any) => x.hecho)).toEqual(["one", "two", "three"]);
+  });
+  test("a reason is never cut through a secret", () => {
+    const r = repo();
+    const req = ask("a.test.ts");
+    const motivo = `${"x".repeat(580)} ghp_${"a1".repeat(18)}`;
+    const d = drive(r, { first: { ...req, ampliaciones: req.ampliaciones.map((a: any) => ({ ...a, motivo })) }, turns: [() => DONE] });
+    expect(JSON.stringify(d.out().politica.scopeExpansions)).not.toContain("ghp_");
+  });
   test("every follow-up goes on in the worker's thread, even if T3 does not repeat it", () => {
     const r = repo();
     const d = drive(r, {

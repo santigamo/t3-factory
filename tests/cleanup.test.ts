@@ -178,6 +178,11 @@ describe("the cleanup before the checks", () => {
     const out = await t.go();
     expect(out).toMatchObject({ status: "committed_local", checks: { ok: true }, limpieza: { estado: "deshecha", archivos: [] } });
     expect(out.limpieza.motivo).toContain("needs");
+    // Said in the event too: T3 cuts long results and the page rebuilds them from here.
+    const ev = fs.readFileSync(path.join(process.env.T3_HOME!, "factory-runs/root1/events.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l)).find((e) => e.event === "validation.checks");
+    expect(ev.sinLimpieza).toContain("needs");
+    // The diff was taken several times, all of them of one pass.
+    expect(() => t.art("a1-diff.json")).toThrow();
     expect(r.g("show", "HEAD:src/a.ts")).toBe(DIRTY.trim());
     // What the publisher and the report see is the diff without it.
     expect(t.art("changes.patch")).toContain("now we add b");
@@ -288,6 +293,18 @@ describe("the cleanup before the checks", () => {
     const fix = start(repo(), tidy, { attempt: 2 });
     expect("limpieza" in (await fix.go())).toBe(false);
     expect(fix.ran).not.toContain("preparar-limpieza");
+    // Nothing before it: no copy of a first pass. After one, its diff is kept, and a replay does not replace it.
+    expect(() => fix.art("a1-changes.patch")).toThrow();
+    const two = repo({ cleanup: undefined, riskRules: [{ match: ["src/**"], structuredChecks: [{ label: "b", bin: "node", args: ["-e", "process.exit(require('fs').readFileSync('src/b.ts','utf8').includes('SECOND') ? 0 : 1)"] }] }] });
+    const pass1 = start(two, tidy);
+    expect((await pass1.go()).status).toBe("checks_failed");
+    const seen = pass1.art("changes.patch");
+    expect(() => pass1.art("a1-changes.patch")).toThrow();
+    two.write("src/b.ts", "// SECOND\nexport const z = 1;\n");
+    for (let i = 0; i < 2; i++) await start(two, tidy, { attempt: 2, pr: undefined }).go();
+    expect(pass1.art("a1-changes.patch")).toBe(seen);
+    expect(JSON.parse(pass1.art("a1-diff.json")).ok).toBe(true);
+    expect(pass1.art("changes.patch")).toContain("SECOND");
     const off = start(repo({ cleanup: undefined }), tidy);
     expect("limpieza" in (await off.go())).toBe(false);
     expect(off.ran.filter((n) => /limpieza|cleanup/.test(n))).toEqual([]);

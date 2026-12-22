@@ -5,6 +5,8 @@
 import { createHash } from "node:crypto";
 import {
   appendFileSync,
+  constants,
+  copyFileSync,
   existsSync,
   mkdirSync,
   readdirSync,
@@ -261,6 +263,18 @@ export function writeArtifact(rootRunId, relPath, content, runsRoot = getRunsRoo
     return target;
   } catch {
     return null;
+  }
+}
+
+// Keeps a copy of an artifact under another name, once: a replay never replaces it with a later one.
+export function keepArtifact(rootRunId, from, to, runsRoot = getRunsRoot()) {
+  try {
+    const base = resolve(getRunDir(rootRunId, runsRoot), "artifacts");
+    const [src, target] = [resolve(base, from), resolve(base, to)];
+    if (![src, target].every((p) => p.startsWith(`${base}${sep}`)) || !existsSync(src)) return;
+    copyFileSync(src, target, constants.COPYFILE_EXCL);
+  } catch {
+    // Already kept, or no disk: the page just does not offer it.
   }
 }
 

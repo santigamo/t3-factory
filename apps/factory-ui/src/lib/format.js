@@ -255,31 +255,30 @@ export function askedOf(run) {
 export function normalizeBloqueantes(val, conflictos, asked = null) {
   const list = bloqueantesOf(val, conflictos);
   if (!asked) return list;
-  return list.flatMap((b) => {
-    const a = asked.find((x) => x.id === b.id);
-    if (!a) return [];
-    return b.optionIds && Array.isArray(a.optionIds) ? [{ ...b, opciones: a.opciones, efectos: a.efectos, optionIds: a.optionIds, contexto: a.contexto || b.contexto }] : [b];
-  });
+  // Every question of the file, also one the steps no longer tell (T3 cuts long results).
+  return asked.map((a) => ({ ...(list.find((b) => b.id === a.id) || plainBlocker(a)), ...(Array.isArray(a.optionIds) ? { ...plainBlocker(a), optionIds: a.optionIds } : {}) }));
+}
+
+function plainBlocker(b) {
+  const opciones = Array.isArray(b.opciones) ? b.opciones : [];
+  return {
+    id: b.id,
+    pregunta: b.pregunta,
+    hoy: typeof b.hoy === "string" && b.hoy.trim() ? b.hoy : "",
+    // One plain sentence per option, only when it lines up with the options.
+    efectos: Array.isArray(b.efectos) && b.efectos.length === opciones.length ? b.efectos : null,
+    consecuencia: b.consecuenciaSiFalla || "",
+    contexto: b.contexto || "",
+    opciones,
+    recomendada: b.recomendada || null,
+    // No optionIds here: fixed options belong only to the PR blockers.
+  };
 }
 
 function bloqueantesOf(val, conflictos) {
   const list = [];
   if (val && Array.isArray(val.bloqueantes)) {
-    for (const b of val.bloqueantes) {
-      const opciones = Array.isArray(b.opciones) ? b.opciones : [];
-      list.push({
-        id: b.id,
-        pregunta: b.pregunta,
-        hoy: typeof b.hoy === "string" && b.hoy.trim() ? b.hoy : "",
-        // One plain sentence per option, only when it lines up with the options.
-        efectos: Array.isArray(b.efectos) && b.efectos.length === opciones.length ? b.efectos : null,
-        consecuencia: b.consecuenciaSiFalla || "",
-        contexto: b.contexto || "",
-        opciones,
-        recomendada: b.recomendada || null,
-        // No optionIds here: fixed options belong only to the PR blockers added below.
-      });
-    }
+    for (const b of val.bloqueantes) list.push(plainBlocker(b));
   } else if (val && Array.isArray(val.dudas)) {
     val.dudas.forEach((d, idx) => {
       if (typeof d === "string") {
