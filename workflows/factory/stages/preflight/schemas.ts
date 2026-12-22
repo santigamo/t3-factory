@@ -131,6 +131,9 @@ export function makePreflightSchemas(Schema, shared) {
     // The advisor's pick matched no option and was replaced by the Tech Lead's (not a second opinion).
     sustituida: Schema.optional(Schema.Boolean),
     opcionPropuesta: Schema.optional(Schema.String),
+    // Another model answered because the advisor did not.
+    asesor: Schema.optional(Schema.String),
+    sustituye: Schema.optional(Schema.String),
   });
 
   const BlockerAdviceListSchema = Schema.Array(BlockerAdviceRecordSchema);

@@ -1,13 +1,14 @@
 // The repo's `review` policy: which reviewers look at a PR and how the level is chosen.
+import { checkFallbacks } from "../../shared/fallback.ts";
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { BUILTIN_LENSES, isLensFile } from "./lenses.ts";
 
 const REVIEW_KEYS = new Set(["levels", "verifier", "timeout", "fixRounds", "agreedMinors", "checkMinors", "secondOpinion", "security"]);
 const LEVEL_KEYS = new Set(["match", "maxLines", "seats", "negativeTest"]);
-const SEAT_KEYS = new Set(["id", "model", "lenses", "trial"]);
+const SEAT_KEYS = new Set(["id", "model", "lenses", "trial", "fallbacks"]);
 const SECOND_KEYS = new Set(["models", "max"]);
 export const DEFAULT_SECOND_MAX = 6;
-const SECURITY_KEYS = new Set(["model", "match", "level", "lenses"]);
+const SECURITY_KEYS = new Set(["model", "match", "level", "lenses", "fallbacks"]);
 // The seat `security` adds to the panel, and who signs what the factory itself finds missing.
 export const SECURITY_SEAT = "seguridad";
 export const FACTORY_SEAT = "factory";
@@ -51,6 +52,11 @@ export function validateReview(review, source, isValidModelChoice) {
   const keys = (o, allowed, where) => {
     for (const k of Object.keys(o)) if (!allowed.has(k)) throw bad(`no admite la clave "${k}" en ${where}`);
   };
+  // Only the second opinion needs to know who makes each one.
+  const knownMakers = (models, where) => {
+    const unknown = review.secondOpinion && models.find((m) => !makerOf(m.model));
+    if (unknown) throw bad(`secondOpinion no sabe quién fabrica "${unknown.model}" (${where}): añádelo a MAKERS en stages/review/config.ts`);
+  };
   if (!plain(review)) throw bad("debe ser un objeto");
   keys(review, REVIEW_KEYS, "la raíz");
   if (!isValidModelChoice(review.verifier)) throw bad("necesita verifier (instanceId y model): quien comprueba los hallazgos en el código");
@@ -63,8 +69,7 @@ export function validateReview(review, source, isValidModelChoice) {
     if (!plain(s)) throw bad("secondOpinion debe ser un objeto");
     keys(s, SECOND_KEYS, "secondOpinion");
     if (!Array.isArray(s.models) || !s.models.length || s.models.length > 4 || !s.models.every(isValidModelChoice)) throw bad("secondOpinion.models necesita entre 1 y 4 modelos (instanceId y model)");
-    const unknown = [...s.models, review.verifier].find((m) => !makerOf(m.model));
-    if (unknown) throw bad(`secondOpinion no sabe quién fabrica "${unknown.model}": añádelo a MAKERS en stages/review/config.ts`);
+    knownMakers([...s.models, review.verifier], "secondOpinion");
     if (s.models.some((m) => makerOf(m.model) === makerOf(review.verifier.model))) throw bad("secondOpinion.models no puede tener un modelo del mismo proveedor que verifier");
     if (s.max !== undefined && (!Number.isInteger(s.max) || s.max < 1 || s.max > 24)) throw bad("secondOpinion.max debe ser un entero entre 1 y 24: hallazgos por run");
   }
@@ -75,7 +80,8 @@ export function validateReview(review, source, isValidModelChoice) {
     if (!plain(s)) throw bad("security debe ser un objeto");
     keys(s, SECURITY_KEYS, "security");
     if (!isValidModelChoice(s.model)) throw bad("security necesita model (instanceId y model)");
-    if (review.secondOpinion && !makerOf(s.model.model)) throw bad(`secondOpinion no sabe quién fabrica "${s.model.model}" (security): añádelo a MAKERS en stages/review/config.ts`);
+    checkFallbacks(s.fallbacks, s.model, "security.fallbacks", { isValidModelChoice, bad });
+    knownMakers([s.model, ...(s.fallbacks || [])], "security");
     if (s.match !== undefined && !patterns(s.match)) throw bad("security.match debe ser una lista de patrones relativos");
     if (s.level !== undefined && ![0, 1, 2].includes(s.level)) throw bad("security.level debe ser 0, 1 o 2: desde ese nivel entra siempre");
     if (s.lenses !== undefined && (!Array.isArray(s.lenses) || !s.lenses.length || !s.lenses.every(lensOk))) throw bad("security.lenses debe ser una lista de lentes");
@@ -101,7 +107,9 @@ export function validateReview(review, source, isValidModelChoice) {
       if (seat.id === FACTORY_SEAT || (review.security && seat.id === SECURITY_SEAT)) throw bad(`${where}: el id "${seat.id}" está reservado`);
       ids.add(seat.id);
       if (!isValidModelChoice(seat.model)) throw bad(`${where}: el seat "${seat.id}" necesita model (instanceId y model)`);
-      if (review.secondOpinion && !makerOf(seat.model.model)) throw bad(`secondOpinion no sabe quién fabrica "${seat.model.model}" (${where}): añádelo a MAKERS en stages/review/config.ts`);
+      checkFallbacks(seat.fallbacks, seat.model, `${where}: fallbacks del seat "${seat.id}"`, { isValidModelChoice, bad });
+      if (seat.trial && seat.fallbacks) throw bad(`${where}: el seat "${seat.id}" está a prueba (trial) y no admite fallbacks: se compararía otro modelo`);
+      knownMakers([seat.model, ...(seat.fallbacks || [])], where);
       if (seat.trial !== undefined && typeof seat.trial !== "boolean") throw bad(`${where}: trial del seat "${seat.id}" debe ser true o false`);
       if (!Array.isArray(seat.lenses) || seat.lenses.length === 0) throw bad(`${where}: el seat "${seat.id}" necesita lenses`);
       for (const l of seat.lenses) {
@@ -141,5 +149,5 @@ export function securitySeat(review, { nivel, changedPaths = [] }) {
   const hit = changedPaths.find((p) => (s.match || SECURITY_MATCH).some((g) => matchGuard(g, p)));
   const always = nivel >= (s.level ?? 2);
   if (!hit && !always) return null;
-  return { seat: { id: SECURITY_SEAT, model: s.model, lenses: s.lenses || [SECURITY_SEAT] }, motivo: `revisión de seguridad: ${hit ? `toca ${hit}` : `nivel ${nivel}`}` };
+  return { seat: { id: SECURITY_SEAT, model: s.model, lenses: s.lenses || [SECURITY_SEAT], ...(s.fallbacks ? { fallbacks: s.fallbacks } : {}) }, motivo: `revisión de seguridad: ${hit ? `toca ${hit}` : `nivel ${nivel}`}` };
 }

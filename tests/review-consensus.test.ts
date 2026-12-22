@@ -1,5 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { buildAdvisorPrompt, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
+import { StrictSchema, undeclared } from "./schema-double.ts";
+import { validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
+import { makeSchemas } from "../workflows/factory/schemas.ts";
+import { buildAdvisorPrompt, makeBlockerAdvisorNode, normalizeAdvice } from "../workflows/factory/stages/preflight/advise-blockers.ts";
 import { conclusionOf, consensusLine, consensusNote, consensusOf, optionTag, realAdvice, reviewSummary, shouldPreselect } from "../apps/factory-ui/src/lib/review.js";
 
 const blocker = {
@@ -21,6 +24,47 @@ const advice = (o = {}) => ({
   evidencias: [],
   ok: true,
   ...o,
+});
+
+describe("when the advisor does not answer", () => {
+  const model = (m: string) => ({ instanceId: "p", model: m });
+  // The real node with fakes: `alive` answers, the rest are out of quota.
+  function ask(alive: string, policy: any = { models: { advisor: model("neon"), advisorFallbacks: [model("astra"), model("opus")] } }, payload: any = {}) {
+    const op = (f: any) => ({ *[Symbol.iterator]() { return f(); } }) as any;
+    const run = (g: any): any => g[Symbol.iterator]().next().value;
+    const Effect = { fn: (g: any) => g, gen: (g: any) => op(() => run(g())), all: (l: any[]) => op(() => l.map(run)), succeed: (v: any) => v };
+    const log: string[][] = [];
+    const T3 = {
+      agent: { try: (name: string, spec: any) => op(() => (log.push([name, spec.model.model]), spec.model.model === alive ? { outcome: "done", value: advice() } : { outcome: "failed", reason: "quota" })) },
+      // Read back as T3 does: nothing it says may be lost.
+      step: (_n: string, o: any, v: any) => op(() => (expect(undeclared(o.returns, v)).toEqual([]), v)),
+    };
+    const node = makeBlockerAdvisorNode({ T3, Effect, schemas: makeSchemas(StrictSchema), defaultModels: { advisor: model("default") } }) as any;
+    return { log, out: run(node({ project: "/p", task: "t", ...payload }, [blocker], { notas: [] }, policy))[0] };
+  }
+  test("the next one of the list does, and the record says whose word it is", () => {
+    const first = ask("neon");
+    expect(first.log).toHaveLength(1);
+    expect(first.out).not.toHaveProperty("sustituye");
+    const second = ask("astra");
+    expect(second.log.map(([n, m]) => [n.replace(/advise-blocker-.*/, "advise-blocker"), m])).toEqual([["advise-blocker", "neon"], ["reserva-advise-blocker", "astra"]]);
+    expect(second.out).toMatchObject({ ok: true, asesor: "astra", sustituye: "neon" });
+    expect(ask("opus").out).toMatchObject({ ok: true, asesor: "opus", sustituye: "neon" });
+    const none = ask("nobody");
+    expect(none.out).toMatchObject({ ok: false, opcionRecomendada: blocker.recomendada });
+    expect(none.out.explicacion).toContain("neon: quota; astra: quota; opus: quota");
+  });
+  test("nobody is asked twice, and without a list it is as always", () => {
+    expect(ask("nobody", { models: { advisor: model("neon") } }).log).toHaveLength(1);
+    // The run was launched with one of the list as its advisor.
+    expect(ask("nobody", undefined, { advisorModel: model("astra") }).log.map(([, m]) => m)).toEqual(["astra", "opus"]);
+  });
+  test("the list is checked with the policy", () => {
+    const check = (advisorFallbacks: any, advisor: any = model("neon")) => validatePolicy({ allowNoChecks: true, models: { ...(advisor ? { advisor } : {}), advisorFallbacks } } as any);
+    check([model("astra"), model("opus")]);
+    check([model("astra")], null);
+    for (const bad of [[], [{}], "astra", [model("neon")], [model("a"), model("a")], ["a", "b", "c", "d"].map(model)]) expect(() => check(bad)).toThrow(/advisorFallbacks/);
+  });
 });
 
 describe("normalizeAdvice (workflow)", () => {

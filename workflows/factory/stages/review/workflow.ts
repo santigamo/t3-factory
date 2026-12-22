@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
+import { askWithFallbacks } from "../../shared/fallback.ts";
 import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
@@ -119,15 +120,18 @@ export function defineReviewWorkflow(ctx) {
               brief: buildSeatPrompt(plan, seat, change),
               returns: schemas.SeatReportSchema,
             };
-            // Nobody waits twice for one on trial.
-            const res = seat.trial ? yield* agent.try(`revisor-${seat.id}`, spec) : yield* askTwice(`revisor-${seat.id}`, `reintento-${seat.id}`, spec);
+            // Nobody waits twice for one on trial, and one with somebody to take its place is not asked again.
+            const res = seat.trial || seat.fallbacks?.length ? yield* askWithFallbacks(agent, `revisor-${seat.id}`, spec, seat.fallbacks) : yield* askTwice(`revisor-${seat.id}`, `reintento-${seat.id}`, spec);
             const ok = res.outcome === "done";
-            return { id: seat.id, model: seat.model.model, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [], ...(seat.trial ? { aPrueba: true } : {}) };
+            const usado = res.model || seat.model;
+            return { id: seat.id, model: usado.model, usado, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [], ...(seat.trial ? { aPrueba: true } : {}), ...(res.sustituye ? { sustituye: res.sustituye } : {}) };
           }),
         ),
         { concurrency: 4 },
       );
-      const asientos = reports.map(({ hallazgos: _, ...a }) => a);
+      const asientos = reports.map(({ hallazgos: _, usado: _u, ...a }) => a);
+      // Whoever really answered in each seat: what it found is its own, not of the one it stood in for.
+      const seats = plan.seats.map((s, i) => ({ ...s, model: reports[i].usado }));
       // Another letter on the second pass: its ids never meet the first one's.
       const items = numberFindings(reports, segunda ? "S" : "H");
       // Journaled: the batches of the verifier hang on it, so a replay must not decide it again.
@@ -136,7 +140,7 @@ export function defineReviewWorkflow(ctx) {
         { returns: schemas.PanelSchema },
         Effect.try({
           try: () => ({
-            asientos: reports.map((r) => ({ ...r, hallazgos: r.hallazgos.length })),
+            asientos: reports.map(({ usado: _, ...r }) => ({ ...r, hallazgos: r.hallazgos.length })),
             hallazgos: items.length,
             descartados: dropReasons(items, {
               read: commitReader(payload.project),
@@ -177,7 +181,7 @@ export function defineReviewWorkflow(ctx) {
       // The same question, word for word, to somebody of another provider. After the verifier only because its word on
       // which are the same says who may judge what; it is not told anything of it. Written down and nothing else: one
       // try, and its answer changes nothing in this run.
-      const secondLots = secondOpinionLots(toCheck, plan.seats, plan.secondOpinion, { verdicts, todos: items });
+      const secondLots = secondOpinionLots(toCheck, seats, plan.secondOpinion, { verdicts, todos: items });
       const doubted = yield* Effect.all(
         secondLots.map(({ model, items: batch }, i) =>
           agent.try(`segunda-opinion-${i + 1}`, {
@@ -258,7 +262,7 @@ export function defineReviewWorkflow(ctx) {
               const res = doubted[i];
               return { modelo: model, ids, error: res.outcome === "done" ? null : String(res.reason || "sin respuesta"), veredictos: res.outcome === "done" ? res.value.veredictos.filter((v) => ids.includes(v.id)) : [] };
             });
-            writeArtifact(rootRunId, scopedArtifactPath("revisores.json", { iteration }), reviewRecord({ factoryCommit: getLoadedFactoryCommit(), plan, asientos, items, drops: panel.descartados, verdicts, duplicados: nuevo.duplicados, segundas, commitSha: publish.commitSha }));
+            writeArtifact(rootRunId, scopedArtifactPath("revisores.json", { iteration }), reviewRecord({ factoryCommit: getLoadedFactoryCommit(), plan: { ...plan, seats }, asientos, items, drops: panel.descartados, verdicts, duplicados: nuevo.duplicados, segundas, commitSha: publish.commitSha }));
           }
           const { duplicados: _, ...rest } = whole;
           const result = { ...rest, rebajados: whole.menores.filter((h) => h.rebajado || h.opcional), menores: whole.menores.length, descartados: whole.descartados.length };

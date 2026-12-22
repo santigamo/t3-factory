@@ -17,7 +17,8 @@ import { freezeOnce } from "../../shared/archive.ts";
 import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
-import { applyPolicy, loadRepoPolicy, resolveModel, scriptsCoveredBy } from "../preflight/apply-policy.ts";
+import { askWithFallbacks } from "../../shared/fallback.ts";
+import { advisorFallbacks, applyPolicy, loadRepoPolicy, resolveModel, scriptsCoveredBy } from "../preflight/apply-policy.ts";
 
 // Turns the worker gets to use a widened scope, per pass of the Taller.
 export const MAX_EXPANSION_TURNS = 2;
@@ -293,8 +294,9 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
               riskRules: policy.riskRules || [],
               measure: (p) => measurePath(checkout.path, checkout.baseSha, p, untracked),
             });
-            // Journaled with the verdict, so a replay asks the same advisor.
-            return { ...round, asesor: resolveModel("advisor", 2, payload, policy, defaultModels) };
+            // Journaled with the verdict, so a replay asks the same ones.
+            const asesor = resolveModel("advisor", 2, payload, policy, defaultModels);
+            return { ...round, asesor, reservas: advisorFallbacks(policy, asesor) };
           },
           catch: (err) => new Error(String(err?.message || err)),
         }),
@@ -305,14 +307,14 @@ export function makeScopeExpansionNode({ T3, Effect, Option, Schema, schemas, de
 
       const dudosos = items.filter((it) => it.via === "asesor");
       if (dudosos.length) {
-        const advice = yield* agent.try(`asesorar-ampliacion${suffix(n)}`, {
+        const advice = yield* askWithFallbacks(agent, `asesorar-ampliacion${suffix(n)}`, {
           project: payload.project,
           model: juicio.asesor,
           title: `Asesor · ampliar alcance (${dudosos.length})`,
           timeout: "8 minutes",
           brief: buildExpansionAdvisorPrompt({ ...payload, politica: plan }, checkout, dudosos),
           returns: schemas.ExpansionAdviceSchema,
-        });
+        }, juicio.reservas);
         items = mergeAdvice(items, advice);
       }
 

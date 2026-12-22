@@ -276,6 +276,16 @@ describe("the steps a person reads", () => {
     expect(text(line("completed", null, { arbolIntacto: false, arreglar: [] }))).toContain("el código cambió después de revisarlo");
   });
 
+  test("a model that took another's place has its row, and the step only failed if nobody answered", () => {
+    const of = (steps: any[], w = "review") => runOf(steps.map((s) => ({ ...s, childRunId: "s" })), [child("s", w)]);
+    const run = of([agent("revisor-neon", null, [turn()], { status: "failed" }), agent("reserva-revisor-neon", {}, [turn()]), step("review-panel", { asientos: [{ id: "neon", ok: true }], hallazgos: 0, descartados: [] })]);
+    expect(linesOf(run, "review").map((l: any) => [l.label, l.status, l.turns.length])).toEqual([["Revisar el código", "completed", 2]]);
+    expect(runStats(run, buildRunTrace(run, topology)).stages[0].rows.map((x: any) => x.label)).toEqual(["Revisar el código, neon", "Revisar el código, neon (reserva)"]);
+    expect(["reserva-advise-blocker-1-x", "reserva2-asesorar-ampliacion-2"].map(stepLabel)).toEqual(["Consultar al asesor", "Ampliar el alcance"]);
+    const widen = (second: string | null) => linesOf(of([agent("asesorar-ampliacion", null, [turn()], { status: "failed" }), ...(second ? [agent("reserva-asesorar-ampliacion", { decisiones: [] }, [turn()], { status: second })] : []), step("aplicar-ampliacion", { scopeExpansions: [] })], "implementation"), "implementation").find((l: any) => l.label === "Ampliar el alcance")!;
+    expect([widen("completed"), widen("failed"), widen(null)].map((l: any) => [l.status, l.turns.length])).toEqual([["completed", 2], ["failed", 2], ["failed", 1]]);
+  });
+
   test("the words next to a name: the state only when the icon is not enough", () => {
     expect(stepOutcome({ status: "waiting", summary: "x" })).toBe("te espera");
     expect(stepOutcome({ status: "failed", summary: "falló bun test" })).toBe("falló bun test");

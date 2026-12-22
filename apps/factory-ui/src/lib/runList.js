@@ -1,5 +1,5 @@
 // Pure helpers for the run list (level 1). Input: summaries from GET /api/runs-summary.
-import { CI_STEP_RE, fmtNum, fmtPct, shortModelName } from "./format.js";
+import { CI_STEP_RE, fmtNum, fmtPct, shortModelName, withoutReserve } from "./format.js";
 
 export const STAGE_LABEL = {
   preflight: "01 Encargo",
@@ -38,6 +38,7 @@ const GROUP_OF = new Map(STEP_GROUPS.flatMap((g) => (g.members || [g.id]).map((m
 
 export function stepGroup(name) {
   if (!name) return null;
+  name = withoutReserve(name);
   if (name.startsWith("advise-blocker")) return GROUP_OF.get("advise-blockers");
   if (CI_STEP_RE.test(name)) return GROUP_OF.get("wait-ci");
   if (/^(?:revisor|reintento)-/.test(name)) return GROUP_OF.get("review-panel");

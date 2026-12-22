@@ -1,6 +1,7 @@
-// Parallel Neon blocker advisor (read-only): runs ONLY when pre-check has blockers
+// Parallel blocker advisor (read-only): runs ONLY when pre-check has blockers
 // before presenting `revision-humana` to the reviewer. Never crashes the flow if one advisor fails.
-import { resolveModel } from "./apply-policy.ts";
+import { askWithFallbacks } from "../../shared/fallback.ts";
+import { advisorFallbacks, resolveModel } from "./apply-policy.ts";
 
 export function buildAdvisorPrompt(payload, bloqueante, validacion) {
   const notas = (validacion.notas || []).map((n) => `- ${n}`).join("\n") || "- Ninguna.";
@@ -41,7 +42,7 @@ export function normalizeAdvice(b, res) {
       veredicto: "bloqueante_real",
       opcionRecomendada: b.recomendada,
       confianza: "baja",
-      explicacion: `Neon no pudo completar la revisión (${res.reason}). Se conserva la recomendación inicial del Tech Lead.`,
+      explicacion: `El asesor no pudo completar la revisión (${res.reason}). Se conserva la recomendación inicial del Tech Lead.`,
       contextoClave: b.contexto || "",
       respuestaSugerida: "",
       evidencias: [],
@@ -54,6 +55,8 @@ export function normalizeAdvice(b, res) {
     blockerId: b.id,
     opcionRecomendada: valid ? res.value.opcionRecomendada : b.recomendada,
     ok: true,
+    // Who answered, when it was not the advisor of the policy.
+    ...(res.sustituye ? { asesor: res.model.model, sustituye: res.sustituye } : {}),
     ...(valid ? {} : { sustituida: true, opcionPropuesta: String(res.value.opcionRecomendada || "") }),
   };
 }
@@ -66,19 +69,19 @@ export function makeBlockerAdvisorNode({ T3, Effect, schemas, defaultModels }) {
     if (!Array.isArray(bloqueantes) || bloqueantes.length === 0) return [];
     const modelToUse = resolveModel("advisor", 2, payload, policy, defaultModels);
 
-    // Fan out in parallel — 1 independent read-only Neon check per blocker
+    // Fan out in parallel — 1 independent read-only check per blocker
     const results = yield* Effect.all(
       bloqueantes.map((b, idx) =>
         Effect.gen(function* () {
           const safeId = `${idx + 1}-${String(b.id || "b").replace(/[^a-zA-Z0-9_-]+/g, "-").slice(0, 22)}`;
-          const res = yield* agent.try(`advise-blocker-${safeId}`, {
+          const res = yield* askWithFallbacks(agent, `advise-blocker-${safeId}`, {
             project: payload.project,
             model: modelToUse,
-            title: `Asesor Neon · ${b.id}`,
+            title: `Asesor · ${b.id}`,
             timeout: "6 minutes",
             brief: buildAdvisorPrompt(payload, b, validacion),
             returns: BlockerAdviceSchema,
-          });
+          }, advisorFallbacks(policy, modelToUse));
           return normalizeAdvice(b, res);
         }),
       ),

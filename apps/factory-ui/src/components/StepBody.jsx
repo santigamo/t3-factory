@@ -271,6 +271,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
                 : a.sustituida
                   ? "sin segunda opinión: propuso algo que no es ninguna de las opciones"
                   : `${a.veredicto === "sobrebloqueo" ? "no hacía falta preguntar" : "hacía falta preguntar"} · confianza ${a.confianza}`}
+              {a.sustituye && <div>Respondió {a.asesor} en lugar de {a.sustituye}.</div>}
               {a.ok !== false && !a.sustituida && <div className="text-foreground/90">Recomienda: {a.opcionRecomendada}</div>}
               {a.sustituida && a.opcionPropuesta && <div>Propuso: «{a.opcionPropuesta}»</div>}
               {a.contextoClave && <div className="mt-0.5">Contexto clave: {a.contextoClave}</div>}
@@ -338,7 +339,7 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "preparar-inspeccion":
       return r ? <Lines items={[...(r.motivos || []), ...(r.seats || []).map((s) => `${s.id}: ${s.model?.model} (${(s.lenses || []).map((l) => l.split("/").pop()).join(", ")})`)]} /> : null;
     case "review-panel":
-      return r ? <Lines items={(r.asientos || []).map((a) => `${a.id} (${a.model}): ${a.ok ? `${a.hallazgos} hallazgos${a.sinRevisar?.length ? `. No leyó: ${a.sinRevisar.join(", ")}` : ""}` : `no respondió: ${a.error}`}`)} /> : null;
+      return r ? <Lines items={(r.asientos || []).map((a) => `${a.id} (${a.model}${a.sustituye ? ` en lugar de ${a.sustituye}` : ""}): ${a.ok ? `${a.hallazgos} hallazgos${a.sinRevisar?.length ? `. No leyó: ${a.sinRevisar.join(", ")}` : ""}` : `no respondió: ${a.error}`}`)} /> : null;
     case "filter-findings":
       if (!r) return null;
       return (

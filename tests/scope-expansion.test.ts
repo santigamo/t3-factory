@@ -197,7 +197,7 @@ function drive(r: any, { first, turns = [], advice = null, answer = null, extra 
     const v = turns.shift()();
     return v?.__outcome ?? { outcome: "done", thread: spec.thread, value: v };
   };
-  const agent = { try: (name: string, spec: any) => (log.push(name), calls.push({ name, spec }), op(name.startsWith("asesorar") ? advice : turn(spec))) };
+  const agent = { try: (name: string, spec: any) => (log.push(name), calls.push({ name, spec }), op(/asesorar/.test(name) ? (typeof advice === "function" ? advice(spec) : advice) : turn(spec))) };
   const T3 = {
     agent,
     step: (name: string, _o: any, eff: any) => (log.push(name), op(JSON.parse(JSON.stringify(eff.run())))),
@@ -230,6 +230,23 @@ describe("the round trip", () => {
     expect(out.res.value.estado).toBe("implementado");
     expect(out.politica.scopeExpansions.map((e: any) => e.por)).toEqual(["juez"]);
     expect(fs.existsSync(path.join(r.home, "factory-runs/root1/artifacts/policy-ampliada.json"))).toBe(true);
+  });
+  test("when the advisor does not answer about the plan, the ones the policy names do", () => {
+    const r = repo();
+    const model = (m: string) => ({ instanceId: "p", model: m });
+    const policy = JSON.parse(fs.readFileSync(path.join(r.dir, ".t3/factory.policy.json"), "utf8"));
+    r.write(".t3/factory.policy.json", JSON.stringify({ ...policy, models: { advisor: model("neon"), advisorFallbacks: [model("astra")] } }));
+    const run = (alive: string) => {
+      const d = drive(r, { first: ask("src/other.ts"), turns: [() => DONE], advice: (spec: any) => (spec.model.model === alive ? { outcome: "done", value: { decisiones: [{ path: "src/other.ts", veredicto: "consecuencia_directa", explicacion: "e" }] } } : { outcome: "failed", reason: "quota" }) });
+      return { d, out: () => d.out(), names: () => d.calls.filter((c) => c.name.includes("asesorar")).map((c) => [c.name, c.spec.model.model]) };
+    };
+    const ok = run("astra");
+    expect(ok.out().politica.scopeExpansions.map((e: any) => e.por)).toEqual(["asesor"]);
+    expect(ok.names()).toEqual([["asesorar-ampliacion", "neon"], ["reserva-asesorar-ampliacion", "astra"]]);
+    // Nobody: a person decides, as always.
+    const none = run("nobody");
+    expect(none.out).toThrow(/nadie respondió/);
+    expect(none.names()).toHaveLength(2);
   });
   test("an automatic approval that outgrew its limits goes up after the edit", () => {
     const r = repo();

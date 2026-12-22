@@ -1,6 +1,6 @@
 // Pure helpers for the run view (level 2): stages -> steps, each with a status in words
 // and a one-line summary, so the collapsed view already says what happened.
-import { allStepsOf, findStep, liveElapsedMs, modelName, shortModelName, turnsOf } from "./format.js";
+import { allStepsOf, findStep, liveElapsedMs, modelName, RESERVE_RE, shortModelName, turnsOf, withoutReserve } from "./format.js";
 import { STAGE_LABEL, STEP_GROUPS, stepGroup, stepLabel } from "./runList.js";
 import { costOf, statsOf } from "./cost.js";
 
@@ -573,6 +573,7 @@ export function modelLabel(models) {
 }
 
 function rowName(name) {
+  if (RESERVE_RE.test(name)) return `${rowName(withoutReserve(name))} (reserva)`;
   const label = stepLabel(name);
   const advisor = /^advise-blocker-(\d+)/.exec(name);
   if (advisor) return `${label}, duda ${advisor[1]}`;

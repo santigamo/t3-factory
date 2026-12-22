@@ -44,6 +44,7 @@ export function makeImplementationSchemas(Schema, shared, preflight) {
     ),
     invalidas: Schema.Array(Schema.String),
     asesor: shared.ModelChoiceSchema,
+    reservas: Schema.optional(Schema.Array(shared.ModelChoiceSchema)),
   });
   const ExpansionAdviceSchema = Schema.Struct({
     decisiones: Schema.Array(

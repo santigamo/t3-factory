@@ -36,7 +36,7 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     // After a round back: found on the fix, sent and not fixed, or never sent.
     enVuelta: Schema.optional(Schema.Literals(["nuevo", "sin_arreglar", "sin_enviar"])),
   });
-  const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String), trial: Schema.optional(Schema.Boolean) });
+  const SeatSchema = Schema.Struct({ id: Schema.String, model: shared.ModelChoiceSchema, lenses: Schema.Array(Schema.String), trial: Schema.optional(Schema.Boolean), fallbacks: Schema.optional(Schema.Array(shared.ModelChoiceSchema)) });
 
   const ReviewPlanSchema = Schema.Struct({
     nivel: Schema.Number,
@@ -63,10 +63,10 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
   });
-  const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean) });
+  const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean), sustituye: Schema.optional(Schema.String) });
   // The findings are in each seat's answer: here, how many and which ones were dropped.
   const PanelSchema = Schema.Struct({
-    asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean), hallazgos: Schema.Number })),
+    asientos: Schema.Array(Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean), sustituye: Schema.optional(Schema.String), hallazgos: Schema.Number })),
     hallazgos: Schema.Number,
     descartados: Schema.Array(Schema.Struct({ id: Schema.String, motivo: Schema.String })),
   });

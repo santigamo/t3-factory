@@ -1,4 +1,5 @@
 // Load, strictly validate, and apply repository policy deterministically (0 tokens).
+import { checkFallbacks } from "../../shared/fallback.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
@@ -163,7 +164,7 @@ export function validateScopeExpansion(e, source) {
 
 // "45 minutes", "2 hours": what T3's durable waits accept.
 export const CI_TIMEOUT_RE = /^[1-9]\d{0,3} (minute|minutes|hour|hours)$/;
-const ALLOWED_MODEL_ROLES = new Set(["techLead", "advisor"]);
+const ALLOWED_MODEL_ROLES = new Set(["techLead", "advisor", "advisorFallbacks"]);
 const ALLOWED_RISK_RULE_KEYS = new Set([
   "match",
   "risk",
@@ -291,6 +292,7 @@ export function validatePolicy(policy, source = "inline") {
         throw new Error(`Política inválida en ${source}: models.${role} inválido.`);
       }
     }
+    checkFallbacks(policy.models.advisorFallbacks, policy.models.advisor, "models.advisorFallbacks", { isValidModelChoice, bad: (why) => new Error(`Política inválida en ${source}: ${why}.`) });
   }
   if (policy.contextHints !== undefined && (!Array.isArray(policy.contextHints) || policy.contextHints.some((h) => typeof h !== "string"))) {
     throw new Error(`Política inválida en ${source}: contextHints debe ser un array de strings.`);
@@ -353,6 +355,11 @@ export function resolveModel(role, risk = 1, overrides = {}, policy = {}, defaul
   const map = policy?.workerByRisk || {};
   const key = String(risk === 2 ? 2 : 1);
   return map[key] || DEFAULT_WORKERS[key] || DEFAULT_WORKERS["2"];
+}
+
+// Who takes the advisor's place when it does not answer, in order. Not the advisor itself, whoever it is in this run.
+export function advisorFallbacks(policy, advisor) {
+  return (policy?.models?.advisorFallbacks || []).filter((m) => m.model !== advisor.model);
 }
 
 export function loadRepoPolicy(projectDir, overrides = {}) {
