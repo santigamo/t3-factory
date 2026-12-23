@@ -2,7 +2,7 @@
 
 **Pregunta:** ¿se puede publicar, apagar y revertir, y qué se pierde por el camino?
 
-**Cuándo no aplica:** si el cambio no escribe datos en un formato nuevo, no migra ni borra, no envía nada hacia fuera, no cambia un contrato que otros consumen y no toca flags ni valores por defecto, no sigas: una lista vacía es la respuesta.
+**Cuándo no aplica:** si el cambio no escribe datos en un formato nuevo, no migra ni borra, no envía nada hacia fuera, no cambia un contrato que otros consumen y no toca flags ni valores por defecto, salta esta guía y sigue con las demás.
 
 ## Qué mirar
 

@@ -403,7 +403,21 @@ describe("the stage", () => {
     fs.writeFileSync(path.join(home, "factory-runs/root1/artifacts/review"), "");
     const asked: string[] = [];
     expect(() => drive(payload, (name) => (asked.push(name), clean))).toThrow(/No se pudo guardar review\/lente-1\.md/);
+    // The same when only the facts cannot be: a folder has their name.
+    const other = setup();
+    fs.mkdirSync(path.join(other.home, "factory-runs/root1/artifacts/review/hechos.md"), { recursive: true });
+    expect(() => drive(other.payload, (name) => (asked.push(name), clean))).toThrow(/No se pudo guardar review\/hechos\.md/);
     expect(asked).toEqual([]);
+  });
+  test("the hash is of the text the reviewer reads, not of the one before redacting it", () => {
+    const { dir, write, payload } = setup();
+    const lens = path.join(dir, "own.md");
+    fs.writeFileSync(lens, "Look for token=abcdefgh1234 in the code\n");
+    write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: JSON.parse(JSON.stringify(REVIEW).replaceAll("docs/lens.md", lens)) }));
+    const plan = prepareReview(payload);
+    const saved = fs.readFileSync(plan.lensPaths[lens], "utf8");
+    expect(saved).toContain("token=[REDACTED]");
+    expect(plan.lensHashes[lens]).toBe(sha256Short(saved));
   });
   test("the record says which text each lens had, and a run already prepared keeps its own", () => {
     const s = setup();
