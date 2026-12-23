@@ -6,19 +6,17 @@ import { join } from "node:path";
 import { gitTry } from "../../shared/git.ts";
 import { normalizeRelPath } from "../../shared/glob.ts";
 
+// The guides are prose in `lenses/<id>.md`, read once when the factory loads: a missing one stops it there.
+export function readGuide(id, dir = new URL("./lenses/", import.meta.url)) {
+  try {
+    return readFileSync(new URL(`${id}.md`, dir), "utf8");
+  } catch (err) {
+    throw new Error(`Falta la guía de revisión "${id}" (lenses/${id}.md) en la instalación de la factory: ${err.message}`);
+  }
+}
+
 export const BUILTIN_LENSES = {
-  decisiones:
-    "Decisiones y alcance. ¿Hace lo que pide la tarea, entero y nada más? ¿Hay decisiones de producto, contrato o arquitectura que nadie tomó? ¿Contradice una decisión humana ya dada?",
-  datos:
-    "Datos y ciclo de vida. ¿Los datos siguen siendo correctos tras editar, copiar, borrar, reintentar o caerse a medias? ¿Unidades, signos, nulos, duplicados, zonas horarias y redondeos? Rehaz a mano al menos un cálculo que el cambio toque.",
-  confianza:
-    "Fronteras de confianza. ¿Qué se cree el servidor de quien llama? ¿Puede alguien ver o cambiar lo que no es suyo? ¿Entradas sin validar, permisos, secretos, inyección?",
-  reversion:
-    "Despliegue y vuelta atrás. ¿Se puede publicar en cualquier orden, apagar y revertir? ¿Convive con la versión anterior, con datos ya escritos y con quien consume el contrato?",
-  fallos:
-    "Fallos, límites y coste. ¿Qué pasa si falla una dependencia, tarda o devuelve algo vacío? ¿Hay errores que se callan, bucles sin límite, un fallo pequeño que para el conjunto entero?",
-  estructura:
-    "Código que queda. ¿Duplica algo que ya existe, mezcla responsabilidades o hace crecer lo que ya era grande? ¿Los tests fallarían si volviera el error, o repiten lo que calcula el código?",
+  ...Object.fromEntries(["decisiones", "datos", "confianza", "reversion", "fallos", "estructura"].map((id) => [id, readGuide(id)])),
   seguridad:
     "Seguridad. Ponte en el lugar de quien quiere abusar del cambio y sigue cada entrada hasta donde hace daño.\n" +
     "- Entradas: lista todo lo que llega de fuera (peticiones, webhooks, archivos, variables, contenido guardado por otros) y dónde acaba. ¿Inyección en SQL, shell, HTML, rutas, plantillas, expresiones regulares o en el prompt de un modelo?\n" +

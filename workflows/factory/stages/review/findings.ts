@@ -433,6 +433,8 @@ export function reviewRecord({ factoryCommit, plan, asientos, items, drops, verd
     commitSha,
     nivel: plan.nivel,
     verificador: plan.verifier,
+    // The text each lens had: the same hash is the same guide, in another version of the factory too.
+    huellasLentes: plan.lensHashes || {},
     asientos: asientos.map(({ model: _, ...a }) => ({ ...a, modelo: seat.get(a.id)?.model || null, lentes: seat.get(a.id)?.lenses || [] })),
     segundaOpinion: segundas.map(({ modelo, ids, error }) => ({ modelo, ids, ok: !error, error })),
     hallazgos: items.map((h) => {
