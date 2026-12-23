@@ -19,4 +19,4 @@ No pidas un refactor que el cambio no necesitaba. El hallazgo es agrandar un pro
 
 ## Gravedad
 
-Un hallazgo suelto de estructura es `minor`. Tres o más en el mismo módulo nuevo son un solo `major`, con todos en el escenario. Un test que no protege lo que dice proteger es `major` si lo que deja pasar hace daño.
+Un hallazgo de estructura es `minor`. Varios en el mismo módulo son uno solo, con todos en el escenario. Un test que no protege lo que dice proteger es `major` si lo que deja pasar hace daño.

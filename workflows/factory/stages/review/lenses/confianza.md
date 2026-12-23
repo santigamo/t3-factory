@@ -20,7 +20,8 @@ Lee los dos lados. Quien solo mira el servidor no ve las reglas que existen úni
 6. **Hechos que pone quien llama.** Argumentos que se guardan o se usan como ciertos: un estado, una procedencia, una fecha, un hash. ¿Puede alguien enviar uno falso? ¿Qué afirmaría o desbloquearía?
 7. **Funciones internas a la vista.** ¿Se puede llamar desde fuera a algo pensado solo para otra función o una tarea? ¿Qué se salta esa llamada?
 8. **Hermanas con otra puerta.** En el mismo módulo, ¿una función se salta un permiso, un flag o una comprobación que las demás aplican?
-9. **Texto ajeno que viaja.** Lo que escribe una persona o viene de una URL, ¿acaba en el prompt de un modelo, en HTML o en otra pantalla? ¿Qué lo limpia?
+9. **Texto ajeno que viaja.** Lo que escribe una persona o viene de una URL, ¿acaba en SQL, en la shell, en una ruta de archivo, en HTML, en el prompt de un modelo o en otra pantalla? ¿Qué lo limpia?
+10. **Secretos y datos personales.** ¿Aparecen en el código, los logs, una URL, una respuesta o el navegador?
 
 ## Contra la base
 
