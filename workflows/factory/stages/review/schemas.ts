@@ -62,6 +62,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     // Where the reviewers read the facts and their lenses.
     factsPath: Schema.String,
     lensPaths: Schema.Record(Schema.String, Schema.String),
+    // Absent in runs prepared before they were kept.
+    lensHashes: Schema.optional(Schema.Record(Schema.String, Schema.String)),
   });
   const SeatResultSchema = Schema.Struct({ id: Schema.String, model: Schema.String, ok: Schema.Boolean, error: Schema.NullOr(Schema.String), sinRevisar: Schema.Array(Schema.String), aPrueba: Schema.optional(Schema.Boolean), sustituye: Schema.optional(Schema.String) });
   // The findings are in each seat's answer: here, how many and which ones were dropped.

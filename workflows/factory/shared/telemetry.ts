@@ -77,7 +77,7 @@ function collectFilesRec(dir, out = []) {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
       if (entry.isDirectory()) collectFilesRec(full, out);
-      else if (entry.isFile() && (entry.name.endsWith(".ts") || entry.name.endsWith(".json"))) {
+      else if (entry.isFile() && /\.(ts|json|md)$/.test(entry.name)) {
         out.push(full);
       }
     }

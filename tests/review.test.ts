@@ -3,13 +3,15 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathToFileURL } from "node:url";
 import { applyPolicy, levelNeedsNegativeTest, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildTechLeadPrompt } from "../workflows/factory/stages/preflight/tech-lead.ts";
 import { chooseLevel, makerOf, securitySeat } from "../workflows/factory/stages/review/config.ts";
 import { agreedMinors, applyDecisions, batches, citationProblem, commitReader, dropReasons, joinPrevious, mergeFixes, mergeVerdicts, numberFindings, PROBLEM_TYPES, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "../workflows/factory/stages/review/findings.ts";
-import { BUILTIN_LENSES, missingLenses, readLens } from "../workflows/factory/stages/review/lenses.ts";
+import { BUILTIN_LENSES, missingLenses, readGuide, readLens } from "../workflows/factory/stages/review/lenses.ts";
 import { buildFacts, buildFixCheckPrompt, buildSeatPrompt, buildVerifierPrompt, reviewFixFinding } from "../workflows/factory/stages/review/prompts.ts";
 import { defineReviewWorkflow, prepareReview } from "../workflows/factory/stages/review/workflow.ts";
+import { computeWorkflowHash, redactSecrets, sha256Short } from "../workflows/factory/shared/telemetry.ts";
 import { makeReviewSchemas } from "../workflows/factory/stages/review/schemas.ts";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { decode, StrictSchema, undeclared } from "./schema-double.ts";
@@ -165,6 +167,32 @@ describe("lenses", () => {
     expect(readLens(dir, payload.checkout.baseSha, "datos")).toBe(BUILTIN_LENSES.datos);
     expect(readLens(dir, payload.checkout.baseSha, "../x.md")).toBeNull();
     expect(readLens(dir, payload.checkout.baseSha, "constructor")).toBeNull();
+  });
+  const GUIDES = ["decisiones", "datos", "confianza", "reversion", "fallos", "estructura"];
+  test("the guides are whole, stay short and carry nothing from the procedure they come from", () => {
+    expect(Object.keys(BUILTIN_LENSES).sort()).toEqual([...GUIDES, "reglas", "seguridad"].sort());
+    const texts = GUIDES.map((id) => (BUILTIN_LENSES as any)[id] as string);
+    for (const t of texts) {
+      expect(t).toMatch(/^# .+\n\n\*\*Pregunta:\*\*/);
+      expect(t).not.toMatch(/SKILL\.md|calibra|puntuaci|PR #\d|\/Users\/|\/home\/|\| *---/i);
+      // They are saved redacted: a phrase that looks like a secret would reach the reviewer cut.
+      expect(redactSecrets(t)).toBe(t);
+    }
+    // Up to six at once in each seat.
+    expect(Buffer.byteLength(texts.join(""))).toBeLessThan(16_000);
+  });
+  test("a guide missing from the installation says which one", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-guides-"));
+    expect(() => readGuide("datos", pathToFileURL(`${dir}/`))).toThrow(/Falta la guía de revisión "datos" \(lenses\/datos\.md\)/);
+  });
+  test("changing a guide changes the version of the workflow", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "t3f-root-"));
+    fs.mkdirSync(path.join(root, "factory/lenses"), { recursive: true });
+    const guide = path.join(root, "factory/lenses/datos.md");
+    fs.writeFileSync(guide, "ONE");
+    const before = computeWorkflowHash(root);
+    fs.writeFileSync(guide, "TWO");
+    expect(computeWorkflowHash(root)).not.toBe(before);
   });
   test("a missing lens stops instead of reviewing with less", () => {
     const { dir, write, payload } = setup();
@@ -367,6 +395,38 @@ describe("the stage", () => {
     expect([out.confirmados.length, out.menores, out.descartados]).toEqual([1, 1, 0]);
     // The result counts the minors; review.json has them.
     expect(JSON.parse(fs.readFileSync(path.join(art, "review.json"), "utf8"))).toMatchObject({ veredicto: "con_hallazgos", menores: [{ id: "H2" }] });
+  });
+  test("a lens that could not be saved stops the review before anybody is asked", () => {
+    const { home, payload } = setup();
+    // A file where the folder of the review goes: nothing can be written in it.
+    fs.mkdirSync(path.join(home, "factory-runs/root1/artifacts"), { recursive: true });
+    fs.writeFileSync(path.join(home, "factory-runs/root1/artifacts/review"), "");
+    const asked: string[] = [];
+    expect(() => drive(payload, (name) => (asked.push(name), clean))).toThrow(/No se pudo guardar review\/lente-1\.md/);
+    expect(asked).toEqual([]);
+  });
+  test("the record says which text each lens had, and a run already prepared keeps its own", () => {
+    const s = setup();
+    const steps: any[] = [];
+    const reply = (name: string) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [{ id: "H1", veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "src/a.ts:2" }] }) : clean);
+    const art = path.join(s.home, "factory-runs/root1/artifacts");
+    const record = () => JSON.parse(fs.readFileSync(path.join(art, "revisores.json"), "utf8"));
+    drive(s.payload, reply, steps);
+    const huellas = { datos: sha256Short(BUILTIN_LENSES.datos), fallos: sha256Short(BUILTIN_LENSES.fallos), "docs/lens.md": sha256Short("BASE LENS") };
+    expect(record().huellasLentes).toEqual(huellas);
+
+    // Restarted with another guide installed: the plan and the files of before are what counts.
+    const plan = structuredClone(steps.find(([n]) => n === "preparar-inspeccion")[1]);
+    fs.writeFileSync(plan.lensPaths.datos, "THE GUIDE OF THEN");
+    plan.lensHashes.datos = "hash-of-then";
+    const { log } = drive(s.payload, reply, [], null, { "preparar-inspeccion": plan });
+    expect(record().huellasLentes.datos).toBe("hash-of-then");
+    expect(log[0].spec.brief).toContain(plan.lensPaths.datos);
+    expect(fs.readFileSync(plan.lensPaths.datos, "utf8")).toBe("THE GUIDE OF THEN");
+    // And one prepared before the hashes existed still ends.
+    delete plan.lensHashes;
+    expect(drive(s.payload, reply, [], null, { "preparar-inspeccion": plan }).out.veredicto).toBe("con_hallazgos");
+    expect(record().huellasLentes).toEqual({});
   });
   test("the security reviewer can have somebody to take its place too", () => {
     expect(securitySeat({ security: { model: model("a"), fallbacks: [model("b")] } }, { nivel: 2 })!.seat.fallbacks).toEqual([model("b")]);

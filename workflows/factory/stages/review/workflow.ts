@@ -3,13 +3,14 @@
 // findings block the merge in final.json. With `fixRounds: 1` it also says what goes back to the Taller,
 // asking a person about what touches the design or nobody could check; after that round it runs again
 // over the fix alone (`segunda`).
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { freezeOnce } from "../../shared/archive.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
 import { askGroup, ASKS, FINDING_CHOICES, findingQuestion } from "../../shared/questions.ts";
-import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
+import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, sha256Short, writeArtifact } from "../../shared/telemetry.ts";
 import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
 import { agreedChecked, agreedMinors, applyDecisions, batches, cleanRefs, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, related, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
@@ -57,16 +58,23 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   const exigePrueba = levelNeedsNegativeTest({ ...policy, review }, nivel, changedPaths);
   const at = (name) => scopedArtifactPath(`review/${name}`, { iteration });
   const abs = (rel) => join(getRunDir(rootRunId), "artifacts", rel);
+  // A reviewer sent to a file that is not there would answer all the same: stop instead.
+  const save = (rel, text) => {
+    const file = writeArtifact(rootRunId, rel, text);
+    if (!file) throw new Error(`No se pudo guardar ${rel} para los revisores.`);
+    return file;
+  };
   const lensPaths = {};
+  const lensHashes = {};
   for (const lens of new Set(seats.flatMap((s) => s.lenses))) {
     const text = readLens(project, checkout.baseSha, lens);
     if (!text?.trim()) throw new Error(`No se pudo leer la lente "${lens}" de la política.`);
     const rel = at(`lente-${Object.keys(lensPaths).length + 1}.md`);
-    writeArtifact(rootRunId, rel, text);
+    lensHashes[lens] = sha256Short(readFileSync(save(rel, text), "utf8"));
     lensPaths[lens] = abs(rel);
   }
-  writeArtifact(rootRunId, at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
-  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, checkMinors: !segunda && review.checkMinors === true, secondOpinion: segunda || !review.secondOpinion ? null : { models: review.secondOpinion.models, max: review.secondOpinion.max ?? DEFAULT_SECOND_MAX }, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths };
+  save(at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
+  return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, checkMinors: !segunda && review.checkMinors === true, secondOpinion: segunda || !review.secondOpinion ? null : { models: review.secondOpinion.models, max: review.secondOpinion.max ?? DEFAULT_SECOND_MAX }, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths, lensHashes };
 }
 
 // The run waits for the second opinion though it does not need it: not for long.
