@@ -138,6 +138,8 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
       Schema.Struct({
         commitAnterior: Schema.String,
         nivel: Schema.Number,
+        // The first pass ended `incompleta`: this one reads the whole change again.
+        huecos: Schema.optional(Schema.Boolean),
         arreglados: Schema.Array(FindingSchema),
         confirmados: Schema.Array(FindingSchema),
         sinComprobar: Schema.Array(FindingSchema),

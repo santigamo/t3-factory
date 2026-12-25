@@ -630,6 +630,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     const r2 = payloadOf("review-r2");
     expect(r2).toMatchObject({ iteration: 2, publish: { commitSha: C2 }, segunda: { commitAnterior: C1, nivel: 1, confirmados: [{ id: "H2" }], sinComprobar: [], aceptados: [{ id: "H4" }] } });
     expect(r2.segunda.arreglados.map((h: any) => [h.id, h.nota])).toEqual([["H1", undefined], ["H3", "NOTA"]]);
+    expect("huecos" in r2.segunda).toBe(false);
     // Nothing of what crosses is dropped on the way.
     const s = makeSchemas(StrictSchema) as any;
     expect(undeclared(s.ImplementationPayloadSchema, i2)).toEqual([]);
@@ -657,6 +658,16 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(payloadOf("review-r2").segunda.rebajados.map((h: any) => h.id)).toEqual(["H5"]);
     expect(undeclared((makeSchemas(StrictSchema) as any).ReviewPayloadSchema, payloadOf("review-r2"))).toEqual([]);
     expect(finalOf(home).vuelta).toMatchObject({ hallazgos: ["H1", "H3", "H7"], opcionales: ["H7"] });
+  });
+  test("a first pass with a hole goes back too, and tells the second one to read it all", async () => {
+    const hole = [{ id: "codex", model: "m", ok: false, error: "quota", sinRevisar: [] }];
+    const { home, out } = await go({ ...upTo04, review: rev({ veredicto: "incompleta", asientos: hole }), "implementation-r2": impl(), "validation-r2": green2, "review-r2": rev({ ...clean2.value, veredicto: "incompleta", asientos: hole }) });
+    await out;
+    const r2 = payloadOf("review-r2");
+    expect(r2.segunda.huecos).toBe(true);
+    expect(undeclared((makeSchemas(StrictSchema) as any).ReviewPayloadSchema, r2)).toEqual([]);
+    // Fixed, and still not for merging: whoever was missing never answered.
+    expect(finalOf(home)).toMatchObject({ listoParaMerge: false, bloqueosMerge: ["inspección incompleta (sin respuesta: codex)"], vuelta: { estado: "hecha" } });
   });
   test("one round at most, whatever the second pass says", async () => {
     const { home, out } = await go({ ...upTo04, "implementation-r2": impl(), "validation-r2": green2, "review-r2": rev({ commitSha: C2, iteration: 2 }) });
