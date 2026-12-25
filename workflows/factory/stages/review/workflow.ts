@@ -45,8 +45,8 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   // One on trial is only compared with the rest, and that is done on the whole change: it never judges a fix.
   const all = [...review.levels[String(nivel)].seats.filter((s) => !segunda || !s.trial), ...(security ? [security.seat] : [])];
   // Second pass: whoever found something looks at the fix. The whole panel reads the whole change again
-  // only if the fix raised the level.
-  const entera = !segunda || nivel > segunda.nivel;
+  // only if the fix raised the level, or if the first pass had a hole: somebody never read it.
+  const entera = !segunda || nivel > segunda.nivel || segunda.huecos === true;
   // The optional ones went along: the verifier checks them, and nobody else is called for them.
   const found = new Set((segunda?.arreglados || []).filter((h) => !h.opcional).flatMap((h) => [h.asiento, ...(h.tambien || [])]));
   const desde = entera ? null : segunda.commitAnterior;
@@ -290,8 +290,10 @@ export function defineReviewWorkflow(ctx) {
         }),
       );
 
-      // 4d. What goes back to the Taller. A review with a hole is completed first, not fixed upon.
-      if ((plan.fixRounds ?? 0) < 1 || filtrado.veredicto !== "con_hallazgos") return filtrado;
+      // 4d. What goes back to the Taller. A reviewer that did not answer does not make a confirmed failure less
+      // true: it goes back too, and the second pass is by the whole panel. A tree somebody touched stays here.
+      const abiertos = filtrado.confirmados.length + filtrado.sinComprobar.length;
+      if ((plan.fixRounds ?? 0) < 1 || !filtrado.arbolIntacto || !abiertos) return filtrado;
       const preguntas = forPerson(filtrado);
       let decisiones = [];
       if (preguntas.length) {

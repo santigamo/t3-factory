@@ -1149,11 +1149,23 @@ describe("the stage with a round back", () => {
     expect(agreedMinors(long, [g(long.map((h) => h.id))], 2)[0].escenario.match(/NAME-/g)).toHaveLength(5);
     expect(agreedMinors(list, [g(["H10", "H2", "H4"])], 3).map((x: any) => x.id)).toEqual(["H2"]);
   });
-  test("a review with a hole does not go back", () => {
-    const s = setup();
-    roundPolicy(s, 1);
-    const r = drive(s.payload, (name) => (name === "revisor-uno" ? done({ hallazgos: [finding()], sinRevisar: [] }) : name.startsWith("verificar") ? done({ veredictos: [verdict("H1")] }) : { outcome: "failed", reason: "x" }));
-    expect(r.out).toMatchObject({ veredicto: "incompleta", arreglar: [] });
+  test("a review with a hole goes back with what it confirmed, and is still incomplete", () => {
+    const run = (fixRounds: number, first: any, v: any[] = [verdict("H1")], decisiones: any = null) => {
+      const s = setup();
+      roundPolicy(s, fixRounds);
+      const steps: any[] = [];
+      const r = drive(s.payload, (name) => (name === "revisor-uno" ? done(first) : name.startsWith("verificar") ? done({ veredictos: v }) : { outcome: "failed", reason: "quota" }), steps, decisiones);
+      return { ...r, asked: steps.map(([n]) => n).includes("preguntar-hallazgos") };
+    };
+    const one = { hallazgos: [finding()], sinRevisar: [] };
+    expect(run(1, one).out).toMatchObject({ veredicto: "incompleta", confirmados: [{ id: "H1" }], arreglar: [{ id: "H1" }] });
+    // What touches the design is still for a person first.
+    const design = run(1, one, [verdict("H1", { tocaDiseno: true })], { decisiones: [{ id: "H1", accion: "arreglar", nota: "N" }] });
+    expect(design.asked).toBe(true);
+    expect(design.out).toMatchObject({ veredicto: "incompleta", arreglar: [{ id: "H1", nota: "N" }] });
+    // Nothing open, or a repo without rounds: nothing goes back.
+    expect(run(1, { hallazgos: [], sinRevisar: [] }).out).toMatchObject({ veredicto: "incompleta", arreglar: [] });
+    expect(run(0, one).out).toMatchObject({ veredicto: "incompleta", arreglar: [] });
   });
 
   // The same repo with a second commit on top: the fix.
@@ -1186,6 +1198,21 @@ describe("the stage with a round back", () => {
     expect(out.confirmados.map((h: any) => h.id)).toEqual(["H7"]);
     expect(steps.map(([k]) => k)).not.toContain("aplicar-decisiones");
     expect(JSON.parse(fs.readFileSync(path.join(s.home, "factory-runs/root1/artifacts/iter-2/review.json"), "utf8")).resueltos).toHaveLength(1);
+  });
+  test("after a first pass with a hole, the whole panel reads the whole change", () => {
+    const run = (reply: (n: string) => any) => {
+      const s = second({ confirmados: [], huecos: true });
+      const steps: any[] = [];
+      return { s, steps, ...drive(s.payload, (name) => (name === "verificar-arreglos-1" ? fixed("resuelto") : reply(name)), steps) };
+    };
+    const all = run(() => clean);
+    expect(all.log.map((l) => l.name)).toEqual(["revisor-uno", "revisor-dos", "verificar-arreglos-1"]);
+    expect(all.steps[0][1]).toMatchObject({ desde: null, fixRounds: 0 });
+    for (const l of all.log.slice(0, 2)) expect(l.spec.brief).not.toContain("SEGUNDA PASADA");
+    expect(all.out).toMatchObject({ veredicto: "limpia", resueltos: [{ id: "H1" }] });
+    // Whoever was missing is still missing: the fix does not close the hole.
+    const still = run((name) => (name.endsWith("-uno") ? { outcome: "failed", reason: "quota" } : clean));
+    expect(still.out).toMatchObject({ veredicto: "incompleta", resueltos: [{ id: "H1" }], arreglar: [] });
   });
   test("everything fixed is clean; a fix nobody could vouch for is not", () => {
     const run = (reply: any) => drive(second({ confirmados: [] }).payload, (name) => (name.includes("arreglos") ? reply : clean));
@@ -1404,7 +1431,7 @@ describe("what it means for the merge", () => {
     for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
     for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "tipo", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
     expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "segunda"].sort());
-    expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "rebajados", "sinComprobar"]);
+    expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "huecos", "nivel", "rebajados", "sinComprobar"]);
     expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");
     expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["abre", "id", "noAbre", "nota"]);
     expect(Object.keys(m.FixCheckSchema.f.arreglos.f).sort()).toEqual(["estado", "id", "motivo"]);

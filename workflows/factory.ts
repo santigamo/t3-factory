@@ -298,6 +298,7 @@ T3.workflow(
           const rev2 = yield* inspeccionar(ronda, it, "-r2", {
             commitAnterior: anterior.commitSha,
             nivel: primera.nivel,
+            ...(primera.veredicto === "incompleta" ? { huecos: true } : {}),
             arreglados: enviados,
             confirmados: primera.confirmados.filter((h) => !ids.has(h.id)),
             sinComprobar: primera.sinComprobar.filter((h) => !ids.has(h.id)),
