@@ -361,26 +361,6 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", pr: p.json("iter-2/pr.json") }).avisos).toEqual([p.json("iter-2/pr.json").aviso]);
   });
   const job = (id: number, conclusion: string) => [{ __typename: "CheckRun", name: "tests", workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: `https://github.com/o/r/actions/runs/7/job/${id}`, completedAt: `2026-01-01T00:0${id}:00Z` }];
-  // The first try is red; `second` is how the jobs end when they run again.
-  function redCi(second: string) {
-    const p = published((s) => ({ ...s, ci: true, run: { status: "completed", attempt: 1, jobs: [{ url: job(1, "")[0].detailsUrl }] } }), (name, state, head) => {
-      const was = JSON.parse(fs.readFileSync(state, "utf8"));
-      const rollup = name === "wait-ci" ? job(1, "FAILURE") : name === "wait-ci-3" ? job(2, second) : was.statusCheckRollup;
-      fs.writeFileSync(state, JSON.stringify({ ...was, headRefOid: head(), statusCheckRollup: rollup }));
-    });
-    p.write("src/other.ts", "export const o = 2;\n");
-    return p;
-  }
-  test("a CI that is red and then green on the same commit goes on, and it is said", async () => {
-    const p = redCi("SUCCESS");
-    const res = await p.go();
-    expect(res).toMatchObject({ status: "ci_passed", ci: { verdict: "passing", rounds: 3, repetidos: ["tests"] } });
-    expect(res.avisos.join()).toContain("La CI falló y pasó al repetirla sin cambiar nada (tests)");
-    // Round 2 still sees the old red one: it waits, and nothing is asked twice.
-    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
-    const { senales } = buildFinalReport({ rootRunId: "r", estado: "ci_passed", validation: res });
-    expect(senales).toMatchObject({ ciVeredicto: "passing", ciVerdeALaPrimera: false, ciRepetidos: ["tests"] });
-  });
   // `rollups`: what GitHub shows from each wait on; `run`: what it says of the run behind them.
   function ciOver(rollups: any[][], run: any) {
     let wait = 0;
@@ -392,6 +372,19 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     p.write("src/other.ts", "export const o = 2;\n");
     return p;
   }
+  // The first try is red, and round 2 still shows it; `second` is how the jobs end when they run again.
+  const redCi = (second: string) =>
+    ciOver([job(1, "FAILURE"), job(1, "FAILURE"), job(2, second)], { status: "completed", attempt: 1, jobs: [{ url: job(1, "")[0].detailsUrl }] });
+  test("a CI that is red and then green on the same commit goes on, and it is said", async () => {
+    const p = redCi("SUCCESS");
+    const res = await p.go();
+    expect(res).toMatchObject({ status: "ci_passed", ci: { verdict: "passing", rounds: 3, repetidos: ["tests"] } });
+    expect(res.avisos.join()).toContain("La CI falló y pasó al repetirla sin cambiar nada (tests)");
+    // Round 2 still sees the old red one: it waits, and nothing is asked twice.
+    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
+    const { senales } = buildFinalReport({ rootRunId: "r", estado: "ci_passed", validation: res });
+    expect(senales).toMatchObject({ ciVeredicto: "passing", ciVerdeALaPrimera: false, ciRepetidos: ["tests"] });
+  });
   const lint = { ...job(3, "FAILURE")[0], name: "lint", workflowName: "Lint" };
   test("a red check waits for the others, and all that is red runs again together", async () => {
     const running = { ...job(1, "")[0], status: "IN_PROGRESS", completedAt: undefined };
