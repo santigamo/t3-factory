@@ -43,7 +43,7 @@ export const CI_MAX_ROUNDS = 6;
 
 export function ciStopReason(ci, pr) {
   const where = pr?.prUrl ? ` (${pr.prUrl})` : "";
-  if (ci.verdict === "failing") return `CI en rojo${ci.repetidos?.length ? " también al repetirla" : ""}${where}: ${ci.failing.map((c) => c.name).join(", ")}`;
+  if (ci.verdict === "failing") return `CI en rojo${ci.failing.some((c) => ci.repetidos?.includes(c.name)) ? " también al repetirla" : ""}${where}: ${ci.failing.map((c) => c.name).join(", ")}`;
   if (ci.verdict === "closed") return `El PR se cerró o se fusionó mientras esperaba la CI${where}.`;
   if (ci.verdict === "moved") return `Alguien empujó otro commit a la rama mientras esperaba la CI${where}.`;
   if (ci.verdict === "timeout" || ci.verdict === "pending") {
@@ -480,13 +480,13 @@ export function defineValidationWorkflow(ctx) {
               ev = { verdict: "pending", checks: [], missing: [], failing: [] };
             }
             const last = round === lastRound;
-            const verdict = ev.verdict === "pending" && (timedOut || last) ? "timeout" : ev.verdict;
+            const verdict = ev.verdict === "pending" && (timedOut || last) ? (ev.failing.length ? "failing" : "timeout") : ev.verdict;
             const result = { verdict, commitSha: publish.commitSha, required, missing: ev.missing, checks: ev.checks, failing: ev.failing, rounds: round, ...(repetidos.length ? { repetidos: repetidos.map((c) => c.name) } : {}) };
             writeArtifact(rootRunId, scopedArtifactPath("ci.json", { iteration }), result);
             return result;
           }),
         );
-        if (ci.verdict === "failing" && !repetidos.length) {
+        if (ci.verdict === "failing" && !repetidos.length && !timedOut && round < lastRound) {
           const { estado } = yield* step(
             `ci-repetir${sfx}`,
             { returns: schemas.CiRerunSchema },

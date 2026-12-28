@@ -381,6 +381,30 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     const { senales } = buildFinalReport({ rootRunId: "r", estado: "ci_passed", validation: res });
     expect(senales).toMatchObject({ ciVeredicto: "passing", ciVerdeALaPrimera: false, ciRepetidos: ["tests"] });
   });
+  // `rollups`: what GitHub shows from each wait on; `run`: what it says of the run behind them.
+  function ciOver(rollups: any[][], run: any) {
+    let wait = 0;
+    const p = published((s) => ({ ...s, ci: true, run }), (name, state, head) => {
+      if (!name.startsWith("wait-ci")) return;
+      const rollup = rollups[Math.min(wait++, rollups.length - 1)];
+      fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, "utf8")), headRefOid: head(), statusCheckRollup: rollup }));
+    });
+    p.write("src/other.ts", "export const o = 2;\n");
+    return p;
+  }
+  const lint = { ...job(3, "FAILURE")[0], name: "lint", workflowName: "Lint" };
+  test("a red check waits for the others, and all that is red runs again together", async () => {
+    const running = { ...job(1, "")[0], status: "IN_PROGRESS", completedAt: undefined };
+    const p = ciOver([[lint, running], [lint, ...job(1, "FAILURE")], [{ ...lint, conclusion: "SUCCESS" }, ...job(2, "SUCCESS")]], { status: "completed", attempt: 1, jobs: [] });
+    expect((await p.go()).ci).toMatchObject({ verdict: "passing", rounds: 3, repetidos: ["lint", "tests"] });
+    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
+  });
+  test("a run that never ends stops as red, without saying that it ran again", async () => {
+    const p = ciOver([job(1, "FAILURE")], { status: "in_progress", attempt: 1, jobs: [] });
+    await expect(p.go()).rejects.toThrow(/STOP CI en rojo \(.*\): tests/);
+    expect(p.calls()).not.toContain("run rerun");
+    expect(p.json("iter-2/ci.json")).toMatchObject({ verdict: "failing", rounds: 6 });
+  });
   test("a CI that is red twice stops the run", async () => {
     const p = redCi("FAILURE");
     await expect(p.go()).rejects.toThrow(/STOP CI en rojo también al repetirla .*: tests/);

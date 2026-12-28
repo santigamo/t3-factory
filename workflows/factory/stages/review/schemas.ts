@@ -82,8 +82,6 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
         duplicadoDe: Schema.NullOr(Schema.String),
         // Free text here: a word out of the list must not cost the whole answer.
         tipo: Schema.optional(Schema.String),
-        // It was already in the base, but with it the task is not done.
-        incumpleTarea: Schema.optional(Schema.Boolean),
         motivo: Schema.String,
       }),
     ),

@@ -253,14 +253,11 @@ describe("the filter", () => {
   test("what was already in the base counts only if the task is not done with it", () => {
     const h = ["H1", "H2", "H3", "H4"].map((id) => ({ ...finding({ origen: "heredado" }), id, asiento: id }));
     const v = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "la pantalla sigue igual", ...over });
-    // True but beside the task, true and against it, false, and nobody looked.
-    const m = mergeVerdicts(h, [v("H1"), v("H2", { incumpleTarea: true }), v("H3", { veredicto: "falso", incumpleTarea: true })]);
-    expect(m.confirmados.map((x) => x.id)).toEqual(["H2"]);
-    expect(m.descartados.map((x) => x.id)).toEqual(["H1", "H3", "H4"]);
-    expect(m.descartados[0].motivo).toBe("ya estaba en la base y el cambio no depende de ello. Según el verificador: la pantalla sigue igual");
+    // Confirmed, seen by another one too, false, unclear, and nobody looked.
+    const m = mergeVerdicts([...h, { ...h[0], id: "H5" }], [v("H1"), v("H2", { duplicadoDe: "H1" }), v("H3", { veredicto: "falso", motivo: "ya pasaba" }), v("H4", { veredicto: "no_comprobable" })]);
+    expect(m.confirmados).toMatchObject([{ id: "H1", tambien: ["H2"] }]);
+    expect(m.descartados.map((x) => [x.id, x.motivo])).toEqual([["H3", "ya pasaba"], ["H4", "la pantalla sigue igual"], ["H5", "ya estaba en la base y el cambio no depende de ello"]]);
     expect([m.sinComprobar, m.menores]).toEqual([[], []]);
-    // The same failure seen by several is still one.
-    expect(mergeVerdicts(h.slice(0, 2), [v("H1", { incumpleTarea: true }), v("H2", { incumpleTarea: true, duplicadoDe: "H1" })]).confirmados).toMatchObject([{ id: "H1", tambien: ["H2"] }]);
   });
   test("code the change removed can be cited, only in the files it touched", () => {
     const s = setup();
@@ -735,11 +732,11 @@ describe("what is kept to compare reviewers", () => {
   });
   test("what was already in the base reaches the verifier, and only what leaves the task undone stops the merge", () => {
     const old = (titulo: string) => finding({ titulo, origen: "heredado" });
-    const r = go({ uno: [old("SCREEN")], dos: [old("ELSEWHERE")], verdicts: [verdict("H1", { incumpleTarea: true, tocaDiseno: true }), verdict("H2")] });
+    const r = go({ uno: [old("SCREEN")], dos: [old("ELSEWHERE")], verdicts: [verdict("H1", { tocaDiseno: true }), verdict("H2", { veredicto: "falso" })] });
     expect(r.brief("verificar-hallazgos-1")).toContain("ELSEWHERE");
     expect(r.out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "H1", tocaDiseno: true }] });
     expect(r.art.descartados.map((h: any) => h.id)).toEqual(["H2"]);
-    expect(r.record.hallazgos).toMatchObject([{ id: "H1", origen: "heredado", veredicto: "confirmado" }, { id: "H2", origen: "heredado", veredicto: "descartado" }]);
+    expect(r.record.hallazgos).toMatchObject([{ id: "H1", origen: "heredado", veredicto: "confirmado" }, { id: "H2", origen: "heredado", veredicto: "falso" }]);
     // The verifier did not answer: as before, it does not hold the PR.
     expect(go({ uno: [old("SCREEN")], fail: ["verificar", "reverificar"] }).out.veredicto).toBe("limpia");
   });

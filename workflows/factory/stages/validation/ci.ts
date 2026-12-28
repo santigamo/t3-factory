@@ -52,7 +52,8 @@ export function evaluateCi({ pr, expectedSha, required = [], repetidos = [] }) {
   // Any red check counts, required or not: the supervisor should not get a PR with red marks.
   const failing = checks.filter((c) => c.state === "failing");
   const pending = checks.filter((c) => c.state === "pending");
-  const verdict = failing.length ? "failing" : pending.length || missing.length ? "pending" : checks.length ? "passing" : "none";
+  // Red only once nothing is left to finish: what failed runs again together.
+  const verdict = pending.length || missing.length ? "pending" : failing.length ? "failing" : checks.length ? "passing" : "none";
   return { verdict, checks, missing, failing };
 }
 

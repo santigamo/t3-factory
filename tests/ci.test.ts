@@ -54,6 +54,9 @@ describe("CI reading", () => {
   test("a job still running, a closed PR, a moved branch and no CI at all", () => {
     const running = [...ROLLUP, { __typename: "CheckRun", name: "late", workflowName: "CI", status: "IN_PROGRESS", conclusion: "", startedAt: "2030-01-01T00:00:00Z" }];
     expect(evaluateCi({ pr: open(running), expectedSha: SHA, required: REQUIRED }).verdict).toBe("pending");
+    // One red already: it waits for the rest, and says which it is.
+    const half = evaluateCi({ pr: open([...running, { __typename: "CheckRun", name: "red", workflowName: "Other", status: "COMPLETED", conclusion: "FAILURE" }]), expectedSha: SHA, required: REQUIRED });
+    expect([half.verdict, half.failing.map((c) => c.name)]).toEqual(["pending", ["red"]]);
     expect(evaluateCi({ pr: open(ROLLUP, { state: "MERGED" }), expectedSha: SHA }).verdict).toBe("closed");
     expect(evaluateCi({ pr: open(ROLLUP, { headRefOid: "other" }), expectedSha: SHA }).verdict).toBe("moved");
     expect(evaluateCi({ pr: open([]), expectedSha: SHA }).verdict).toBe("none");
@@ -138,6 +141,7 @@ describe("why wait-ci stops", () => {
   test("each bad verdict says why, with the PR", () => {
     expect(ciStopReason(ci({ verdict: "failing", failing: [{ name: "tests" }] }), pr)).toBe("CI en rojo (https://github.com/o/r/pull/1): tests");
     expect(ciStopReason(ci({ verdict: "failing", failing: [{ name: "tests" }], repetidos: ["tests"] }), pr)).toBe("CI en rojo también al repetirla (https://github.com/o/r/pull/1): tests");
+    expect(ciStopReason(ci({ verdict: "failing", failing: [{ name: "late" }], repetidos: ["tests"] }), pr)).toBe("CI en rojo (https://github.com/o/r/pull/1): late");
     expect(ciStopReason(ci({ verdict: "timeout", missing: ["typecheck & test"] }), pr)).toContain("sin aparecer: typecheck & test");
     expect(ciStopReason(ci({ verdict: "moved" }), pr)).toContain("empujó");
     expect(ciStopReason(ci({ verdict: "closed" }), pr)).toContain("se cerró");
