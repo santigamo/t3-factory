@@ -162,6 +162,19 @@ describe("on the way", () => {
     // A level that does not ask is not made to.
     for (const nivelRevision of [1, undefined]) expect(expandPolitica(r.dir, r.plan(PLAN, { nivelRevision }), [item("src/a.ts")]).requiresNegativeTest).toBe(false);
   });
+  test("widening counts as level 1 at least, and the mark is not carried over to code", () => {
+    const seats = [{ id: "uno", model: { instanceId: "p", model: "m" }, lenses: ["datos"] }];
+    const review = { levels: { "0": { maxLines: 50, seats }, "1": { seats, negativeTest: true }, "2": { seats, match: ["infra/**"] } }, verifier: { instanceId: "p", model: "j" } };
+    const r = repo([LOW], { review });
+    const low = r.plan(["docs/a.md"], { nivelRevision: 0 });
+    expect(low.requiresNegativeTest).toBe(false);
+    expect(expandPolitica(r.dir, low, [item("src/a.ts")]).requiresNegativeTest).toBe(true);
+    // Up to a level that does not ask: no demand, and no longer dependencies alone.
+    const start = r.plan(PLAN, { nivelRevision: 1 });
+    expect(start.soloDependencias).toBe(true);
+    const wide = expandPolitica(r.dir, start, [item("infra/a.tf")]) as any;
+    expect([wide.requiresNegativeTest, "soloDependencias" in wide]).toEqual([false, false]);
+  });
   test("the round back looks at its own commit", () => {
     const r = repo();
     const politica = r.plan(PLAN);

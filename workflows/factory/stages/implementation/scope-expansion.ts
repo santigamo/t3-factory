@@ -227,7 +227,8 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
   // With the level the Tech Lead gave it: that one may ask for a negative test too. Files added make it 1 at least.
   const next = applyPolicy(projectDir, { allowedPaths, stayClearPaths: politica.stayClearPaths, riskSuggested: politica.riskSuggested, nivelRevision: Math.max(1, politica.nivelRevision ?? 1) }, {});
   const requiresNegativeTest = politica.requiresNegativeTest || next.requiresNegativeTest;
-  const { soloDependencias, ...antes } = politica;
+  // Said again of the plan as it is now, never carried over.
+  const { soloDependencias: _, ...antes } = politica;
   const covered = next.requiresFullCheck ? scriptsCoveredBy(projectDir, next.fullCheck) : new Set();
   const scriptOf = (c) => /^(?:bun|pnpm|npm|yarn)\s+run\s+([\w:.-]+)$/.exec(c.trim())?.[1];
   const requiredChecks = [
@@ -243,7 +244,7 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
     riskLevel: Math.max(politica.riskLevel, next.riskLevel),
     riskReasons: [...new Set([...politica.riskReasons, ...next.riskReasons])],
     requiresNegativeTest,
-    ...(!requiresNegativeTest && (soloDependencias || next.soloDependencias) ? { soloDependencias: true } : {}),
+    ...(!requiresNegativeTest && next.soloDependencias ? { soloDependencias: true } : {}),
     requiresFullCheck: politica.requiresFullCheck || next.requiresFullCheck,
     requiredChecks,
     ...(structuredChecks.length ? { structuredChecks } : {}),
