@@ -1,4 +1,5 @@
 // Stage 02 worker agent: executes the approved task inside the isolated worktree.
+import { DEPENDENCY_FIELDS } from "../../shared/dependencies.ts";
 import { PR_SECTION_MAX_CHARS, PR_SUMMARY_MAX_CHARS } from "../../shared/pr-template.ts";
 
 // The PR text was written with the plan, before the work: only who does the work knows if it is still true.
@@ -45,7 +46,9 @@ export function buildWorkerPrompt(payload, checkout) {
     : "";
   const negRule = politica.requiresNegativeTest
     ? `\n- ${NEGATIVE_TEST_RULE}`
-    : "";
+    : politica.soloDependencias
+      ? `\n- Este plan es solo de dependencias y por eso no pide una prueba negativa: no añadas un test artificial. En \`package.json\` cambia solo ${DEPENDENCY_FIELDS.map((f) => `\`${f}\``).join(", ")}. Si hace falta tocar otro campo (\`scripts\`, por ejemplo), no lo toques: devuelve \`estado: "bloqueado"\` y di cuál y por qué.`
+      : "";
 
   // With `scopeExpansion` a file outside the plan is a question, not the end of the run.
   const scopeRule = politica.scopeExpansion

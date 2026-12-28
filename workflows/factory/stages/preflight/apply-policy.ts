@@ -3,6 +3,7 @@ import { checkFallbacks } from "../../shared/fallback.ts";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { basename, join } from "node:path";
+import { isDependencyFile } from "../../shared/dependencies.ts";
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
@@ -30,9 +31,15 @@ function decidedByRisk2(policy, paths) {
   return new Set(paths.filter((p) => rules.some((r) => (Array.isArray(r.match) ? r.match : []).some((g) => matchGuard(g, p)))));
 }
 
+// Only dependency files, with or without prose next to them (an upgrade note).
+export function onlyDependencies(paths) {
+  return paths.some(isDependencyFile) && paths.every((p) => isDependencyFile(p) || isContentPath(p));
+}
+
 // Does this review level ask for a negative test on these files? (policy `review.levels[n].negativeTest`)
-// Not for prose, a change of tests alone, or files a risk-2 rule opts out.
-export function levelNeedsNegativeTest(policy, nivel, paths) {
+// Not for prose, a change of tests alone, or files a risk-2 rule opts out. `soloDependencias`: nor for dependency
+// files, unless a rule asks for it in so many words.
+export function levelNeedsNegativeTest(policy, nivel, paths, { soloDependencias = false } = {}) {
   if (policy?.review?.levels?.[String(nivel)]?.negativeTest !== true) return false;
   const rules = (policy.riskRules || []).filter((r) => r.risk === 2);
   // Left out by a risk-2 rule that says so, unless another one asks for it.
@@ -40,7 +47,26 @@ export function levelNeedsNegativeTest(policy, nivel, paths) {
     const hits = rules.filter((r) => (r.match || []).some((g) => matchGuard(g, p)));
     return hits.length > 0 && hits.every((r) => r.requiresNegativeTest === false);
   };
-  return paths.some((p) => !isContentPath(p) && !canHoldTest(p) && !optedOut(p));
+  const asked = (p) => (policy.riskRules || []).some((r) => r.requiresNegativeTest === true && (r.match || []).some((g) => matchGuard(g, p)));
+  return paths.some((p) => !isContentPath(p) && !canHoldTest(p) && !optedOut(p) && !(soloDependencias && isDependencyFile(p) && !asked(p)));
+}
+
+// Does the plan need a negative test, and is it only the review level that asks? `soloDependencias` leaves the
+// dependency files out of every demand that is a default; a rule with `requiresNegativeTest: true` still counts.
+function negativeTestDemand(policy, paths, { suggested, nivel, soloDependencias }) {
+  const counts = (p) => !(soloDependencias && isDependencyFile(p));
+  const byRule = (policy.riskRules || []).some((r) => {
+    const hits = paths.filter((p) => (r.match || []).some((g) => matchGuard(g, p)));
+    return hits.length > 0 && (r.requiresNegativeTest === true || (r.requiresNegativeTest !== false && r.risk === 2 && hits.some(counts)));
+  });
+  // Risk-2 rules decided for their own paths. A risk 2 raised by the Tech Lead asks for a negative test when the
+  // plan touches code no such rule covers (an opt-out on infra/** must not silence it for apps/**); a content-only
+  // change (legal text, docs) has nothing to assert.
+  const decided = decidedByRisk2(policy, paths);
+  if (byRule || (suggested === 2 && paths.some((p) => !isContentPath(p) && !decided.has(p) && counts(p)))) return { exige: true, porNivel: false };
+  // The level the plan already points to can ask for one too: better written by the worker than missed in 04.
+  const porNivel = nivel !== null && levelNeedsNegativeTest(policy, nivel, paths, { soloDependencias });
+  return { exige: porNivel, porNivel };
 }
 
 // Fail in Encargo what would otherwise fail in Pruebas after paying for the Taller.
@@ -479,13 +505,11 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
 
   const suggested = validacion.riskSuggested === 2 ? 2 : 1;
   let riskFloor = 1;
-  let requiresNegativeTest = false;
   let requiresFullCheck = false;
   const riskReasons = [];
   const checks = new Set(Array.isArray(policy.defaultChecks) ? policy.defaultChecks : []);
   const structuredChecks = [];
   const seenStructured = new Set();
-  const decidedByRule = decidedByRisk2(policy, allowed);
 
   for (const rule of Array.isArray(policy.riskRules) ? policy.riskRules : []) {
     const patterns = Array.isArray(rule.match) ? rule.match : [];
@@ -493,9 +517,6 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     if (!hit) continue;
     const rRisk = rule.risk === 2 ? 2 : 1;
     if (rRisk > riskFloor) riskFloor = rRisk;
-    if (rule.requiresNegativeTest === true || (rule.requiresNegativeTest !== false && rRisk === 2)) {
-      requiresNegativeTest = true;
-    }
     if (rule.requiresFullCheck === true) requiresFullCheck = true;
     if (rule.reason && !riskReasons.includes(rule.reason)) riskReasons.push(rule.reason);
     for (const c of Array.isArray(rule.checks) ? rule.checks : []) checks.add(c);
@@ -515,15 +536,11 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     .map((r) => ({ match: [...r.match], reason: typeof r.reason === "string" && r.reason.trim() ? r.reason.trim() : null }));
 
   const riskLevel = Math.max(suggested, riskFloor);
-  // Risk-2 rules decided for their own paths above. A risk 2 raised by the Tech Lead asks for a
-  // negative test when the plan touches code no such rule covers (an opt-out on infra/** must not
-  // silence it for apps/**); a content-only change (legal text, docs) has nothing to assert.
-  if (suggested === 2 && allowed.some((p) => !isContentPath(p) && !decidedByRule.has(p))) requiresNegativeTest = true;
-
-  // The level the plan already points to can ask for one too: better written by the worker than missed in 04.
   const nivelPlan = policy.review ? chooseLevel(policy.review, { propuesto: validacion.nivelRevision ?? null, riskLevel, changedPaths: allowed }).nivel : null;
-  const porNivel = !requiresNegativeTest && nivelPlan !== null && levelNeedsNegativeTest(policy, nivelPlan, allowed);
-  if (porNivel) requiresNegativeTest = true;
+  const demand = (soloDependencias) => negativeTestDemand(policy, allowed, { suggested, nivel: nivelPlan, soloDependencias });
+  const { exige: requiresNegativeTest, porNivel } = demand(onlyDependencies(allowed));
+  // Spared for now: Pruebas asks for it if the diff turns out to change something else in a manifest.
+  const soloDependencias = !requiresNegativeTest && demand(false).exige;
 
   const fullCheck =
     typeof policy.fullCheck === "string" && policy.fullCheck.trim()
@@ -581,6 +598,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     riskLevel,
     riskReasons,
     requiresNegativeTest,
+    ...(soloDependencias ? { soloDependencias } : {}),
     requiresFullCheck,
     fullCheck,
     requiredChecks: [...checks],

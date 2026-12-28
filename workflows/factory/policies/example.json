@@ -76,7 +76,6 @@
         "package.json"
       ],
       "risk": 2,
-      "requiresNegativeTest": true,
       "requiresFullCheck": true,
       "requiresHumanApproval": true,
       "reason": "Public contracts, infra, CI or root dependencies",

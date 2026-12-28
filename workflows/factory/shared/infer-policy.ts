@@ -158,7 +158,6 @@ export function inferRepoPolicy(projectDir, opts = {}) {
     riskRules.push({
       match: r2Patterns,
       risk: 2,
-      requiresNegativeTest: true,
       ...(fullCheck ? { requiresFullCheck: true } : {}),
       reason: "Auto-detected sensitive paths (infra, CI, migrations or root package.json)",
     });

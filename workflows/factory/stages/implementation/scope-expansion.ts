@@ -240,6 +240,7 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
     riskLevel: Math.max(politica.riskLevel, next.riskLevel),
     riskReasons: [...new Set([...politica.riskReasons, ...next.riskReasons])],
     requiresNegativeTest: politica.requiresNegativeTest || next.requiresNegativeTest,
+    ...(politica.soloDependencias || next.soloDependencias ? { soloDependencias: true } : {}),
     requiresFullCheck: politica.requiresFullCheck || next.requiresFullCheck,
     requiredChecks,
     ...(structuredChecks.length ? { structuredChecks } : {}),
