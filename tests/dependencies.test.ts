@@ -146,6 +146,32 @@ describe("on the way", () => {
     r.write(MANIFEST, { ...UPGRADE, scripts: {} });
     expect(verifyDiff(r.checkout, wide, DONE).ok).toBe(false);
   });
+  test("a level that asks for the test still does after widening", () => {
+    const seats = [{ id: "uno", model: { instanceId: "p", model: "m" }, lenses: ["datos"] }];
+    const review = { levels: { "1": { seats }, "2": { seats, negativeTest: true } }, verifier: { instanceId: "p", model: "j" } };
+    const r = repo([LOW], { review });
+    const start = r.plan(PLAN, { nivelRevision: 2 });
+    expect(start).toMatchObject({ riskLevel: 1, requiresNegativeTest: false, soloDependencias: true });
+    const code = expandPolitica(r.dir, start, [item("src/a.ts")]) as any;
+    // Asked for now: it is no longer a change of dependencies alone.
+    expect([code.requiresNegativeTest, "soloDependencias" in code]).toEqual([true, false]);
+    r.write("src/a.ts", "export const a = 2;\n");
+    expect(verifyDiff(r.checkout, code, DONE)).toMatchObject({ ok: false, negativeTestStatus: "missing" });
+    const manifest = expandPolitica(r.dir, r.plan(["docs/a.md"], { nivelRevision: 2 }), [item(MANIFEST)]) as any;
+    expect(manifest).toMatchObject({ requiresNegativeTest: false, soloDependencias: true });
+    // A level that does not ask is not made to.
+    for (const nivelRevision of [1, undefined]) expect(expandPolitica(r.dir, r.plan(PLAN, { nivelRevision }), [item("src/a.ts")]).requiresNegativeTest).toBe(false);
+  });
+  test("the round back looks at its own commit", () => {
+    const r = repo();
+    const politica = r.plan(PLAN);
+    r.write(MANIFEST, UPGRADE);
+    execFileSync("git", ["commit", "-qam", "upgrade"], { cwd: r.dir });
+    const diffBase = execFileSync("git", ["rev-parse", "HEAD"], { cwd: r.dir }).toString().trim();
+    const again = (manifest: any) => (r.write(MANIFEST, manifest), verifyDiff(r.checkout, politica, DONE, { diffBase, expectedHead: diffBase }));
+    expect(again({ ...UPGRADE, dependencies: { lib: "2.0.1" } }).ok).toBe(true);
+    expect(again({ ...UPGRADE, scripts: {} }).violations.join()).toContain("cambia `scripts`");
+  });
   test("the mark survives the trip between stages", () => {
     const schemas = makeSchemas(StrictSchema) as any;
     const politica = repo().plan(PLAN);
@@ -158,5 +184,8 @@ describe("on the way", () => {
     expect(brief(r.plan(["docs/a.md"]))).not.toContain("solo de dependencias");
     expect(brief(r.plan([...PLAN, "src/a.test.ts"]))).toContain("`requiresNegativeTest = true`");
     expect(buildTechLeadPrompt("t")).toContain("solo cambia versiones en `package.json` y su lockfile no la necesita");
+    // Where a rule always asks, nobody is told otherwise.
+    expect(buildTechLeadPrompt("t", [], { riskRules: [{ ...RULE, requiresNegativeTest: true }] } as any)).toContain("donde el repo la pide siempre: package.json, apps/*/package.json");
+    expect(buildTechLeadPrompt("t", [], { riskRules: [RULE] } as any)).not.toContain("la pide siempre");
   });
 });
