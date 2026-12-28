@@ -4,7 +4,7 @@ import { join, resolve } from "node:path";
 import { git, gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { appendEventOnce, keepArtifact, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
-import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
+import { evaluateCi, readPr, requiredChecksOf, rerunFailed } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
 import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, settleIndex, restorePhoto } from "./cleanup.ts";
 import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, publishedTextFindings, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
@@ -43,7 +43,7 @@ export const CI_MAX_ROUNDS = 6;
 
 export function ciStopReason(ci, pr) {
   const where = pr?.prUrl ? ` (${pr.prUrl})` : "";
-  if (ci.verdict === "failing") return `CI en rojo${where}: ${ci.failing.map((c) => c.name).join(", ")}`;
+  if (ci.verdict === "failing") return `CI en rojo${ci.repetidos?.length ? " también al repetirla" : ""}${where}: ${ci.failing.map((c) => c.name).join(", ")}`;
   if (ci.verdict === "closed") return `El PR se cerró o se fusionó mientras esperaba la CI${where}.`;
   if (ci.verdict === "moved") return `Alguien empujó otro commit a la rama mientras esperaba la CI${where}.`;
   if (ci.verdict === "timeout" || ci.verdict === "pending") {
@@ -452,7 +452,10 @@ export function defineValidationWorkflow(ctx) {
       const timeout = politica.ciTimeout || "45 minutes";
       const requiredFor = (gh) => [...new Set([...requiredChecksOf(gh, publish.baseBranch), ...(politica.ciRequiredChecks || [])])];
       let ci = null;
-      for (let round = 1; round <= CI_MAX_ROUNDS; round++) {
+      // What was red the first time, once its jobs run again.
+      let repetidos = [];
+      let lastRound = CI_MAX_ROUNDS;
+      for (let round = 1; round <= lastRound; round++) {
         const sfx = round === 1 ? "" : `-${round}`;
         let timedOut = false;
         if (T3.pullRequests?.wait) {
@@ -471,30 +474,42 @@ export function defineValidationWorkflow(ctx) {
             try {
               // Not knowing the required checks is not "none required": read again next round.
               required = requiredFor(gh);
-              ev = evaluateCi({ pr: readPr(gh, publish.prNumber), expectedSha: publish.commitSha, required });
+              ev = evaluateCi({ pr: readPr(gh, publish.prNumber), expectedSha: publish.commitSha, required, repetidos });
             } catch {
               // gh or GitHub hiccup: count it as not finished yet, the next round reads again.
               ev = { verdict: "pending", checks: [], missing: [], failing: [] };
             }
-            const last = round === CI_MAX_ROUNDS;
+            const last = round === lastRound;
             const verdict = ev.verdict === "pending" && (timedOut || last) ? "timeout" : ev.verdict;
-            const result = { verdict, commitSha: publish.commitSha, required, missing: ev.missing, checks: ev.checks, failing: ev.failing, rounds: round };
+            const result = { verdict, commitSha: publish.commitSha, required, missing: ev.missing, checks: ev.checks, failing: ev.failing, rounds: round, ...(repetidos.length ? { repetidos: repetidos.map((c) => c.name) } : {}) };
             writeArtifact(rootRunId, scopedArtifactPath("ci.json", { iteration }), result);
             return result;
           }),
         );
-        if (ci.verdict !== "pending") break;
+        if (ci.verdict === "failing" && !repetidos.length) {
+          const { estado } = yield* step(
+            `ci-repetir${sfx}`,
+            { returns: schemas.CiRerunSchema },
+            Effect.sync(() => ({ estado: rerunFailed(ghRunner(cwd), ci.failing) })),
+          );
+          if (estado === "no") break;
+          if (estado === "repetido") {
+            repetidos = ci.failing;
+            lastRound = round + CI_MAX_ROUNDS;
+          }
+        } else if (ci.verdict !== "pending") break;
         yield* T3.sleep(`ci-pausa${sfx}`, "1 minute");
       }
       yield* Effect.sync(() =>
-        appendEventOnce(rootRunId, `${run.id}:validation.ci`, "validation.ci", { verdict: ci.verdict, rounds: ci.rounds, failing: ci.failing.map((c) => c.name) }),
+        appendEventOnce(rootRunId, `${run.id}:validation.ci`, "validation.ci", { verdict: ci.verdict, rounds: ci.rounds, failing: ci.failing.map((c) => c.name), ...(ci.repetidos ? { repetidos: ci.repetidos } : {}) }),
       );
       const reason = ciStopReason(ci, publish);
       if (reason) return yield* stop(reason);
       if (ci.verdict === "none") {
         return { status: "pr_ready", ...base, publish, ci, avisos: [...flaky, "El repo no corre CI en este PR."] };
       }
-      return { status: "ci_passed", ...base, publish, ci, avisos: flaky };
+      const repetida = ci.repetidos ? [`La CI falló y pasó al repetirla sin cambiar nada (${ci.repetidos.join(", ")}): puede ser un test inestable.`] : [];
+      return { status: "ci_passed", ...base, publish, ci, avisos: [...flaky, ...repetida] };
     }),
   );
 }

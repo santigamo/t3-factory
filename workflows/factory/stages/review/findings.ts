@@ -100,10 +100,16 @@ export function numberFindings(seats, prefix = "H") {
     .map(({ h, asiento }, i) => ({ ...h, id: `${prefix}${i + 1}`, asiento }));
 }
 
-// Which ones are dropped and why: [{ id, motivo }]. Reads git, so it runs once, inside a step.
-export function dropReasons(items, ctx) {
+// It was already in the base. It counts only when the verifier says that with it the task is not done.
+const INHERITED = "ya estaba en la base y el cambio no depende de ello";
+const isInherited = (h) => h.origen === "heredado";
+const staysOut = (h, v) => isInherited(h) && !(v?.veredicto === "confirmado" && v.incumpleTarea === true);
+
+// Which ones are dropped and why: [{ id, motivo }]. Reads git, so it runs once, inside a step. An inherited one goes
+// on only if the verifier will look at it (`checkMinors`: at the minors too).
+export function dropReasons(items, ctx, { checkMinors = false } = {}) {
   return items
-    .map((h) => ({ id: h.id, motivo: h.origen === "heredado" ? "ya estaba en la base y el cambio no depende de ello" : citationProblem(h, ctx) }))
+    .map((h) => ({ id: h.id, motivo: isInherited(h) && !isSerious(h) && !checkMinors ? INHERITED : citationProblem(h, ctx) }))
     .filter((d) => d.motivo);
 }
 
@@ -187,6 +193,10 @@ export function mergeVerdicts(hallazgos, verdicts) {
   for (const h of hallazgos) {
     const v = byId.get(h.id);
     const contradiction = v?.veredicto === "falso" && v.duplicadoDe && v.duplicadoDe !== h.id;
+    if (staysOut(h, v)) {
+      out.descartados.push({ ...h, motivo: cut([INHERITED, v?.motivo].filter(Boolean).join(". Según el verificador: "), 500) });
+      continue;
+    }
     if (!isSerious(h) && (contradiction || !["falso", "confirmado"].includes(v?.veredicto))) {
       out.menores.push(h);
       continue;
@@ -447,7 +457,8 @@ export function reviewRecord({ factoryCommit, plan, asientos, items, drops, verd
         archivo: h.archivo,
         linea: h.linea,
         llegoComo: h.severidad,
-        ...(dropped.has(h.id) ? { ...word(null), veredicto: "descartado", motivo: dropped.get(h.id) } : primera),
+        origen: h.origen,
+        ...(dropped.has(h.id) ? { ...word(null), veredicto: "descartado", motivo: dropped.get(h.id) } : staysOut(h, said.get(h.id)) ? { ...primera, veredicto: "descartado", severidad: null } : primera),
         mismoQue: root.get(h.id) || null,
         segunda: segunda && {
           modelo: byWhom.get(h.id),

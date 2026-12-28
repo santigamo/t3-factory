@@ -169,7 +169,9 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
       ciVeredicto: ciResult?.verdict ?? null,
       ciRondas: ciResult?.rounds ?? null,
       ciVerdeALaPrimera: ciResult && ciResult.verdict !== "none" ? // A review only sends back what CI had passed.
-          (iteration === 1 || Boolean(vuelta)) && ciResult.verdict === "passing" : null,
+          (iteration === 1 || Boolean(vuelta)) && ciResult.verdict === "passing" && !ciResult.repetidos?.length : null,
+      // Checks of the CI that were red and ran again on the same commit.
+      ciRepetidos: ciResult?.repetidos ?? [],
     },
     decisiones,
     // Files added to the plan during the run: why, and who approved each (juez, asesor or humano).

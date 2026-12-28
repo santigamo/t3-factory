@@ -158,7 +158,7 @@ export function defineReviewWorkflow(ctx) {
               commitSha: publish.commitSha,
               changedPaths: [...new Set([...payload.changedPaths, ...(plan.rutas || [])])],
               worktree: checkout.path,
-            }),
+            }, { checkMinors: plan.checkMinors }),
           }),
           catch: (err) => new Error(String(err?.message || err)),
         }),

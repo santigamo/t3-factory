@@ -69,8 +69,8 @@ export function allStepsOf(run) {
   return Array.isArray(run.childSteps) ? run.childSteps : run.steps || [];
 }
 
-// The CI wait runs in rounds: wait-ci, ci-result, ci-pausa, then wait-ci-2…
-export const CI_STEP_RE = /^(wait-ci|ci-result|ci-pausa)(-\d+)?$/;
+// The CI wait runs in rounds: wait-ci, ci-result, ci-repetir (a red one runs again), ci-pausa, then wait-ci-2…
+export const CI_STEP_RE = /^(wait-ci|ci-result|ci-repetir|ci-pausa)(-\d+)?$/;
 const CI_BAD_VERDICTS = new Set(["failing", "closed", "moved", "timeout"]);
 
 function asParsed(result) {

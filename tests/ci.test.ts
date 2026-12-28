@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import fs from "node:fs";
 import path from "node:path";
-import { evaluateCi, latestChecks, requiredChecksOf } from "../workflows/factory/stages/validation/ci.ts";
+import { evaluateCi, latestChecks, requiredChecksOf, rerunFailed } from "../workflows/factory/stages/validation/ci.ts";
 import { ciStopReason } from "../workflows/factory/stages/validation/workflow.ts";
 import { buildFinalReport } from "../workflows/factory/shared/final.ts";
 
@@ -91,11 +91,53 @@ describe("CI reading", () => {
   });
 });
 
+describe("a red CI runs once more", () => {
+  const job = (run: number, id: number) => `https://github.com/o/r/actions/runs/${run}/job/${id}`;
+  const red = (url: string | null, name = "tests") => ({ name, workflow: "CI", state: "failing", url });
+  // `runs`: what `gh run view` says of each one, or an error.
+  const fake = (runs: Record<string, any>, rerun = () => "") => {
+    const asked: string[] = [];
+    const gh = (a: string[]) => {
+      if (a[1] === "view") return JSON.stringify(runs[a[2]]);
+      asked.push(a.join(" "));
+      return rerun();
+    };
+    return { gh, asked };
+  };
+  const first = { status: "completed", attempt: 1, jobs: [{ url: job(7, 1) }, { url: job(7, 2) }] };
+  test("the failed jobs of each run, once, however many are red", () => {
+    const { gh, asked } = fake({ 7: first, 8: { ...first, jobs: [{ url: job(8, 3) }] } });
+    expect(rerunFailed(gh, [red(job(7, 1)), red(job(7, 2)), red(job(8, 3))])).toBe("repetido");
+    expect(asked).toEqual(["run rerun 7 --failed", "run rerun 8 --failed"]);
+  });
+  test("a red second try counts, and one asked before a crash is not asked again", () => {
+    const again = fake({ 7: { status: "completed", attempt: 2, jobs: [{ url: job(7, 9) }] } });
+    expect(rerunFailed(again.gh, [red(job(7, 9))])).toBe("no");
+    expect(rerunFailed(again.gh, [red(job(7, 1))])).toBe("repetido");
+    expect(again.asked).toEqual([]);
+  });
+  test("a run with jobs left waits, and what cannot run again stays red", () => {
+    const busy = fake({ 7: { ...first, status: "in_progress" } });
+    expect(rerunFailed(busy.gh, [red(job(7, 1))])).toBe("espera");
+    const other = fake({ 7: first });
+    for (const url of [null, "https://ci.example.com/1"]) expect(rerunFailed(other.gh, [red(job(7, 1)), red(url)])).toBe("no");
+    expect(rerunFailed(other.gh, [])).toBe("no");
+    expect([...busy.asked, ...other.asked]).toEqual([]);
+    expect(rerunFailed(fake({ 7: first }, () => { throw new Error("HTTP 403"); }).gh, [red(job(7, 1))])).toBe("no");
+  });
+  test("a red check that has not started over is pending; red again under another URL is red", () => {
+    const run = (id: number, conclusion: string) => [{ __typename: "CheckRun", name: "tests", workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: job(7, id), completedAt: "2026-01-01T00:00:00Z" }];
+    const read = (rollup: any[]) => evaluateCi({ pr: open(rollup), expectedSha: SHA, repetidos: [red(job(7, 1))] }).verdict;
+    expect([read(run(1, "FAILURE")), read(run(9, "FAILURE")), read(run(9, "SUCCESS"))]).toEqual(["pending", "failing", "passing"]);
+  });
+});
+
 describe("why wait-ci stops", () => {
   const ci = (over: any) => ({ verdict: "passing", failing: [], missing: [], ...over });
   const pr = { prUrl: "https://github.com/o/r/pull/1" };
   test("each bad verdict says why, with the PR", () => {
     expect(ciStopReason(ci({ verdict: "failing", failing: [{ name: "tests" }] }), pr)).toBe("CI en rojo (https://github.com/o/r/pull/1): tests");
+    expect(ciStopReason(ci({ verdict: "failing", failing: [{ name: "tests" }], repetidos: ["tests"] }), pr)).toBe("CI en rojo también al repetirla (https://github.com/o/r/pull/1): tests");
     expect(ciStopReason(ci({ verdict: "timeout", missing: ["typecheck & test"] }), pr)).toContain("sin aparecer: typecheck & test");
     expect(ciStopReason(ci({ verdict: "moved" }), pr)).toContain("empujó");
     expect(ciStopReason(ci({ verdict: "closed" }), pr)).toContain("se cerró");

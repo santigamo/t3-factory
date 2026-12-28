@@ -39,12 +39,14 @@ export function latestChecks(rollup) {
   return [...byKey.values()].map(({ at, ...rest }) => rest);
 }
 
-// verdict: passing | failing | pending | none | closed | moved
-export function evaluateCi({ pr, expectedSha, required = [] }) {
+// verdict: passing | failing | pending | none | closed | moved. `repetidos`: the red checks whose jobs were sent to run
+// again; GitHub gives each new try another URL, so one that still shows the old one has not started over yet.
+export function evaluateCi({ pr, expectedSha, required = [], repetidos = [] }) {
   const state = String(pr?.state || "").toUpperCase();
   if (state !== "OPEN") return { verdict: "closed", state, checks: [], missing: [], failing: [] };
   if (pr.headRefOid !== expectedSha) return { verdict: "moved", headRefOid: pr.headRefOid, checks: [], missing: [], failing: [] };
-  const checks = latestChecks(pr.statusCheckRollup);
+  const old = new Set(repetidos.map((c) => c.url));
+  const checks = latestChecks(pr.statusCheckRollup).map((c) => (c.state === "failing" && old.has(c.url) ? { ...c, state: "pending" } : c));
   const names = new Set(checks.map((c) => c.name));
   const missing = required.filter((r) => !names.has(r));
   // Any red check counts, required or not: the supervisor should not get a PR with red marks.
@@ -79,6 +81,25 @@ export function requiredChecksOf(gh, base) {
     if (!/40[34]/.test(String(err?.stderr || err?.message || err))) throw err;
   }
   return [...out];
+}
+
+// Runs the failed jobs again, once: a red CI may be a flaky test and not the change. "repetido": they are running or
+// ran again (also when T3 died after asking); "espera": the run has jobs left, ask later; "no": the red counts, because
+// it already is a second try, some check is not from GitHub Actions or GitHub would not do it.
+export function rerunFailed(gh, failing) {
+  const ids = failing.map((c) => /\/actions\/runs\/(\d+)\//.exec(c.url || "")?.[1]);
+  if (!ids.length || !ids.every(Boolean)) return "no";
+  try {
+    const runs = [...new Set(ids)].map((id) => ({ id, ...JSON.parse(gh(["run", "view", id, "--json", "status,attempt,jobs"])) }));
+    const isRed = (url) => failing.some((c) => c.url === url);
+    if (runs.some((r) => r.attempt > 1 && r.jobs.some((j) => isRed(j.url)))) return "no";
+    const first = runs.filter((r) => r.attempt === 1);
+    if (first.some((r) => r.status !== "completed")) return "espera";
+    for (const r of first) gh(["run", "rerun", r.id, "--failed"]);
+    return "repetido";
+  } catch {
+    return "no";
+  }
 }
 
 export function readPr(gh, number) {
