@@ -658,6 +658,30 @@ describe("the negative test a level asks for", () => {
     const rules = (...flags: any[]) => ({ ...pol, riskRules: flags.map((f) => ({ match: ["src/**"], risk: 2, ...(f === undefined ? {} : { requiresNegativeTest: f }) })) });
     expect([rules(true), rules(undefined), rules(false), rules(false, true)].map((p) => levelNeedsNegativeTest(p, 1, ["src/a.ts"]))).toEqual([true, true, false, true]);
   });
+  test("a change of dependencies alone does not need one; the published diff says if it is that", () => {
+    const upgrade = (manifest: any) => {
+      const s = setup();
+      const g = (...a: string[]) => execFileSync("git", a, { cwd: s.dir }).toString().trim();
+      s.write("package.json", JSON.stringify({ scripts: { test: "x" }, dependencies: { lib: "1.0.0" } }));
+      s.write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: levels("1") }));
+      g("add", "-A");
+      g("commit", "-qm", "base");
+      const baseSha = g("rev-parse", "HEAD");
+      s.write("package.json", JSON.stringify(manifest));
+      s.write("pnpm-lock.yaml", "lib: 2.0.0\n");
+      g("add", "-A");
+      g("commit", "-qm", "upgrade");
+      const commitSha = g("rev-parse", "HEAD");
+      // What counts is what was published, not what is left in the folder.
+      s.write("package.json", JSON.stringify({ scripts: { test: "y" } }));
+      const changedPaths = ["package.json", "pnpm-lock.yaml"];
+      const politica = applyPolicy(s.dir, { allowedPaths: changedPaths, stayClearPaths: [], riskSuggested: 1, nivelRevision: 1 }, { task: "x" });
+      expect(politica).toMatchObject({ requiresNegativeTest: false, soloDependencias: true, viabilidad: { ok: true } });
+      return prepareReview({ ...s.payload, politica, checkout: { ...s.payload.checkout, baseSha }, publish: { commitSha, prNumber: 5 }, changedPaths }).exigePrueba;
+    };
+    expect(upgrade({ scripts: { test: "x" }, dependencies: { lib: "2.0.0" } })).toBe(false);
+    expect(upgrade({ scripts: { test: "true" }, dependencies: { lib: "2.0.0" } })).toBe(true);
+  });
   test("after the round back it is looked up again, not asked to the verifier", () => {
     const review = { ...levels("1"), fixRounds: 1 };
     const s = withReview(review);

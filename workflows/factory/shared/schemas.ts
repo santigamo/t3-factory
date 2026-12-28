@@ -79,6 +79,8 @@ export function makeSharedSchemas(Schema) {
     riskLevel: Schema.Number,
     riskReasons: Schema.Array(Schema.String),
     requiresNegativeTest: Schema.Boolean,
+    // It would ask for one, but the plan only has dependency files: the diff must prove that is all it changes.
+    soloDependencias: Schema.optional(Schema.Boolean),
     requiresFullCheck: Schema.Boolean,
     fullCheck: Schema.optional(Schema.NullOr(Schema.String)),
     requiredChecks: Schema.Array(Schema.String),

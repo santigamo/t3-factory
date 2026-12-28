@@ -6,12 +6,13 @@
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { freezeOnce } from "../../shared/archive.ts";
+import { beyondDependencies } from "../../shared/dependencies.ts";
 import { git, gitTry } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
 import { askGroup, ASKS, FINDING_CHOICES, findingQuestion } from "../../shared/questions.ts";
 import { appendEventOnce, getLoadedFactoryCommit, getRunDir, scopedArtifactPath, sha256Short, writeArtifact } from "../../shared/telemetry.ts";
-import { levelNeedsNegativeTest, loadRepoPolicy } from "../preflight/apply-policy.ts";
+import { levelNeedsNegativeTest, loadRepoPolicy, onlyDependencies } from "../preflight/apply-policy.ts";
 import { chooseLevel, DEFAULT_REVIEW_TIMEOUT, DEFAULT_SECOND_MAX, SECURITY_SEAT, securitySeat } from "./config.ts";
 import { agreedChecked, agreedMinors, applyDecisions, batches, cleanRefs, commitReader, dropReasons, forPerson, fromRound, isSerious, joinPrevious, MAX_MINORS, mergeFixes, mergeVerdicts, missingNegativeTest, NEGATIVE_TEST_ID, numberFindings, related, reviewRecord, reviewVerdict, secondOpinionLots, splitFindings, unreadParts } from "./findings.ts";
 import { readLens } from "./lenses.ts";
@@ -55,7 +56,8 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
   if (security && securitySeat({ security: { ...review.security, level: 3 } }, { nivel, changedPaths: rutas })) found.add(SECURITY_SEAT);
   const mine = all.filter((s) => found.has(s.id));
   const seats = entera || mine.length === 0 ? all : mine;
-  const exigePrueba = levelNeedsNegativeTest({ ...policy, review }, nivel, changedPaths);
+  const soloDependencias = onlyDependencies(changedPaths) && beyondDependencies(checkout.path, checkout.baseSha, changedPaths, publish.commitSha).length === 0;
+  const exigePrueba = levelNeedsNegativeTest({ ...policy, review }, nivel, changedPaths, { soloDependencias });
   const at = (name) => scopedArtifactPath(`review/${name}`, { iteration });
   const abs = (rel) => join(getRunDir(rootRunId), "artifacts", rel);
   // A reviewer sent to a file that is not there would answer all the same: stop instead.
