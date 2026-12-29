@@ -193,7 +193,12 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return { aplicada: "se queda", sin_cambios: "sin cambios", descartada: `descartada: ${r.limpieza?.motivo}` }[r.limpieza?.estado] || "";
     case "probar-trozos":
       if (r.estado !== "comprobada") return `sin comprobar: ${r.motivo}`;
-      return r.sinDetectarTotal ? `${plural(r.sinDetectarTotal, "parte sin proteger", "partes sin proteger")} de ${r.partes}` : `todo lo probado (${r.detectadas} de ${r.partes})`;
+      return [
+        `${r.detectadas} de ${plural(r.partes, "parte protegida", "partes protegidas")}`,
+        r.sinDetectarTotal && `${r.sinDetectarTotal} sin proteger`,
+        r.sinCargar?.length && plural(r.sinCargar.length, "archivo sin cargar", "archivos sin cargar"),
+        r.sinProbar && `${r.sinProbar} sin probar`,
+      ].filter(Boolean).join(" · ");
     case "prepare-worktree":
       return r.branch || "";
     case "implement":

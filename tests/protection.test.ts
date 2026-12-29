@@ -7,6 +7,7 @@ import { makeSchemas } from "../workflows/factory/schemas.ts";
 import { buildFinalReport, writeFinalReport } from "../workflows/factory/shared/final.ts";
 import { buildExpandedBrief } from "../workflows/factory/stages/implementation/scope-expansion.ts";
 import { buildWorkerPrompt, checksRule } from "../workflows/factory/stages/implementation/worker.ts";
+import { stepSummary } from "../apps/factory-ui/src/lib/runDetail.js";
 import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildFacts } from "../workflows/factory/stages/review/prompts.ts";
 import { quickChecks, runTallerChecks } from "../workflows/factory/stages/validation/checks.ts";
@@ -160,12 +161,22 @@ describe("what the tests of a change protect", () => {
     const res = await look(repo(BASE, { ...CHANGE, "src/pay.test.js": T("shuts", body) }), { copiesRoot });
     expect(res.estado).toBe("comprobada");
     expect(fs.readdirSync(copiesRoot)).toEqual(["other-run"]);
+    // Not through a link, and one that leads nowhere is no problem.
+    const outside = path.join(tmp("t3f-out-"), "d");
+    fs.mkdirSync(outside, { mode: 0o555 });
+    fs.symlinkSync("loop", path.join(copiesRoot, "loop"));
+    fs.mkdirSync(path.join(copiesRoot, "l/in"), { recursive: true });
+    fs.symlinkSync(outside, path.join(copiesRoot, "l/in/out"));
+    fs.chmodSync(path.join(copiesRoot, "l/in"), 0o555);
+    discard(path.join(copiesRoot, "l"));
+    expect([fs.existsSync(path.join(copiesRoot, "l")), fs.statSync(outside).mode & 0o777]).toEqual([false, 0o555]);
+    expect((await look(repo(BASE, CHANGE), { copiesRoot })).estado).toBe("comprobada");
     // Not even when it cannot be deleted at all.
     expect(() => discard("/dev/null/x")).not.toThrow();
   });
 
   test("a passing negative test that prints something else is not one that fails", async () => {
-    const say = (title: string, extra: string) => `const { pay } = require("./pay.js"); let bad = false; try { pay({ admin: true }, -1); bad = true } catch {}\nconsole.log(bad ? "✓ ${title} (312 ms)" : "✓ ${title}"); console.log(bad ? "${title} 1.02s" : "${title} 12ms"); if (bad) console.log("  (pass) some file > ${title}"); ${extra}`;
+    const say = (title: string, extra: string) => `const { pay } = require("./pay.js"); let bad = false; try { pay({ admin: true }, -1); bad = true } catch {}\nconsole.log(bad ? "✓ ${title} (312 ms)" : "✓ ${title}"); console.log(bad ? "${title} 1.02s" : "${title} 12ms"); if (bad) console.log("  (pass) some file > ${title}"); console.log("t.py::${title} PASSED [" + (bad ? "100%]" : " 50%]")); ${extra}`;
     const r = repo(BASE, { ...CHANGE, "src/pay.test.js": say("refuses it", "process.exit(bad ? 1 : 0);") });
     const res = await look(r, { pruebaNegativa: { path: "src/pay.test.js", nombre: "refuses it" } });
     expect(res.detectadas).toBe(2);
@@ -385,6 +396,16 @@ else process.exit(1);
   });
 });
 
+describe("the page", () => {
+  test("says what was protected, and never that all is well when nothing was seen", () => {
+    const R = { estado: "comprobada", partes: 4, detectadas: 4, sinDetectarTotal: 0, sinCargar: [], sinProbar: 0 };
+    const say = (r: any) => stepSummary("probar-trozos", { ...R, ...r });
+    expect(say({})).toBe("4 de 4 partes protegidas");
+    expect(say({ detectadas: 0, sinCargar: [{ archivo: "a", partes: 3 }], sinProbar: 1 })).toBe("0 de 4 partes protegidas · 1 archivo sin cargar · 1 sin probar");
+    expect(say({ detectadas: 3, sinDetectarTotal: 1 })).toBe("3 de 4 partes protegidas · 1 sin proteger");
+  });
+});
+
 describe("what the agents read", () => {
   const facts = (proteccion: any) => buildFacts({ task: "t", decisiones: [], checkout: { path: "/w", baseSha: "a", baseBranch: "main" }, publish: { commitSha: "b" }, politica: { riskLevel: 2, riskReasons: [] }, files: [], proteccion });
   const P = { estado: "comprobada", motivo: null, partes: 4, detectadas: 2, sinDetectar: [{ tipo: "guarda", archivo: "src/pay.js", linea: 3, codigo: "if (`x`) return;" }], sinDetectarTotal: 2, sinCargar: [], sinProbar: 0, archivosNuevos: 1, negativa: { vistaFallar: true, donde: "src/pay.js:2" } };
@@ -476,9 +497,18 @@ describe("the quick checks of the plan, for the Taller", () => {
     fs.mkdirSync(path.join(r.dir, "dist"));
     expect(go("root1").stdout).toContain("✓ npm run use");
     fs.mkdirSync(path.join(art, "iter-2"));
-    fs.writeFileSync(path.join(art, "iter-2/policy.json"), JSON.stringify({ requiredChecks: [`npm run ${long}1`, `npm run ${long}2`], fullCheck: null }));
+    // What a fix round leaves: its checkout, and the plan where it was.
+    fs.copyFileSync(path.join(art, "checkout.json"), path.join(art, "iter-2/checkout.json"));
+    fs.writeFileSync(path.join(art, "policy.json"), JSON.stringify({ requiredChecks: [`npm run ${long}1`, `npm run ${long}2`], fullCheck: null }));
     expect(go("root1").status).toBe(0);
     expect(fs.readdirSync(path.join(art, "iter-2/checks")).length).toBe(2);
+  });
+
+  test("one that ran out of time is not tried again", async () => {
+    const { r } = run({ a: mark("a"), slow: "node -e \"require('fs').appendFileSync('ran.txt','slow ');setTimeout(()=>{},9000)\"" }, {});
+    const res = await runTallerChecks(r.dir, { requiredChecks: ["npm run a", "npm run slow"] }, { baseSha: r.sha, timeoutMs: 1500 });
+    expect(res.results.map((x: any) => x.ok)).toEqual([true, false]);
+    expect(fs.readFileSync(path.join(r.dir, "ran.txt"), "utf8").match(/slow/g)!.length).toBe(1);
   });
 
   test("they run at once, and the structured ones after the rest", async () => {

@@ -27,8 +27,9 @@ const read = (...names) => {
   }
   return { v: null, iteration: 1 };
 };
-const { v: politica, iteration } = read("policy-ampliada.json", "policy.json");
-const { v: checkout } = read("checkout.json");
+const { v: politica } = read("policy-ampliada.json", "policy.json");
+// Every round writes its checkout; the plan stays the first one unless it was widened again.
+const { v: checkout, iteration } = read("checkout.json");
 if (!politica || !checkout?.path) fin(2, `No encuentro el plan y el worktree del run ${rootRunId}.`);
 if (!quickChecks(politica).length && !politica.structuredChecks?.length) fin(0, "El plan no tiene checks rápidos: el completo lo pasa la factory después.");
 

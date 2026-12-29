@@ -415,9 +415,10 @@ export async function runTallerChecks(worktreePath, politica, overrides = {}) {
   };
   await Promise.all(Array.from({ length: Math.min(TALLER_PARALLEL, quick.length) }, work));
   // One that failed next to others may have tripped over them (a build that rewrites what a test reads): only what
-  // fails alone is a failure.
+  // fails alone is a failure. The same for a lock another one
+  // had. Not one that ran out of time: it would only take as long again.
   if (quick.length > 1) {
-    for (const [i, r] of results.entries()) if (!r.ok && !r.timedOut && r.kind !== "config") results[i] = await alone({ requiredChecks: [quick[i]] });
+    for (const [i, r] of results.entries()) if (!r.ok && !r.timedOut) results[i] = await alone({ requiredChecks: [quick[i]] });
   }
   for (const sc of politica.structuredChecks || []) results.push(await alone({ structuredChecks: [sc] }));
   return { ok: results.every((r) => r.ok), results };

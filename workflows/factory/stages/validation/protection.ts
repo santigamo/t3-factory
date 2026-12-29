@@ -2,8 +2,8 @@
 // worktree, and the tests of the change run each time (0 tokens). A part nobody misses goes to the reviewers: it is
 // normal in a refactor, and a finding when it guards something. It never stops a run: what cannot be looked at is said.
 import { randomBytes } from "node:crypto";
-import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isDependencyFile } from "../../shared/dependencies.ts";
 import { gitBuf, splitNullPaths } from "../../shared/git.ts";
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
@@ -188,9 +188,15 @@ export function copyTree(cwd, dst) {
 
 // Never throws: a test may leave folders nobody can write in, or a process that still does.
 export function discard(dir) {
+  // Never through a link, and what goes away meanwhile does not stop the rest.
   const open = (d) => {
-    chmodSync(d, 0o700);
-    for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(join(d, e.name));
+    try {
+      if (!lstatSync(d).isDirectory()) return;
+      chmodSync(d, 0o700);
+      for (const e of readdirSync(d)) open(join(d, e));
+    } catch {
+      // gone, or not ours
+    }
   };
   for (const before of [() => {}, open]) {
     try {
@@ -208,7 +214,7 @@ const DAY = 24 * 60 * 60 * 1000;
 function sweep(copiesRoot) {
   for (const name of existsSync(copiesRoot) ? readdirSync(copiesRoot) : []) {
     const dir = join(copiesRoot, name);
-    if (Date.now() - (statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > DAY) discard(dir);
+    if (Date.now() - (lstatSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > DAY) discard(dir);
   }
 }
 
@@ -239,7 +245,7 @@ const titleRe = (name) => {
   return fixed.length ? new RegExp(fixed.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")) : null;
 };
 // The lines with the title that do not say it passed, without what changes from one run to the next.
-const PASSED_RE = /^\s*(?:[✓✔√]|ok\b|\(pass\)|PASS\b)|\b(?:PASSED|ok)\s*$/;
+const PASSED_RE = /^\s*(?:[✓✔√]|ok\b|\(pass\)|PASS\b)|\b(?:PASSED|ok)\s*(?:\[\s*\d+%\])?\s*$/;
 const TIME_RE = /\(?\b\d+(?:\.\d+)?\s?m?s\b\)?/g;
 const linesOf = (out, re) => plain(out).split("\n").filter((l) => re.test(l) && !PASSED_RE.test(l.replace(TIME_RE, ""))).map((l) => l.replace(TIME_RE, "").replace(/\d+/g, "N").trim());
 
@@ -269,7 +275,8 @@ const NOTHING = { estado: "no_comprobada", motivo: null, partes: 0, detectadas: 
 const cannot = (motivo, extra = {}) => ({ ...NOTHING, ...extra, motivo });
 
 const NO_START = "no se pudo arrancar el comando de los tests";
-const BROKEN = ")]} this file does not load\n";
+// Nobody can load this: not code, nor a template that takes any text (PHP, Svelte).
+const BROKEN = "<?php )]} {#if\n";
 
 export async function checkProtection({ copiesRoot, name, ...args }) {
   const dir = join(copiesRoot, name);
@@ -297,7 +304,9 @@ async function undoEach({ cwd, base, head, changedPaths, protection, pruebaNegat
 
   // Nothing undone yet, in every copy at once: tests that share a port or a file fail here, and then go one by one.
   let started = now();
-  let clean = await Promise.all(copies.map((c) => runTests(c, commands, stop, now)));
+  // Half the time at most, or copies that wait for each other would leave none for that.
+  const half = copies.length > 1 ? started + (stop - started) / 2 : stop;
+  let clean = await Promise.all(copies.map((c) => runTests(c, commands, half, now)));
   if (copies.length > 1 && !clean.every((r) => r.ok)) {
     copies = [copies[0]];
     started = now();
@@ -311,6 +320,7 @@ async function undoEach({ cwd, base, head, changedPaths, protection, pruebaNegat
 
   // The tests with one file changed: null when the time ran out before they ended.
   const withFile = async (root, path, change) => {
+    if (now() >= stop) return null;
     const file = join(root, path);
     const text = readFileSync(file, "utf8");
     writeFileSync(file, change(text));
