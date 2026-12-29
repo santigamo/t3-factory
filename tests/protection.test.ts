@@ -449,7 +449,18 @@ describe("what the agents read", () => {
     expect(only).not.toContain("taller-check");
     expect(checksRule({ requiredChecks: [], structuredChecks: [{ label: "pytest", bin: "pytest" }] }, "root1")).toContain("(`pytest`)");
     expect(checksRule({ requiredChecks: ["pnpm run fast"] }, "root1", "/no/such.ts")).toBe("");
-    expect(checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check" }, "root1")).not.toContain("lo pasa la factory");
+  });
+
+  test("and a plan without the full check says it is not asked for, nor in parts", () => {
+    const left = checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check" }, "root1");
+    expect(left).toContain("El plan no pide `pnpm run check`");
+    expect(left).toContain("ni entero ni por partes");
+    expect(left).not.toContain("lo pasa la factory");
+    // Asked for: the other sentence, never both.
+    expect(checksRule({ requiredChecks: ["pnpm run fast", "pnpm run check"], fullCheck: "pnpm run check" }, "root1")).not.toContain("El plan no pide");
+    // Nobody else would run it: no PR, or a plan with no checks at all.
+    expect(checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check", forge: "none" }, "root1")).not.toContain("El plan no pide");
+    expect(checksRule({ requiredChecks: [], fullCheck: "pnpm run check" }, "root1")).toBe("");
   });
 });
 
