@@ -388,6 +388,12 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
             La factory deshizo el cambio por partes y pasó sus tests cada vez: {r.detectadas} de {r.partes} hicieron fallar alguno.
             {r.sinProbar > 0 && ` ${r.sinProbar} quedaron sin probar por tiempo.`}
           </p>
+          {r.sinCargar?.length > 0 && (
+            <div>
+              <Label>Los tests del cambio no cargan estos archivos</Label>
+              <Lines items={r.sinCargar.map((x) => x.archivo)} />
+            </div>
+          )}
           {r.sinDetectar?.length > 0 && (
             <div>
               <Label>Nadie lo nota si se deshace ({r.sinDetectarTotal})</Label>

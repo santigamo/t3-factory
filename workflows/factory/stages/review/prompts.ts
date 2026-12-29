@@ -19,12 +19,15 @@ export function protectionFacts(p) {
   if (!p) return "";
   const head = "\n## Qué protegen los tests del cambio\n\n";
   const nuevos = p.archivosNuevos ? ` En los archivos nuevos (${p.archivosNuevos}) solo se probó a quitar las comprobaciones que salen antes de tiempo (\`if\` con \`return\`, \`throw\`…).` : "";
-  if (p.estado !== "comprobada") return `${head}La factory no pudo comprobarlo: ${p.motivo}. Míralo leyendo.\n`;
+  // Text of the change and of its commands, inside a line of the facts: one line, and no way out of its backticks.
+  const flat = (s) => String(s ?? "").replace(/\s+/g, " ").replaceAll("`", "'");
+  if (p.estado !== "comprobada") return `${head}La factory no pudo comprobarlo: \`${flat(p.motivo)}\`. Míralo leyendo.\n`;
   return (
-    `${head}La factory deshizo el cambio por partes, una cada vez, y pasó los tests del propio cambio: de ${p.partes}, ${p.detectadas} hicieron fallar algún test${p.sinDetectarTotal ? `, ${p.sinDetectarTotal} no` : ""}${p.sinProbar ? ` y ${p.sinProbar} quedaron sin probar por tiempo` : ""}.${nuevos}${p.motivo ? ` Ojo: ${p.motivo}.` : ""}\n` +
-    (p.negativa ? (p.negativa.vistaFallar ? `\nLa prueba negativa declarada falló al deshacer \`${p.negativa.donde}\`.\n` : "\nLa prueba negativa declarada no falló, con su título, en ninguna: comprueba leyendo que protege algo.\n") : "") +
+    `${head}La factory deshizo el cambio por partes, una cada vez, y pasó los tests del propio cambio: de ${p.partes}, ${p.detectadas} hicieron fallar algún test${p.sinDetectarTotal ? `, ${p.sinDetectarTotal} no` : ""}${p.sinProbar ? ` y ${p.sinProbar} quedaron sin probar por tiempo` : ""}.${nuevos}${p.motivo ? ` Ojo: \`${flat(p.motivo)}\`.` : ""}\n` +
+    (p.sinCargar.length ? `\nLos tests del cambio no cargan ${p.sinCargar.map((x) => `\`${flat(x.archivo)}\``).join(", ")}, o lo leen de otro sitio: se puede romper entero y siguen pasando. Es normal si solo hay tipos; si no, mira si otro test del repo lo cubre.\n` : "") +
+    (p.negativa ? (p.negativa.vistaFallar ? `\nLa prueba negativa declarada falló al deshacer \`${flat(p.negativa.donde)}\`.\n` : "\nLa prueba negativa declarada no falló, con su título, en ninguna: comprueba leyendo que protege algo.\n") : "") +
     (p.sinDetectar.length
-      ? `\nNingún test del cambio nota si se deshace esto${p.sinDetectarTotal > p.sinDetectar.length ? ` (las primeras ${p.sinDetectar.length})` : ""}:\n\n${p.sinDetectar.map((x) => `- \`${x.archivo}:${x.linea}\` ${x.tipo === "guarda" ? "(comprobación quitada) " : ""}\`${x.codigo.replaceAll("\`", "'")}\``).join("\n")}\n\n` +
+      ? `\nNingún test del cambio nota si se deshace esto${p.sinDetectarTotal > p.sinDetectar.length ? ` (las primeras ${p.sinDetectar.length})` : ""}:\n\n${p.sinDetectar.map((x) => `- \`${flat(x.archivo)}:${x.linea}\` ${x.tipo === "guarda" ? "(comprobación quitada) " : ""}\`${flat(x.codigo)}\``).join("\n")}\n\n` +
         "Es normal en una reorganización, un tipo o un texto, y otro test del repo puede cubrirlo: no es un hallazgo por sí solo. Sí lo es si decide permisos, dinero, datos o concurrencia, o es el fallo que la tarea arregla, y buscas en el repo y nada lo prueba.\n"
       : "")
   );

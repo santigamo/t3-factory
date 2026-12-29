@@ -1,7 +1,8 @@
 // What do the tests of a change really protect? Every part of it is undone, one at a time and in copies of the
 // worktree, and the tests of the change run each time (0 tokens). A part nobody misses goes to the reviewers: it is
 // normal in a refactor, and a finding when it guards something. It never stops a run: what cannot be looked at is said.
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomBytes } from "node:crypto";
+import { chmodSync, constants, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { isDependencyFile } from "../../shared/dependencies.ts";
 import { gitBuf, splitNullPaths } from "../../shared/git.ts";
@@ -53,18 +54,23 @@ export function guardEnd(lines, from) {
   const ind = indentOf(first);
   const elseAt = (i) => /^\s*(?:\}\s*)?(?:else|elif)\b/.test(lines[i] ?? "");
   if (/^\s*if\b.*\)\s*(?:return|throw|continue|break)\b.*;?\s*$/.test(first) && !/\{\s*$/.test(first)) return elseAt(from + 1) ? null : from + 1;
+  if (/^\s*if\b.*:\s*(?:return|raise|continue|break)\b/.test(first) && !first.includes("{")) return elseAt(from + 1) ? null : from + 1;
   const python = /:\s*(?:#.*)?$/.test(first);
   let end = null;
-  for (let i = from + 1; i < lines.length && i <= from + MAX_GUARD; i++) {
+  let last = from;
+  let i = from + 1;
+  for (; i < lines.length && i <= from + MAX_GUARD; i++) {
     if (!lines[i].trim()) continue;
     if (python ? indentOf(lines[i]) <= ind : indentOf(lines[i]) === ind && /^\s*\}/.test(lines[i])) {
-      end = python ? i : /^\s*\}\s*;?\s*$/.test(lines[i]) ? i + 1 : null;
+      end = python ? last + 1 : /^\s*\}\s*;?\s*$/.test(lines[i]) ? i + 1 : null;
       break;
     }
     if (!python && indentOf(lines[i]) < ind) return null;
-    if (python && i === lines.length - 1) end = lines.length;
+    last = i;
   }
-  if (end === null || elseAt(end) || !lines.slice(from, end).some((l) => EXIT_RE.test(l))) return null;
+  if (python && end === null && i >= lines.length) end = last + 1;
+  const next = python ? i : end;
+  if (end === null || elseAt(next) || !lines.slice(from, end).some((l) => EXIT_RE.test(l))) return null;
   return end;
 }
 
@@ -97,13 +103,15 @@ export function changeParts(cwd, base, head, paths) {
     const patch = gitBuf(cwd, ["-c", "core.quotepath=off", "diff", "-U0", "--no-color", "--no-ext-diff", "--no-renames", base, head, "--", path]).toString("utf8");
     const isNew = /^new file mode/m.test(patch.split("\n@@")[0]);
     if (isNew) nuevos++;
-    const lines = readFileSync(full, "utf8").split("\n");
+    const lines = readFileSync(full, "utf8").split(/\r?\n/);
+    // Python has no empty blocks: without its only line a function would not even load.
+    const nothing = (i) => (/\.py$/i.test(path) ? [`${lines[i].slice(0, indentOf(lines[i]))}pass`] : []);
     for (const h of parseHunks(patch)) {
       const inside = [];
       for (let i = h.from; i < h.from + h.count; i++) {
         const end = guardEnd(lines, i);
         if (end === null || end > h.from + h.count) continue;
-        inside.push({ kind: "guarda", path, from: i, to: end, put: [] });
+        inside.push({ kind: "guarda", path, from: i, to: end, put: nothing(i) });
         i = end - 1;
       }
       const whole = inside.length === 1 && h.old.length === 0 && idle([...lines.slice(h.from, inside[0].from), ...lines.slice(inside[0].to, h.from + h.count)]);
@@ -116,26 +124,26 @@ export function changeParts(cwd, base, head, paths) {
 
 // --- the copies -----------------------------------------------------------------------------------
 
-const KEPT_DOTS = new Set([".bin", ".pnpm", ".bun", ".modules.yaml", ".package-lock.json"]);
+const CACHES = new Set([".cache", ".vite", ".vite-temp", ".vitest", ".tmp"]);
+const VENV_RE = /(?:^|\/)\.?venv\/$/;
 
-// `node_modules` by links. A package of the repo itself is a link to its folder: in the copy it must lead to the
-// copy's, or the tests would go on reading the code nobody touched.
+// `node_modules` by links. One that leads to somewhere in the repo leads to the same place of the copy: a package of
+// the repo itself, or its command in `.bin`, would go on being the code nobody touched.
 function linkModules(src, dst, root, rootCopy) {
   mkdirSync(dst, { recursive: true });
   for (const e of readdirSync(src, { withFileTypes: true })) {
-    if (e.name.startsWith(".") && !KEPT_DOTS.has(e.name)) continue;
+    if (CACHES.has(e.name)) continue;
     const from = join(src, e.name);
     const to = join(dst, e.name);
-    if (e.isDirectory() && e.name.startsWith("@")) {
+    if (e.isDirectory() && (e.name.startsWith("@") || e.name === ".bin")) {
       linkModules(from, to, root, rootCopy);
       continue;
     }
     let target = from;
     if (e.isSymbolicLink()) {
-      const link = readlinkSync(from);
-      const at = isAbsolute(link) ? link : resolve(dirname(from), link);
-      const rel = relative(root, at);
-      if (!rel.startsWith("..") && !isAbsolute(rel) && !rel.split(sep).includes("node_modules")) target = join(rootCopy, rel);
+      target = resolve(src, readlinkSync(from));
+      const rel = relative(root, target);
+      if (!rel.startsWith("..") && !isAbsolute(rel)) target = join(rootCopy, rel);
     }
     symlinkSync(target, to);
   }
@@ -150,8 +158,9 @@ export function copyTree(cwd, dst) {
   mkdirSync(dst, { recursive: true, mode: 0o700 });
   const copy = realpathSync(dst);
   const files = splitNullPaths(gitBuf(root, ["ls-files", "-z"], 30000, 50 * 1024 * 1024));
-  const ignored = splitNullPaths(gitBuf(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], 30000, 50 * 1024 * 1024)).filter((p) => !p.endsWith("/"));
-  for (const p of [...files, ...ignored]) {
+  const ignored = splitNullPaths(gitBuf(root, ["ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"], 30000, 50 * 1024 * 1024));
+  const small = new Set(ignored.filter((p) => !p.endsWith("/")));
+  for (const p of [...files, ...small]) {
     const from = join(root, p);
     let st;
     try {
@@ -159,17 +168,48 @@ export function copyTree(cwd, dst) {
     } catch {
       continue;
     }
-    if (st.isDirectory() || (ignored.includes(p) && st.size > MAX_IGNORED)) continue;
+    if (st.isDirectory() || (small.has(p) && st.size > MAX_IGNORED)) continue;
     const to = join(copy, p);
     mkdirSync(dirname(to), { recursive: true });
     if (st.isSymbolicLink()) symlinkSync(readlinkSync(from), to);
     else if (st.isFile()) copyFileSync(from, to, constants.COPYFILE_FICLONE);
+  }
+  for (const p of ignored.filter((x) => VENV_RE.test(x))) {
+    const to = join(copy, p.slice(0, -1));
+    mkdirSync(dirname(to), { recursive: true });
+    symlinkSync(join(root, p.slice(0, -1)), to);
   }
   for (const dir of new Set(["", ...files.filter((p) => basename(p) === "package.json").map((p) => dirname(p)).filter((d) => d !== ".")])) {
     const mods = join(root, dir, "node_modules");
     if (existsSync(mods) && !lstatSync(mods).isSymbolicLink()) linkModules(mods, join(copy, dir, "node_modules"), root, copy);
   }
   return copy;
+}
+
+// Never throws: a test may leave folders nobody can write in, or a process that still does.
+export function discard(dir) {
+  const open = (d) => {
+    chmodSync(d, 0o700);
+    for (const e of readdirSync(d, { withFileTypes: true })) if (e.isDirectory()) open(join(d, e.name));
+  };
+  for (const before of [() => {}, open]) {
+    try {
+      before(dir);
+      rmSync(dir, { recursive: true, force: true, maxRetries: 2 });
+      return;
+    } catch {
+      // opened up and tried once more; what is left goes with the next sweep
+    }
+  }
+}
+
+const DAY = 24 * 60 * 60 * 1000;
+// What a cancelled run, or a restart of T3 in the middle, left behind.
+function sweep(copiesRoot) {
+  for (const name of existsSync(copiesRoot) ? readdirSync(copiesRoot) : []) {
+    const dir = join(copiesRoot, name);
+    if (Date.now() - (statSync(dir, { throwIfNoEntry: false })?.mtimeMs ?? Infinity) > DAY) discard(dir);
+  }
 }
 
 // --- running it -----------------------------------------------------------------------------------
@@ -186,7 +226,8 @@ export function testCommands(protection, tests, first = null) {
     }
     const cwd = protection.runners[i].cwd || ".";
     if (!by.has(i)) by.set(i, { cwd, argv: [...protection.runners[i].argv] });
-    by.get(i).argv.push(relative(cwd, t));
+    const file = relative(cwd, t);
+    by.get(i).argv.push(file.startsWith("-") ? `./${file}` : file);
   }
   return { commands: [...by.values()], sinRunner };
 }
@@ -197,14 +238,21 @@ const titleRe = (name) => {
   const fixed = String(name || "").split(/%[sdifjop#%]|\$\{[^}]*\}|\$\w+/).map((x) => x.trim()).filter((x) => x.length >= 4);
   return fixed.length ? new RegExp(fixed.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join(".*")) : null;
 };
-const linesOf = (out, re) => plain(out).split("\n").filter((l) => re.test(l)).map((l) => l.replace(/\d+/g, "N").trim());
+// The lines with the title that do not say it passed, without what changes from one run to the next.
+const PASSED_RE = /^\s*(?:[✓✔√]|ok\b|\(pass\)|PASS\b)|\b(?:PASSED|ok)\s*$/;
+const TIME_RE = /\(?\b\d+(?:\.\d+)?\s?m?s\b\)?/g;
+const linesOf = (out, re) => plain(out).split("\n").filter((l) => re.test(l) && !PASSED_RE.test(l.replace(TIME_RE, ""))).map((l) => l.replace(TIME_RE, "").replace(/\d+/g, "N").trim());
 
-async function runTests(root, commands, timeoutMs) {
+// All the commands share the time there is. `late`: it ran out before they ended.
+async function runTests(root, commands, until, now) {
   let out = "";
   for (const c of commands) {
-    const r = await runSingleCommand(join(root, c.cwd), c.argv[0], c.argv.slice(1), timeoutMs, true, { NO_COLOR: "1", FORCE_COLOR: "0", CI: "1" });
+    const left = until - now();
+    if (left <= 0) return { ok: false, out, late: true };
+    // Python would go on using what it compiled of a file changed within the same second.
+    const r = await runSingleCommand(join(root, c.cwd), c.argv[0], c.argv.slice(1), left, true, { NO_COLOR: "1", FORCE_COLOR: "0", CI: "1", PYTHONDONTWRITEBYTECODE: "1" });
     out += `${r.stdoutFull}\n${r.stderrFull}\n`;
-    if (!r.ok) return { ok: false, out, spawnError: r.spawnError };
+    if (!r.ok) return { ok: false, out, spawnError: r.spawnError, late: r.timedOut };
   }
   return { ok: true, out };
 }
@@ -217,20 +265,24 @@ const describePart = (lines, p) => {
   return { tipo: p.kind, archivo: p.path, linea: Math.min(p.from + 1, Math.max(lines.length, 1)), codigo: (now.length ? now.join(" ") : `(quitado) ${was.join(" ")}`).slice(0, SHOWN) };
 };
 
-const NOTHING = { estado: "no_comprobada", motivo: null, partes: 0, detectadas: 0, sinDetectar: [], sinDetectarTotal: 0, sinProbar: 0, archivosNuevos: 0, negativa: null };
+const NOTHING = { estado: "no_comprobada", motivo: null, partes: 0, detectadas: 0, sinDetectar: [], sinDetectarTotal: 0, sinCargar: [], sinProbar: 0, archivosNuevos: 0, negativa: null };
 const cannot = (motivo, extra = {}) => ({ ...NOTHING, ...extra, motivo });
 
-export async function checkProtection(args) {
+const NO_START = "no se pudo arrancar el comando de los tests";
+const BROKEN = ")]} this file does not load\n";
+
+export async function checkProtection({ copiesRoot, name, ...args }) {
+  const dir = join(copiesRoot, name);
   try {
-    return await undoEach(args);
+    sweep(copiesRoot);
+    // A folder of its own each time: after a restart, tests of the time before may still be writing in the other.
+    return await undoEach({ ...args, copiesDir: join(dir, randomBytes(4).toString("hex")) });
   } catch (err) {
-    return cannot(String(err?.message || err).slice(0, 200));
+    return cannot(String(err?.message || err).replace(/\s+/g, " ").slice(0, 200));
   } finally {
-    rmSync(args.copiesDir, { recursive: true, force: true });
+    discard(dir);
   }
 }
-
-const NO_START = "no se pudo arrancar el comando de los tests";
 
 async function undoEach({ cwd, base, head, changedPaths, protection, pruebaNegativa = null, copiesDir, now = Date.now }) {
   const conf = { ...PROTECTION_DEFAULTS, ...protection };
@@ -241,47 +293,81 @@ async function undoEach({ cwd, base, head, changedPaths, protection, pruebaNegat
   const { parts, nuevos } = changeParts(cwd, base, head, changedPaths);
   if (!parts.length) return cannot("el cambio no tiene código que deshacer por partes", { archivosNuevos: nuevos });
   const stop = now() + conf.minutes * 60000;
-  const copies = [];
-  const newCopy = () => {
-    const dst = join(copiesDir, String(copies.length + 1));
-    copies.push(dst);
-    return copyTree(cwd, dst);
-  };
-  const one = newCopy();
-  const started = now();
-  const clean = await runTests(one, commands, Math.max(1000, stop - started));
-  if (!clean.ok) return cannot(clean.spawnError ? NO_START : "los tests del cambio no pasan en una copia del worktree, sin tocar nada", { partes: parts.length, archivosNuevos: nuevos });
+  let copies = Array.from({ length: Math.min(conf.parallel, parts.length) }, (_, i) => copyTree(cwd, join(copiesDir, String(i + 1))));
+
+  // Nothing undone yet, in every copy at once: tests that share a port or a file fail here, and then go one by one.
+  let started = now();
+  let clean = await Promise.all(copies.map((c) => runTests(c, commands, stop, now)));
+  if (copies.length > 1 && !clean.every((r) => r.ok)) {
+    copies = [copies[0]];
+    started = now();
+    clean = [await runTests(copies[0], commands, stop, now)];
+  }
+  if (!clean[0].ok) {
+    const why = clean[0].spawnError ? NO_START : clean[0].late ? `los tests del cambio no acaban en ${conf.minutes} min` : "los tests del cambio no pasan en una copia del worktree, sin tocar nada";
+    return cannot(why, { partes: parts.length, archivosNuevos: nuevos });
+  }
   const each = Math.max(30000, (now() - started) * 4);
-  const title = pruebaNegativa?.nombre ? titleRe(pruebaNegativa.nombre) : null;
-  const usual = title ? new Set(linesOf(clean.out, title)) : null;
-  const out = parts.map(() => null);
-  let negativa = null;
-  let next = 0;
-  const work = async (root) => {
-    while (next < parts.length && now() < stop) {
-      const i = next++;
-      const p = parts[i];
-      const file = join(root, p.path);
-      const text = readFileSync(file, "utf8");
-      const lines = text.split("\n");
-      writeFileSync(file, [...lines.slice(0, p.from), ...p.put, ...lines.slice(p.to)].join("\n"));
-      try {
-        const r = await runTests(root, commands, each);
-        if (r.spawnError) throw new Error(NO_START);
-        out[i] = { ok: !r.ok, ...describePart(lines, p) };
-        if (!r.ok && !negativa && title && linesOf(r.out, title).some((l) => !usual.has(l))) negativa = `${p.path}:${out[i].linea}`;
-      } finally {
-        writeFileSync(file, text);
-      }
+
+  // The tests with one file changed: null when the time ran out before they ended.
+  const withFile = async (root, path, change) => {
+    const file = join(root, path);
+    const text = readFileSync(file, "utf8");
+    writeFileSync(file, change(text));
+    try {
+      const own = now() + each;
+      const r = await runTests(root, commands, Math.min(own, stop), now);
+      if (r.spawnError) throw new Error(NO_START);
+      return r.late && own > stop ? null : r;
+    } finally {
+      writeFileSync(file, text);
     }
   };
-  const more = Math.min(conf.parallel, parts.length) - 1;
-  // Every copy ends before they are deleted, also when one of them breaks.
-  const ended = await Promise.allSettled([work(one), ...Array.from({ length: more }, async () => work(newCopy()))]);
-  const broken = ended.find((r) => r.status === "rejected");
-  if (broken) throw broken.reason;
-  const done = out.filter(Boolean);
-  const lost = done.filter((r) => !r.ok).map(({ ok: _, ...r }) => r);
+  // Shared out among the copies. Every one ends before they are deleted, and none goes on once one breaks.
+  const shareOut = async (items, run) => {
+    let next = 0;
+    let broken = false;
+    const work = async (root) => {
+      while (!broken && next < items.length) {
+        try {
+          await run(root, items[next++]);
+        } catch (err) {
+          broken = true;
+          throw err;
+        }
+      }
+    };
+    const failed = (await Promise.allSettled(copies.map(work))).find((r) => r.status === "rejected");
+    if (failed) throw failed.reason;
+  };
+
+  // A file that can be broken whole without a test failing is not loaded by them, or they read it somewhere else:
+  // its parts say nothing one by one.
+  const unread = new Set();
+  await shareOut([...new Set(parts.map((p) => p.path))], async (root, path) => {
+    if ((await withFile(root, path, () => BROKEN))?.ok) unread.add(path);
+  });
+
+  const title = pruebaNegativa?.nombre ? titleRe(pruebaNegativa.nombre) : null;
+  const usual = title ? new Set(linesOf(clean[0].out, title)) : null;
+  const seen = new Map();
+  let negativa = null;
+  await shareOut(parts.filter((p) => !unread.has(p.path)), async (root, p) => {
+    let part = null;
+    const r = await withFile(root, p.path, (text) => {
+      const lines = text.split("\n");
+      part = describePart(lines, p);
+      const eol = text.includes("\r\n") ? "\r" : "";
+      return [...lines.slice(0, p.from), ...p.put.map((l) => l.replace(/\r$/, "") + eol), ...lines.slice(p.to)].join("\n");
+    });
+    if (!r) return;
+    seen.set(p, { ok: !r.ok, part });
+    if (!r.ok && !negativa && title && linesOf(r.out, title).some((l) => !usual.has(l))) negativa = `${p.path}:${part.linea}`;
+  });
+
+  const done = parts.map((p) => seen.get(p)).filter(Boolean);
+  const lost = done.filter((r) => !r.ok).map((r) => r.part);
+  const sinCargar = [...unread].map((archivo) => ({ archivo, partes: parts.filter((p) => p.path === archivo).length }));
   return {
     estado: "comprobada",
     motivo: sinRunner.length ? `sin pasar, porque la política no dice cómo: ${sinRunner.slice(0, 3).join(", ")}` : null,
@@ -289,7 +375,8 @@ async function undoEach({ cwd, base, head, changedPaths, protection, pruebaNegat
     detectadas: done.length - lost.length,
     sinDetectar: lost.slice(0, LISTED),
     sinDetectarTotal: lost.length,
-    sinProbar: parts.length - done.length,
+    sinCargar,
+    sinProbar: parts.length - done.length - sinCargar.reduce((n, x) => n + x.partes, 0),
     archivosNuevos: nuevos,
     negativa: title ? { vistaFallar: Boolean(negativa), donde: negativa } : null,
   };

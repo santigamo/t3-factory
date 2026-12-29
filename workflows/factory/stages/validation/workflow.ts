@@ -466,10 +466,11 @@ export function defineValidationWorkflow(ctx) {
                 changedPaths: diff.changedPaths,
                 protection: politica.protection,
                 pruebaNegativa: implementation.worker?.pruebaNegativa || null,
-                copiesDir: join(getWorktreesRoot(), ".copias", `${rootRunId.replace(/[^a-zA-Z0-9-]+/g, "-").slice(0, 60)}-${iteration}`),
+                copiesRoot: join(getWorktreesRoot(), ".copias"),
+                name: `${rootRunId.replace(/[^a-zA-Z0-9-]+/g, "-").slice(0, 60)}-${iteration}`,
               });
               writeArtifact(rootRunId, scopedArtifactPath("proteccion.json", { iteration }), result);
-              appendEventOnce(rootRunId, `${run.id}:validation.protection`, "validation.protection", { iteration, estado: result.estado, motivo: result.motivo, partes: result.partes, detectadas: result.detectadas, sinDetectar: result.sinDetectarTotal, sinProbar: result.sinProbar });
+              appendEventOnce(rootRunId, `${run.id}:validation.protection`, "validation.protection", { iteration, estado: result.estado, motivo: result.motivo, partes: result.partes, detectadas: result.detectadas, sinDetectar: result.sinDetectarTotal, sinCargar: result.sinCargar.length, sinProbar: result.sinProbar });
               return result;
             },
             catch: (err) => new Error(String(err?.message || err)),

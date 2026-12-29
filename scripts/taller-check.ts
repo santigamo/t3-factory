@@ -22,20 +22,20 @@ const read = (...names) => {
   for (const iteration of [2, 1]) {
     for (const name of names) {
       const v = readRunJson(rootRunId, join("artifacts", scopedArtifactPath(name, { iteration })));
-      if (v) return v;
+      if (v) return { v, iteration };
     }
   }
-  return null;
+  return { v: null, iteration: 1 };
 };
-const politica = read("policy-ampliada.json", "policy.json");
-const checkout = read("checkout.json");
+const { v: politica, iteration } = read("policy-ampliada.json", "policy.json");
+const { v: checkout } = read("checkout.json");
 if (!politica || !checkout?.path) fin(2, `No encuentro el plan y el worktree del run ${rootRunId}.`);
 if (!quickChecks(politica).length && !politica.structuredChecks?.length) fin(0, "El plan no tiene checks rápidos: el completo lo pasa la factory después.");
 
 const prefix = `taller-${new Date().toISOString().replace(/\D/g, "").slice(8, 14)}-`;
-const { ok, results } = await runTallerChecks(checkout.path, politica, { rootRunId, baseSha: checkout.baseSha, logPrefix: prefix });
+const { ok, results } = await runTallerChecks(checkout.path, politica, { rootRunId, baseSha: checkout.baseSha, logPrefix: prefix, iteration });
 const secs = (r) => `${Math.round(r.durationMs / 1000)} s`;
 const lines = results.map((r) => `${r.ok ? "✓" : "✗"} ${r.command} (${secs(r)}${r.timedOut ? ", sin acabar a tiempo" : ""})`);
 for (const r of results.filter((x) => !x.ok)) lines.push(`\n--- ${r.command}: final de la salida ---\n${failureOf(r).log || "(sin salida)"}`);
-if (!ok) lines.push(`\nSalida entera en ${join(getRunDir(rootRunId) || "", "artifacts", "checks", `${prefix}*`)}`);
+if (!ok) lines.push(`\nSalida entera en ${join(getRunDir(rootRunId) || "", "artifacts", scopedArtifactPath(`checks/${prefix}*`, { iteration }))}`);
 fin(ok ? 0 : 1, lines.join("\n"));

@@ -27,7 +27,7 @@ const NEGATIVE_TEST_WHERE =
 // With `protection` the factory undoes every part of the change later on: seeing the test fail once is enough.
 export const negativeTestRule = (politica) =>
   NEGATIVE_TEST_ASK +
-  (politica?.protection
+  (politica?.protection && politica.forge !== "none"
     ? ". Mírala fallar UNA vez por el motivo correcto: escríbela antes que el arreglo, o quita un momento la protección y vuelve a ponerla. No rompas nada más a mano ni montes scripts para hacerlo: la factory deshará después cada parte de tu cambio, en copias, y verá si algún test lo nota."
     : ", quita un momento la protección para comprobar que falla por el motivo correcto y vuelve a ponerla.") +
   NEGATIVE_TEST_WHERE;
@@ -37,11 +37,14 @@ const CHECK_SCRIPT = resolve(realpathSync(dirname(fileURLToPath(import.meta.url)
 // One order for the quick checks of the plan. The full one is the factory's, right after: running it twice only waits.
 export function checksRule(politica, rootRunId, script = CHECK_SCRIPT) {
   const full = String(politica.fullCheck || "").trim();
-  const quick = quickChecks(politica);
-  if (!rootRunId || !quick.length || !existsSync(script)) return "";
+  const quick = [...quickChecks(politica), ...(politica.structuredChecks || []).map((c) => c.label || c.bin)];
   return (
-    `   - Para los checks rápidos del plan (${quick.map((c) => `\`${c}\``).join(", ")}) usa \`node --experimental-strip-types '${script}' ${rootRunId}\`: los pasa a la vez, espera a que acaben y enseña solo los fallos. No montes tu propio lanzador ni esperes con \`sleep\`.\n` +
-    (full && politica.requiredChecks.includes(full) ? `   - \`${full}\` lo pasa la factory en cuanto acabes, y si falla te lo devuelve: no lo pases tú salvo que tu cambio pueda romper algo que esas pruebas no ven.\n` : "")
+    (rootRunId && quick.length && existsSync(script)
+      ? `   - Para los checks rápidos del plan (${quick.map((c) => `\`${c}\``).join(", ")}) usa \`node --experimental-strip-types '${script}' ${rootRunId}\`: los pasa a la vez, espera a que acaben y enseña solo los fallos. No montes tu propio lanzador ni esperes con \`sleep\`.\n`
+      : "") +
+    (full && politica.requiredChecks?.includes(full)
+      ? `   - \`${full}\` lo pasa la factory en cuanto acabes, y si falla te lo devuelve. No lo pases tú, salvo que tu cambio pueda romper algo lejos de lo que tocas: mientras trabajas te bastan los tests de lo que tocas.\n`
+      : "")
   );
 }
 

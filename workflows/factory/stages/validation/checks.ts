@@ -397,21 +397,29 @@ export function quickChecks(politica) {
 
 const TALLER_PARALLEL = 3;
 
-// The same checks as Pruebas, for the Taller: several at once, every failure and not only the first, once each. The
+// The same checks as Pruebas, for the Taller: several at once, every failure and not only the first. The
 // structured ones may copy files into the worktree: they wait for the rest and go one by one.
 export async function runTallerChecks(worktreePath, politica, overrides = {}) {
-  const alone = (extra) => runChecks(worktreePath, { ...politica, requiredChecks: [], structuredChecks: [], requiresFullCheck: false, ...extra }, { ...overrides, retry: false });
+  // Each has its own number: the name of a log is cut short, and two alike would be the same file.
+  let n = 0;
+  const alone = async (extra) =>
+    (await runChecks(worktreePath, { ...politica, requiredChecks: [], structuredChecks: [], requiresFullCheck: false, ...extra }, { ...overrides, retry: false, logPrefix: `${overrides.logPrefix || ""}${++n}-` })).results[0];
   const quick = quickChecks(politica);
   const results = quick.map(() => null);
   let next = 0;
   const work = async () => {
     while (next < quick.length) {
       const i = next++;
-      results[i] = (await alone({ requiredChecks: [quick[i]] })).results[0];
+      results[i] = await alone({ requiredChecks: [quick[i]] });
     }
   };
   await Promise.all(Array.from({ length: Math.min(TALLER_PARALLEL, quick.length) }, work));
-  for (const sc of politica.structuredChecks || []) results.push((await alone({ structuredChecks: [sc] })).results[0]);
+  // One that failed next to others may have tripped over them (a build that rewrites what a test reads): only what
+  // fails alone is a failure.
+  if (quick.length > 1) {
+    for (const [i, r] of results.entries()) if (!r.ok && !r.timedOut && r.kind !== "config") results[i] = await alone({ requiredChecks: [quick[i]] });
+  }
+  for (const sc of politica.structuredChecks || []) results.push(await alone({ structuredChecks: [sc] }));
   return { ok: results.every((r) => r.ok), results };
 }
 

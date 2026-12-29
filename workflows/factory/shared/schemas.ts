@@ -179,6 +179,8 @@ export function makeSharedSchemas(Schema) {
     detectadas: Schema.Number,
     sinDetectar: Schema.Array(Schema.Struct({ tipo: Schema.Literals(["trozo", "guarda"]), archivo: Schema.String, linea: Schema.Number, codigo: Schema.String })),
     sinDetectarTotal: Schema.Number,
+    // Files the tests of the change do not even load, with how many parts each has.
+    sinCargar: Schema.Array(Schema.Struct({ archivo: Schema.String, partes: Schema.Number })),
     sinProbar: Schema.Number,
     archivosNuevos: Schema.Number,
     // The declared negative test: did it ever turn red, and undoing what. null: none was declared.

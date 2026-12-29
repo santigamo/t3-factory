@@ -402,7 +402,7 @@ describe("the stage", () => {
     write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, levels: { ...REVIEW.levels, "1": { seats: ids.map((i) => seat(i)) } } } }));
     execFileSync("git", ["commit", "-qam", "policy"], { cwd: payload.project });
     payload.publish.commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: payload.project }).toString().trim();
-    const proteccion = { estado: "comprobada", motivo: null, partes: 2, detectadas: 1, sinDetectar: [{ tipo: "trozo", archivo: "src/a.ts", linea: 2, codigo: "NOBODY SEES THIS" }], sinDetectarTotal: 1, sinProbar: 0, archivosNuevos: 0, negativa: null };
+    const proteccion = { estado: "comprobada", motivo: null, partes: 2, detectadas: 1, sinDetectar: [{ tipo: "trozo", archivo: "src/a.ts", linea: 2, codigo: "NOBODY SEES THIS" }], sinDetectarTotal: 1, sinCargar: [], sinProbar: 0, archivosNuevos: 0, negativa: null };
     const { log, limits } = drive({ ...payload, proteccion }, () => clean);
     expect(log.map((l) => l.name)).toEqual(ids.map((i) => `revisor-${i}`));
     expect(limits[0]).toEqual([7, "unbounded"]);

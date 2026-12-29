@@ -497,7 +497,7 @@ describe("factory.ts passes the plan in force from stage to stage", () => {
     expect(finalOf(home).senales.ampliaciones).toBe(2);
   });
   test("what the tests protect reaches 04 and final.json, and nothing is made up when nobody looked", async () => {
-    const proteccion = { estado: "comprobada", motivo: null, partes: 2, detectadas: 1, sinDetectar: [{ tipo: "trozo", archivo: "src/a.ts", linea: 1, codigo: "a" }], sinDetectarTotal: 1, sinProbar: 0, archivosNuevos: 0, negativa: null };
+    const proteccion = { estado: "comprobada", motivo: null, partes: 2, detectadas: 1, sinDetectar: [{ tipo: "trozo", archivo: "src/a.ts", linea: 1, codigo: "a" }], sinDetectarTotal: 1, sinCargar: [], sinProbar: 0, archivosNuevos: 0, negativa: null };
     const reviewed = { ...pre, value: { ...pre.value, politica: { ...P0, inspeccion: true } } };
     const seen = async (val: any) => {
       const { home, out } = await go({ "pre-check": reviewed, implementation: impl(), validation: val, review: { outcome: "stopped", reason: "ENOUGH" } });

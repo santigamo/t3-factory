@@ -201,7 +201,7 @@ On `stopped`:
 
 `ampliaciones` lists the files added to the plan during the run: `path`, `motivo`, `por` (`juez`: automatic, `asesor`, `humano`), `razon` and the human's `nota`. The automatic ones passed on size and form, not on meaning: name them to whoever reviews the PR.
 
-`proteccion` says what the tests of the change protect of it (`null`: the policy or the plan did not ask): of `partes`, how many made a test fail when undone (`detectadas`), and the ones nobody missed (`sinDetectar`, up to 20 of `sinDetectarTotal`). It blocks nothing and is no finding by itself: the reviewers had it. `no_comprobada` says why in `motivo`; if it is always the same one, the policy's `protection.runners` is wrong: tell the human.
+`proteccion` says what the tests of the change protect of it (`null`: the policy or the plan did not ask): of `partes`, how many made a test fail when undone (`detectadas`), and the ones nobody missed (`sinDetectar`, up to 20 of `sinDetectarTotal`). `sinCargar` are changed files those tests never load. It blocks nothing and is no finding by itself: the reviewers had it. `no_comprobada` says why in `motivo`; if it is always the same one, the policy's `protection.runners` is wrong: tell the human.
 
 `limpieza` is what the cleanup before the checks did (`null`: the policy has none): `aplicada` (with its files), `descartada` (it overstepped, `motivo` says how), `deshecha` (a check failed with it), `sin_cambios` or `omitida`. In the last four the PR has the worker's code as it was.
 

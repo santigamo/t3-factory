@@ -4,13 +4,13 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { makeSchemas } from "../workflows/factory/schemas.ts";
-import { buildFinalReport } from "../workflows/factory/shared/final.ts";
+import { buildFinalReport, writeFinalReport } from "../workflows/factory/shared/final.ts";
 import { buildExpandedBrief } from "../workflows/factory/stages/implementation/scope-expansion.ts";
 import { buildWorkerPrompt, checksRule } from "../workflows/factory/stages/implementation/worker.ts";
 import { applyPolicy, validatePolicy } from "../workflows/factory/stages/preflight/apply-policy.ts";
 import { buildFacts } from "../workflows/factory/stages/review/prompts.ts";
 import { quickChecks, runTallerChecks } from "../workflows/factory/stages/validation/checks.ts";
-import { changeParts, checkProtection, copyTree, guardEnd, isProductionCode, parseHunks, testCommands } from "../workflows/factory/stages/validation/protection.ts";
+import { changeParts, checkProtection, copyTree, discard, guardEnd, isProductionCode, parseHunks, testCommands } from "../workflows/factory/stages/validation/protection.ts";
 import { defineValidationWorkflow } from "../workflows/factory/stages/validation/workflow.ts";
 import { decode } from "./schema-double.ts";
 import { Effect, makeT3, Option, StrictSchema } from "./t3-double.ts";
@@ -47,13 +47,13 @@ const CHANGE = {
   "src/pay.js": "exports.pay = (u, n) => {\n  if (n < 0) throw new Error(\"no\");\n  if (!u.admin) {\n    return 0;\n  }\n  return n;\n};\nexports.label = () => \"b\";\n",
   "src/pay.test.js": T("refuses a negative amount", 'const { pay } = require("./pay.js"); assert.throws(() => pay({ admin: true }, -1)); assert.equal(pay({ admin: true }, 2), 2)'),
 };
-const look = (r: any, more: any = {}) => checkProtection({ cwd: r.dir, base: r.sha, head: r.head, changedPaths: r.changed, protection: RUN, copiesDir: path.join(tmp("t3f-copies-"), "run"), ...more });
+const look = (r: any, more: any = {}) => checkProtection({ cwd: r.dir, base: r.sha, head: r.head, changedPaths: r.changed, protection: RUN, copiesRoot: tmp("t3f-copies-"), name: "run", ...more });
 
 describe("what the tests of a change protect", () => {
   test("a part no test misses comes out, and one a test guards does not", async () => {
     const r = repo(BASE, CHANGE);
-    const copiesDir = path.join(tmp("t3f-copies-"), "run");
-    const res = await look(r, { copiesDir, pruebaNegativa: { path: "src/pay.test.js", nombre: "refuses a negative amount" } });
+    const copiesRoot = tmp("t3f-copies-");
+    const res = await look(r, { copiesRoot, pruebaNegativa: { path: "src/pay.test.js", nombre: "refuses a negative amount" } });
     expect(res).toMatchObject({ estado: "comprobada", motivo: null, partes: 4, sinProbar: 0, archivosNuevos: 0 });
     // Each guard alone, the hunk that brought both, and the label.
     expect(res.sinDetectar).toEqual([
@@ -65,7 +65,7 @@ describe("what the tests of a change protect", () => {
     // Nothing was touched where the work is, and the copies are gone.
     expect(r.g("status", "--porcelain")).toBe("");
     expect(fs.readFileSync(path.join(r.dir, "src/pay.js"), "utf8")).toBe(CHANGE["src/pay.js"]);
-    expect(fs.existsSync(copiesDir)).toBe(false);
+    expect(fs.readdirSync(copiesRoot)).toEqual([]);
     expect(decode(makeSchemas(StrictSchema).ProtectionResultSchema, res)).toEqual(res);
   });
 
@@ -110,12 +110,78 @@ describe("what the tests of a change protect", () => {
 
   test("the time runs out: what was not tried is counted", async () => {
     const r = repo(BASE, CHANGE);
-    let calls = 0;
-    // The clock jumps past the end after the clean run and the first part.
-    const res = await look(r, { protection: { ...RUN, parallel: 1 }, now: () => (++calls > 4 ? 120000 : 0) });
+    const mark = path.join(tmp("t3f-mark-"), "runs");
+    fs.writeFileSync(path.join(r.dir, "run.js"), `require("fs").appendFileSync(${JSON.stringify(mark)}, "x");\n${RUNNER}`);
+    const runs = () => (fs.existsSync(mark) ? fs.readFileSync(mark, "utf8").length : 0);
+    // Clean, the whole file broken, and the first part.
+    const res = await look(r, { protection: { ...RUN, parallel: 1 }, now: () => (runs() >= 3 ? 120000 : 0) });
     expect(res.estado).toBe("comprobada");
     expect(res.sinProbar).toBe(3);
     expect(res.detectadas + res.sinDetectarTotal).toBe(1);
+  });
+
+  test("a part still running when the time ends was not tried, and is cut there", async () => {
+    // Undoing the guard makes the test wait far beyond the end.
+    const r = repo(BASE, { ...CHANGE, "src/pay.test.js": T("waits", 'const { pay } = require("./pay.js"); try { pay({ admin: true }, -1); require("child_process").spawnSync("sleep", ["30"]) } catch {}') });
+    const from = Date.now();
+    const res = await look(r, { protection: { ...RUN, minutes: 0.05 } });
+    expect(Date.now() - from).toBeLessThan(12000);
+    expect(res.estado).toBe("comprobada");
+    expect(res.sinProbar).toBeGreaterThan(0);
+    expect(res.detectadas).toBe(0);
+  }, 20000);
+
+  test("a clean run that does not fit in the time is said, with all its commands sharing it", async () => {
+    const slow = 'require("child_process").spawnSync("sleep", ["2"])';
+    const r = repo(BASE, { ...CHANGE, "src/pay.test.js": T("a", slow), "lib/b.test.js": T("b", slow) });
+    const two = { runners: [{ match: ["src/**"], argv: ["node", "run.js"] }, { match: ["lib/**"], argv: ["node", "run.js"] }], parallel: 1, minutes: 0.05 };
+    expect((await look(r, { protection: two })).motivo).toContain("no acaban en");
+  }, 20000);
+
+  test("a file the tests do not load is said once, and not part by part", async () => {
+    const r = repo({ ...BASE, "src/far.js": "exports.a = 1;\n\nexports.b = 1;\n" }, { ...CHANGE, "src/far.js": "exports.a = 2;\n\nexports.b = 2;\n" });
+    const res = await look(r);
+    expect(res).toMatchObject({ partes: 6, detectadas: 2, sinDetectarTotal: 2, sinProbar: 0, sinCargar: [{ archivo: "src/far.js", partes: 2 }] });
+  });
+
+  test("tests that get in each other's way go one by one", async () => {
+    const lock = path.join(tmp("t3f-lock-"), "l");
+    const body = `const fs = require("fs"); fs.mkdirSync(${JSON.stringify(lock)}); try { require("./pay.js"); require("child_process").spawnSync("sleep", ["0.4"]) } finally { fs.rmdirSync(${JSON.stringify(lock)}) }`;
+    const res = await look(repo(BASE, { ...CHANGE, "src/pay.test.js": T("alone", body) }));
+    expect(res).toMatchObject({ estado: "comprobada", partes: 4, detectadas: 0, sinDetectarTotal: 4 });
+  }, 20000);
+
+  test("what the tests leave behind never breaks the step, and is swept", async () => {
+    const copiesRoot = tmp("t3f-copies-");
+    fs.mkdirSync(path.join(copiesRoot, "old/x"), { recursive: true });
+    fs.utimesSync(path.join(copiesRoot, "old"), 1000, 1000);
+    fs.mkdirSync(path.join(copiesRoot, "other-run"));
+    const body = 'const fs = require("fs"); if (!fs.existsSync("shut")) { fs.mkdirSync("shut"); fs.writeFileSync("shut/a", ""); fs.chmodSync("shut", 0o555) } require("./pay.js")';
+    const res = await look(repo(BASE, { ...CHANGE, "src/pay.test.js": T("shuts", body) }), { copiesRoot });
+    expect(res.estado).toBe("comprobada");
+    expect(fs.readdirSync(copiesRoot)).toEqual(["other-run"]);
+    // Not even when it cannot be deleted at all.
+    expect(() => discard("/dev/null/x")).not.toThrow();
+  });
+
+  test("a passing negative test that prints something else is not one that fails", async () => {
+    const say = (title: string, extra: string) => `const { pay } = require("./pay.js"); let bad = false; try { pay({ admin: true }, -1); bad = true } catch {}\nconsole.log(bad ? "✓ ${title} (312 ms)" : "✓ ${title}"); console.log(bad ? "${title} 1.02s" : "${title} 12ms"); if (bad) console.log("  (pass) some file > ${title}"); ${extra}`;
+    const r = repo(BASE, { ...CHANGE, "src/pay.test.js": say("refuses it", "process.exit(bad ? 1 : 0);") });
+    const res = await look(r, { pruebaNegativa: { path: "src/pay.test.js", nombre: "refuses it" } });
+    expect(res.detectadas).toBe(2);
+    expect(res.negativa).toEqual({ vistaFallar: false, donde: null });
+  });
+
+  test("Python: nothing compiled is reused, a guard alone in its function leaves a `pass`, and CRLF is kept", async () => {
+    const py = (t: string) => t.replaceAll("\n", "\r\n");
+    const run = { runners: [{ match: ["**/test_*.py"], argv: ["python3"] }], minutes: 1, parallel: 1 };
+    const r = repo(
+      { "pay.py": py("def pay(n):\n    return 1\n\ndef check(n):\n    'x'\n") },
+      { "pay.py": py("def pay(n):\n    return 2\n\ndef check(n):\n    if n < 0: # never\n        raise ValueError()\n"), "test_pay.py": "import pay, sys\nassert sys.dont_write_bytecode\nassert pay.pay(1) == 2\nassert open('pay.py', 'rb').read().count(b'\\n') == open('pay.py', 'rb').read().count(b'\\r\\n')\n" },
+    );
+    const res = await look(r, { protection: run });
+    expect(res).toMatchObject({ estado: "comprobada", detectadas: 1 });
+    expect(res.sinDetectar[0]).toMatchObject({ tipo: "guarda", linea: 5 });
   });
 
   test("a package of the repo is read from the copy, not from the worktree", async () => {
@@ -129,8 +195,13 @@ describe("what the tests of a change protect", () => {
     fs.mkdirSync(path.join(r.dir, "node_modules/.pnpm/ext"), { recursive: true });
     fs.writeFileSync(path.join(r.dir, "node_modules/.pnpm/ext/index.js"), "exports.two = 2;\n");
     fs.symlinkSync(".pnpm/ext", path.join(r.dir, "node_modules/ext"));
+    // Its command in `.bin`, as bun leaves it.
+    fs.mkdirSync(path.join(r.dir, "app/node_modules/.bin"));
+    fs.symlinkSync("../@o/core/i.js", path.join(r.dir, "app/node_modules/.bin/core"));
+    const copy = copyTree(r.dir, path.join(tmp("t3f-copies-"), "1"));
+    expect(fs.realpathSync(path.join(copy, "app/node_modules/.bin/core"))).toBe(path.join(copy, "packages/core/i.js"));
     const res = await look(r);
-    expect(res).toMatchObject({ estado: "comprobada", partes: 1, detectadas: 1, sinDetectarTotal: 0 });
+    expect(res).toMatchObject({ estado: "comprobada", partes: 1, detectadas: 1, sinDetectarTotal: 0, sinCargar: [] });
   });
 
   test("the copy has the small ignored files, no caches, and writes nothing back", () => {
@@ -138,11 +209,15 @@ describe("what the tests of a change protect", () => {
     r.write({ "src/types.gen.js": "1", "src/huge.gen.js": "x".repeat(1024 * 1024 + 1), "big/x.js": "1" });
     fs.mkdirSync(path.join(r.dir, "node_modules/.vite"), { recursive: true });
     fs.mkdirSync(path.join(r.dir, "node_modules/dep"), { recursive: true });
+    // A client generated into `node_modules`, and Python's environment.
+    fs.mkdirSync(path.join(r.dir, "node_modules/.prisma"));
+    r.write({ ".venv/bin/python": "x" }); fs.appendFileSync(path.join(r.dir, ".git/info/exclude"), ".venv\n");
     const copy = copyTree(r.dir, path.join(tmp("t3f-copies-"), "1"));
     expect(fs.existsSync(path.join(copy, "src/types.gen.js"))).toBe(true);
     expect(fs.existsSync(path.join(copy, "src/huge.gen.js"))).toBe(false);
     expect(fs.existsSync(path.join(copy, "big"))).toBe(false);
-    expect(fs.readdirSync(path.join(copy, "node_modules"))).toEqual(["dep"]);
+    expect(fs.readdirSync(path.join(copy, "node_modules")).sort()).toEqual([".prisma", "dep"]);
+    expect(fs.existsSync(path.join(copy, ".venv/bin/python"))).toBe(true);
     fs.writeFileSync(path.join(copy, "src/pay.js"), "gone");
     expect(fs.readFileSync(path.join(r.dir, "src/pay.js"), "utf8")).toBe(CHANGE["src/pay.js"]);
   });
@@ -177,6 +252,11 @@ describe("what the tests of a change protect", () => {
     expect(at("if (\n  a &&\n  b\n) {\n  return 1;\n}\nc();")).toBe(6);
     expect(at("if err != nil {\n\treturn err\n}\n")).toBe(3);
     expect(at("if not a:\n    raise X\nb()")).toBe(2);
+    expect(at("if a:\n    raise X\n\n")).toBe(2);
+    expect(at("if a:\n    raise X\n\nb()")).toBe(2);
+    expect(at("if a: raise X\nb()")).toBe(1);
+    expect(at("if a: raise X\nelse: b()")).toBe(null);
+    expect(at("if a:\n    return 1\n\nelse:\n    c()")).toBe(null);
     expect(at("if (a) {\n  b();\n}")).toBe(null);
     expect(at("if (a) {\n  return 1;\n} else {\n  c();\n}")).toBe(null);
     expect(at("if (a) {\n  return 1;\n}\nelse c();")).toBe(null);
@@ -191,6 +271,8 @@ describe("what the tests of a change protect", () => {
       commands: [{ cwd: "a", argv: ["vitest", "run", "w/y.test.ts"] }, { cwd: "a", argv: ["bun", "test", "x.test.ts"] }],
       sinRunner: ["b/z.test.ts"],
     });
+    // A name is never taken for an option.
+    expect(testCommands({ runners: [{ match: ["**"], argv: ["t"] }] }, ["-x.test.ts"]).commands[0].argv).toEqual(["t", "./-x.test.ts"]);
     expect(p.runners[0].argv).toEqual(["vitest", "run"]);
   });
 });
@@ -258,7 +340,11 @@ else process.exit(1);
       const saved = JSON.parse(fs.readFileSync(s.art("proteccion.json"), "utf8"));
       expect(saved).toEqual(out.proteccion);
       expect(buildFinalReport({ rootRunId: "root1", estado: "ci_passed", proteccion: saved }).proteccion).toEqual(saved);
-      expect(fs.existsSync(path.join(process.env.T3_HOME!, "worktrees/factory/.copias/root1-1"))).toBe(false);
+      // A stop later on (CI in red) does not lose it.
+      writeFinalReport({ rootRunId: "root1", estado: "stopped", stopStage: "validation", stopReason: "x" });
+      expect(JSON.parse(fs.readFileSync(s.art("final.json"), "utf8")).proteccion).toEqual(saved);
+      expect(fs.existsSync(path.join(process.env.T3_HOME!, "worktrees/factory/.copias"))).toBe(true);
+      expect(fs.readdirSync(path.join(process.env.T3_HOME!, "worktrees/factory/.copias"))).toEqual([]);
     } finally { s.done(); }
   });
 
@@ -301,7 +387,7 @@ else process.exit(1);
 
 describe("what the agents read", () => {
   const facts = (proteccion: any) => buildFacts({ task: "t", decisiones: [], checkout: { path: "/w", baseSha: "a", baseBranch: "main" }, publish: { commitSha: "b" }, politica: { riskLevel: 2, riskReasons: [] }, files: [], proteccion });
-  const P = { estado: "comprobada", motivo: null, partes: 4, detectadas: 2, sinDetectar: [{ tipo: "guarda", archivo: "src/pay.js", linea: 3, codigo: "if (`x`) return;" }], sinDetectarTotal: 2, sinProbar: 0, archivosNuevos: 1, negativa: { vistaFallar: true, donde: "src/pay.js:2" } };
+  const P = { estado: "comprobada", motivo: null, partes: 4, detectadas: 2, sinDetectar: [{ tipo: "guarda", archivo: "src/pay.js", linea: 3, codigo: "if (`x`) return;" }], sinDetectarTotal: 2, sinCargar: [], sinProbar: 0, archivosNuevos: 1, negativa: { vistaFallar: true, donde: "src/pay.js:2" } };
   test("the reviewers get the parts nobody misses, as facts and not as findings", () => {
     const t = facts(P);
     expect(t).toContain("de 4, 2 hicieron fallar algún test, 2 no.");
@@ -311,7 +397,9 @@ describe("what the agents read", () => {
     expect(t).toContain("falló al deshacer `src/pay.js:2`");
     expect(facts({ ...P, negativa: { vistaFallar: false, donde: null } })).toContain("no falló, con su título, en ninguna");
     expect(facts({ ...P, sinProbar: 1 })).toContain("1 quedaron sin probar por tiempo");
-    expect(facts({ ...P, estado: "no_comprobada", motivo: "porque sí" })).toContain("no pudo comprobarlo: porque sí. Míralo leyendo.");
+    expect(facts({ ...P, estado: "no_comprobada", motivo: "porque\n## sí `x`" })).toContain("no pudo comprobarlo: `porque ## sí 'x'`. Míralo leyendo.");
+    expect(facts({ ...P, sinCargar: [{ archivo: "src/far.js", partes: 2 }] })).toContain("no cargan `src/far.js`");
+    expect(facts(P)).not.toContain("no cargan");
     expect(facts(null)).not.toContain("Qué protegen");
   });
 
@@ -323,6 +411,8 @@ describe("what the agents read", () => {
     expect(prompt({})).toContain("quita un momento la protección para comprobar que falla");
     for (const p of [{ protection: RUN }, {}]) expect(prompt(p)).toContain("`pruebaNegativa.path`");
     expect(buildExpandedBrief([], { ...plan, protection: RUN }, null, { exige: true })).toContain("la factory deshará después cada parte");
+    // Without a PR that step does not run: nothing is promised.
+    expect(buildExpandedBrief([], { ...plan, protection: RUN, forge: "none" }, null, { exige: true })).not.toContain("la factory deshará");
   });
 
   test("and has one order for the quick checks, that leaves the full one to the factory", () => {
@@ -332,7 +422,11 @@ describe("what the agents read", () => {
     expect(t).toContain("`pnpm run check` lo pasa la factory en cuanto acabes");
     // The script it names is there.
     expect(fs.existsSync(t.match(/'(\/[^']*taller-check\.ts)'/)![1])).toBe(true);
-    expect(checksRule({ requiredChecks: ["pnpm run check"], fullCheck: "pnpm run check" }, "root1")).toBe("");
+    // With the quick ones inside the full one, only that it is not the worker's is left to say.
+    const only = checksRule({ requiredChecks: ["pnpm run check"], fullCheck: "pnpm run check" }, "root1");
+    expect(only).toContain("No lo pases tú");
+    expect(only).not.toContain("taller-check");
+    expect(checksRule({ requiredChecks: [], structuredChecks: [{ label: "pytest", bin: "pytest" }] }, "root1")).toContain("(`pytest`)");
     expect(checksRule({ requiredChecks: ["pnpm run fast"] }, "root1", "/no/such.ts")).toBe("");
     expect(checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check" }, "root1")).not.toContain("lo pasa la factory");
   });
@@ -361,9 +455,9 @@ describe("the quick checks of the plan, for the Taller", () => {
     expect(res.stdout).toContain("--- npm run c: final de la salida ---");
     expect(res.stdout).toContain("out c");
     expect(res.stdout).not.toContain("out b");
-    // Once each: no second try here.
-    expect(fs.readFileSync(path.join(r.dir, "ran.txt"), "utf8").trim().split(" ").sort()).toEqual(["a", "b", "c"]);
-    expect(fs.readdirSync(path.join(art, "checks")).filter((f) => f.startsWith("taller-")).length).toBe(3);
+    // What failed next to others is tried once more, alone; the green one is not.
+    expect(fs.readFileSync(path.join(r.dir, "ran.txt"), "utf8").trim().split(" ").sort()).toEqual(["a", "a", "b", "c", "c"]);
+    expect(fs.readdirSync(path.join(art, "checks")).filter((f) => f.startsWith("taller-")).length).toBe(5);
   });
 
   test("green is short; a widened plan counts; without a plan it says so", () => {
@@ -374,6 +468,17 @@ describe("the quick checks of the plan, for the Taller", () => {
     expect(go("root1").stdout).toContain("✓ npm run b");
     expect(go("other").status).toBe(2);
     expect(go().status).toBe(2);
+  });
+
+  test("a check that only fails next to another is green; two names alike keep a log each; a fix round has its own", () => {
+    const long = "x".repeat(60);
+    const { r, art, go } = run({ build: "node -e \"const f=require('fs');f.rmSync('dist',{recursive:true,force:true});setTimeout(()=>f.mkdirSync('dist'),900)\"", use: "node -e \"setTimeout(()=>process.exit(require('fs').existsSync('dist')?0:1),300)\"", [`${long}1`]: "node -e 0", [`${long}2`]: "node -e 0" }, { requiredChecks: ["npm run build", "npm run use"], fullCheck: null });
+    fs.mkdirSync(path.join(r.dir, "dist"));
+    expect(go("root1").stdout).toContain("✓ npm run use");
+    fs.mkdirSync(path.join(art, "iter-2"));
+    fs.writeFileSync(path.join(art, "iter-2/policy.json"), JSON.stringify({ requiredChecks: [`npm run ${long}1`, `npm run ${long}2`], fullCheck: null }));
+    expect(go("root1").status).toBe(0);
+    expect(fs.readdirSync(path.join(art, "iter-2/checks")).length).toBe(2);
   });
 
   test("they run at once, and the structured ones after the rest", async () => {
