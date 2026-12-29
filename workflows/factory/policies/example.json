@@ -64,6 +64,14 @@
     "model": {"instanceId": "antigravity", "model": "gemini-helium", "options": [{"id": "thought_level", "value": "high"}]},
     "minLines": 30
   },
+  "protection": {
+    "runners": [
+      {"match": ["packages/core/**"], "cwd": "packages/core", "argv": ["node_modules/.bin/vitest", "run"]},
+      {"match": ["**/*.test.ts"], "argv": ["bun", "test"]}
+    ],
+    "minutes": 3,
+    "parallel": 2
+  },
   "parkedPrDays": 7,
   "activePrConflicts": "ask",
   "activePrAskPaths": ["**/migrations/**", ".github/workflows/**", "pnpm-lock.yaml"],

@@ -114,6 +114,7 @@ const STEP_POSITIONS = {
   checks: { x: 20, y: 158 },
   "fingerprint-after": { x: 218, y: 158 },
   "draft-pr": { x: 416, y: 158 },
+  "probar-trozos": { x: 416, y: 270 },
   "wait-ci": { x: 614, y: 158 },
   // 04 · Inspección (review)
   "preparar-inspeccion": { x: 20, y: 46 },

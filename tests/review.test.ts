@@ -396,6 +396,18 @@ describe("the stage", () => {
     // The result counts the minors; review.json has them.
     expect(JSON.parse(fs.readFileSync(path.join(art, "review.json"), "utf8"))).toMatchObject({ veredicto: "con_hallazgos", menores: [{ id: "H2" }] });
   });
+  test("every reviewer starts at once, however many there are, and reads what the tests protect", () => {
+    const { home, write, payload } = setup();
+    const ids = ["uno", "dos", "tres", "cuatro", "cinco", "seis", "siete"];
+    write(".t3/factory.policy.json", JSON.stringify({ allowNoChecks: true, review: { ...REVIEW, levels: { ...REVIEW.levels, "1": { seats: ids.map((i) => seat(i)) } } } }));
+    execFileSync("git", ["commit", "-qam", "policy"], { cwd: payload.project });
+    payload.publish.commitSha = execFileSync("git", ["rev-parse", "HEAD"], { cwd: payload.project }).toString().trim();
+    const proteccion = { estado: "comprobada", motivo: null, partes: 2, detectadas: 1, sinDetectar: [{ tipo: "trozo", archivo: "src/a.ts", linea: 2, codigo: "NOBODY SEES THIS" }], sinDetectarTotal: 1, sinCargar: [], sinProbar: 0, archivosNuevos: 0, negativa: null };
+    const { log, limits } = drive({ ...payload, proteccion }, () => clean);
+    expect(log.map((l) => l.name)).toEqual(ids.map((i) => `revisor-${i}`));
+    expect(limits[0]).toEqual([7, "unbounded"]);
+    expect(fs.readFileSync(path.join(home, "factory-runs/root1/artifacts/review/hechos.md"), "utf8")).toContain("NOBODY SEES THIS");
+  });
   test("a lens that could not be saved stops the review before anybody is asked", () => {
     const { home, payload } = setup();
     // A file where the folder of the review goes: nothing can be written in it.
@@ -1427,7 +1439,7 @@ describe("what it means for the merge", () => {
     for (const k of Object.keys(out.asientos[0])) expect(m.ReviewResultSchema.f.asientos.f).toHaveProperty(k);
     for (const k of Object.keys(finding())) expect(m.SeatReportSchema.f.hallazgos.f).toHaveProperty(k);
     for (const k of ["id", "veredicto", "severidad", "tocaDiseno", "duplicadoDe", "tipo", "motivo"]) expect(m.VerdictsSchema.f.veredictos.f).toHaveProperty(k);
-    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "segunda"].sort());
+    expect(Object.keys(m.ReviewPayloadSchema.f).sort()).toEqual([...Object.keys(payload), "pruebaNegativa", "proteccion", "segunda"].sort());
     expect(Object.keys(m.ReviewPayloadSchema.f.segunda.f).sort()).toEqual(["aceptados", "arreglados", "commitAnterior", "confirmados", "nivel", "rebajados", "sinComprobar"]);
     expect(m.ReviewResultSchema.f.aceptados.f).toHaveProperty("nota");
     expect(Object.keys(m.ReviewResultSchema.f.arreglar.f).sort()).toEqual(["abre", "id", "noAbre", "nota"]);

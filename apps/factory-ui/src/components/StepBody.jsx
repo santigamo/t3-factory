@@ -380,6 +380,29 @@ function StepContent({ step, run, artifacts, onOpenArtifact, onSubmitted }) {
     case "aplicar-limpieza":
       if (!r?.limpieza) return null;
       return r.limpieza.motivo ? <p className="text-muted-foreground">Se deshizo entera: {r.limpieza.motivo}.</p> : <Paths paths={r.limpieza.archivos} />;
+    case "probar-trozos":
+      if (r?.estado !== "comprobada") return null;
+      return (
+        <div className="flex flex-col gap-3">
+          <p className="leading-relaxed text-foreground/90">
+            La factory deshizo el cambio por partes y pasó sus tests cada vez: {r.detectadas} de {r.partes} hicieron fallar alguno.
+            {r.sinProbar > 0 && ` ${r.sinProbar} quedaron sin probar por tiempo.`}
+          </p>
+          {r.sinCargar?.length > 0 && (
+            <div>
+              <Label>Los tests del cambio no cargan estos archivos</Label>
+              <Lines items={r.sinCargar.map((x) => x.archivo)} />
+            </div>
+          )}
+          {r.sinDetectar?.length > 0 && (
+            <div>
+              <Label>Nadie lo nota si se deshace ({r.sinDetectarTotal})</Label>
+              <Lines items={r.sinDetectar.map((x) => `${x.archivo}:${x.linea} ${x.codigo}`)} />
+              <p className="mt-2 text-muted-foreground">Es normal en una reorganización o un tipo. Los revisores miran si importa.</p>
+            </div>
+          )}
+        </div>
+      );
     case "verify-diff":
       if (!r) return null;
       return (

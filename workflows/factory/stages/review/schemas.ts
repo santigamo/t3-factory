@@ -135,6 +135,7 @@ export function makeReviewSchemas(Schema, shared, implementation, validation) {
     decisiones: Schema.Array(Schema.Struct({ pregunta: Schema.String, respuesta: Schema.String, nota: Schema.String })),
     // The negative test the worker declared, as Pruebas saw it. Absent in older runs: nothing is asked.
     pruebaNegativa: Schema.optional(Schema.Struct({ status: Schema.String, path: Schema.String, nombre: Schema.String })),
+    proteccion: Schema.optional(shared.ProtectionResultSchema),
     // Set on the pass after a fix round.
     segunda: Schema.optional(
       Schema.Struct({
