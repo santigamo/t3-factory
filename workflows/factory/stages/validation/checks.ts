@@ -82,7 +82,7 @@ function loadScripts(worktreePath, baseSha = null) {
   return { baseScripts, worktreeScripts };
 }
 
-function runSingleCommand(cwd, bin, args, timeoutMs, keepFull = false, extraEnv = null) {
+export function runSingleCommand(cwd, bin, args, timeoutMs, keepFull = false, extraEnv = null) {
   return new Promise((resolvePromise) => {
     const started = Date.now();
     let stdoutTail = "";
@@ -389,6 +389,32 @@ export async function runChecks(worktreePath, politica, overrides = {}) {
   return { ok: true, results };
 }
 
+// The plan's checks but the full one: what the Taller may run as often as it needs.
+export function quickChecks(politica) {
+  const full = String(politica?.fullCheck || "").trim();
+  return [...new Set((politica?.requiredChecks || []).map((c) => String(c).trim()))].filter((c) => c && c !== full);
+}
+
+const TALLER_PARALLEL = 3;
+
+// The same checks as Pruebas, for the Taller: several at once, every failure and not only the first, once each. The
+// structured ones may copy files into the worktree: they wait for the rest and go one by one.
+export async function runTallerChecks(worktreePath, politica, overrides = {}) {
+  const alone = (extra) => runChecks(worktreePath, { ...politica, requiredChecks: [], structuredChecks: [], requiresFullCheck: false, ...extra }, { ...overrides, retry: false });
+  const quick = quickChecks(politica);
+  const results = quick.map(() => null);
+  let next = 0;
+  const work = async () => {
+    while (next < quick.length) {
+      const i = next++;
+      results[i] = (await alone({ requiredChecks: [quick[i]] })).results[0];
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TALLER_PARALLEL, quick.length) }, work));
+  for (const sc of politica.structuredChecks || []) results.push((await alone({ structuredChecks: [sc] })).results[0]);
+  return { ok: results.every((r) => r.ok), results };
+}
+
 // ---------------------------------------------------------------------------------------------------
 // Failures, without reading the log (every tool prints differently). A failed check is:
 // - "infra": the wrapper said the machine could not run it (its infraExitCodes, e.g. a lock not
@@ -466,7 +492,7 @@ async function execCheck({ politica, overrides, command, cwd, bin, args, timeout
   const first = await attempt("");
   if (first.ok) return toItem(first);
   const kind = classifyFailure(first, ctx);
-  if (kind !== "failed") return toItem(first, { kind });
+  if (kind !== "failed" || overrides.retry === false) return toItem(first, { kind });
   // Maybe flaky or slow under load: one more try before anyone looks at it.
   const second = await attempt("-retry");
   if (second.ok) return toItem(second, { retried: true, flaky: true, durationMs: first.durationMs + second.durationMs });

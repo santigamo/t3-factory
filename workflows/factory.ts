@@ -234,6 +234,7 @@ T3.workflow(
             path: ronda.impl.worker?.pruebaNegativa?.path || "",
             nombre: ronda.impl.worker?.pruebaNegativa?.nombre || "",
           },
+          ...(ronda.val.proteccion ? { proteccion: ronda.val.proteccion } : {}),
           ...(segunda ? { segunda } : {}),
         },
         { rootRunId, runId: run.id, stage: `review${sfx}`, label: "Inspección" },

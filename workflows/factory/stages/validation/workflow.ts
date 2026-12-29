@@ -3,10 +3,12 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { git, gitBuf, gitTry, listUntrackedPaths } from "../../shared/git.ts";
 import { readRunJson } from "../../shared/final.ts";
+import { getWorktreesRoot } from "../../shared/paths.ts";
 import { appendEventOnce, keepArtifact, scopedArtifactPath, updateManifest, writeArtifact } from "../../shared/telemetry.ts";
 import { evaluateCi, readPr, requiredChecksOf } from "./ci.ts";
 import { failureOf, runChecks } from "./checks.ts";
 import { buildCleanupPrompt, cleanedFiles, cleanupProblem, planCleanup, settleIndex, restorePhoto } from "./cleanup.ts";
+import { checkProtection } from "./protection.ts";
 import { assertSamePr, bodyHash, buildPrBody, changedSince, commitVerifiedChange, ensureDraftPr, ghRunner, publishedTextFindings, pushBranch, refreshPrBody, remoteBranchSha } from "./publish.ts";
 import { publishableText } from "../../shared/delivery.ts";
 import { computeWorkspaceFingerprint, verifyDiff } from "./verify-diff.ts";
@@ -447,6 +449,35 @@ export function defineValidationWorkflow(ctx) {
       }
       if (typeof T3.subject === "function") yield* T3.subject(publish.prUrl);
 
+      // 3c'. What do the tests of the change protect? Looked at while GitHub runs its CI, only where the plan asks for
+      // a negative test. It stops nothing: the reviewers of 04 get what no test missed.
+      let conProteccion = {};
+      if (politica.protection && politica.requiresNegativeTest) {
+        const proteccion = yield* step(
+          "probar-trozos",
+          { returns: schemas.ProtectionResultSchema },
+          Effect.tryPromise({
+            try: async () => {
+              const result = await checkProtection({
+                cwd,
+                // On a fix round, only the fix is undone; any test of the whole change may miss it.
+                base: expectedHead || diffBase,
+                head: publish.commitSha,
+                changedPaths: diff.changedPaths,
+                protection: politica.protection,
+                pruebaNegativa: implementation.worker?.pruebaNegativa || null,
+                copiesDir: join(getWorktreesRoot(), ".copias", `${rootRunId.replace(/[^a-zA-Z0-9-]+/g, "-").slice(0, 60)}-${iteration}`),
+              });
+              writeArtifact(rootRunId, scopedArtifactPath("proteccion.json", { iteration }), result);
+              appendEventOnce(rootRunId, `${run.id}:validation.protection`, "validation.protection", { iteration, estado: result.estado, motivo: result.motivo, partes: result.partes, detectadas: result.detectadas, sinDetectar: result.sinDetectarTotal, sinProbar: result.sinProbar });
+              return result;
+            },
+            catch: (err) => new Error(String(err?.message || err)),
+          }),
+        );
+        conProteccion = { proteccion };
+      }
+
       // 3d. wait-ci: T3 watches the PR (0 tokens) until no check is pending; then GitHub is read on
       // the exact commit. A round that finds required checks still missing waits again.
       const timeout = politica.ciTimeout || "45 minutes";
@@ -492,9 +523,9 @@ export function defineValidationWorkflow(ctx) {
       const reason = ciStopReason(ci, publish);
       if (reason) return yield* stop(reason);
       if (ci.verdict === "none") {
-        return { status: "pr_ready", ...base, publish, ci, avisos: [...flaky, "El repo no corre CI en este PR."] };
+        return { status: "pr_ready", ...base, ...conProteccion, publish, ci, avisos: [...flaky, "El repo no corre CI en este PR."] };
       }
-      return { status: "ci_passed", ...base, publish, ci, avisos: flaky };
+      return { status: "ci_passed", ...base, ...conProteccion, publish, ci, avisos: flaky };
     }),
   );
 }

@@ -83,7 +83,7 @@ export function mergeBlockers({ estado, approvals, politica = null, pr = null, c
   return out;
 }
 
-export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null, entrega = null, sinSubir = null }) {
+export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage = null, stopReason = null, preflight = null, checkout = null, validation = null, pr = null, ci = null, diff = null, checks = null, manifest = null, completedAt = null, arregloChecks = null, inspeccion = null, vuelta = null, limpieza = null, proteccion = null, entrega = null, sinSubir = null }) {
   const politica = preflight?.politica || null;
   const sinPlan = Boolean(preflight?.fueraDeAlcance);
   const decisiones = (preflight?.revision?.decisiones || []).map((d) => ({
@@ -207,6 +207,8 @@ export function buildFinalReport({ rootRunId, iteration = 1, estado, stopStage =
     decisionesAsesor: preflight?.decisionesAsesor || [],
     // The cleanup before the checks (null: the policy has none or the run stopped before it).
     limpieza: limpieza ? { estado: limpieza.estado, motivo: limpieza.motivo ?? null, archivos: limpieza.archivos || [], resumen: limpieza.resumen ?? null } : null,
+    // What the tests of the change protect of it, undone part by part (null: the policy or the plan did not ask).
+    proteccion: proteccion ?? null,
     avisos: [...(validation?.avisos || []), ...(entrega?.avisos || []), ...(publish?.aviso ? [publish.aviso] : []), ...(noAbiertas.length ? [`No se abrieron estas rutas de la respuesta, porque no nombran nada del repo: ${noAbiertas.join(", ")}`] : [])],
   };
 }
@@ -252,6 +254,7 @@ export function writeFinalReport(args) {
     checks: args.checks ?? read("checks.json"),
     checkout: args.checkout ?? read("checkout.json"),
     limpieza: args.validation?.limpieza ?? read("limpieza.json") ?? readArtifactJson(args.rootRunId, "limpieza.json"),
+    proteccion: args.validation?.proteccion ?? read("proteccion.json"),
     manifest: args.manifest ?? readRunJson(args.rootRunId, "manifest.json"),
     completedAt: (sameExit && previous.completedAt) || new Date().toISOString(),
   });

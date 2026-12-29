@@ -191,6 +191,9 @@ export function stepSummary(id, result, status, fixedLater = false) {
       return r.cambios?.length ? `${plural(r.cambios.length, "archivo retocado", "archivos retocados")}` : "nada que quitar";
     case "aplicar-limpieza":
       return { aplicada: "se queda", sin_cambios: "sin cambios", descartada: `descartada: ${r.limpieza?.motivo}` }[r.limpieza?.estado] || "";
+    case "probar-trozos":
+      if (r.estado !== "comprobada") return `sin comprobar: ${r.motivo}`;
+      return r.sinDetectarTotal ? `${plural(r.sinDetectarTotal, "parte sin proteger", "partes sin proteger")} de ${r.partes}` : `todo lo probado (${r.detectadas} de ${r.partes})`;
     case "prepare-worktree":
       return r.branch || "";
     case "implement":
@@ -650,6 +653,7 @@ const STEP_ARTIFACTS = {
   "aplicar-limpieza": ["limpieza.json"],
   "aplicar-ampliacion": ["policy-ampliada.json"],
   "draft-pr": ["pr.json"],
+  "probar-trozos": ["proteccion.json"],
   "wait-ci": ["ci.json"],
   "preparar-inspeccion": ["review/hechos.md"],
   "preguntar-hallazgos": ["hallazgos-pendientes.json"],
@@ -660,6 +664,7 @@ const ARTIFACT_LABEL = {
   "handoff.json": "Plan entregado (JSON)",
   "advice.json": "Consejos del asesor (JSON)",
   "policy.json": "Política aplicada (JSON)",
+  "proteccion.json": "Qué protegen los tests (JSON)",
   "policy-ampliada.json": "Plan ampliado (JSON)",
   "ampliacion-pendiente.json": "Ampliación pedida (JSON)",
   "checkout.json": "Worktree (JSON)",

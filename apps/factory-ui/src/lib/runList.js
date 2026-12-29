@@ -29,6 +29,7 @@ export const STEP_GROUPS = [
   { id: "cleanup", label: "Limpiar el código", members: ["preparar-limpieza", "cleanup", "aplicar-limpieza"], lead: ["aplicar-limpieza", "cleanup"] },
   { id: "checks", label: "Pasar los checks", members: ["checks", "fingerprint-after"] },
   { id: "draft-pr", label: "Abrir el PR" },
+  { id: "probar-trozos", label: "Ver qué protegen los tests" },
   { id: "wait-ci", label: "Esperar a la CI" },
   { id: "review-panel", label: "Revisar el código", members: ["preparar-inspeccion", "review-panel"], lead: ["review-panel"] },
   { id: "filter-findings", label: "Comprobar los hallazgos" },

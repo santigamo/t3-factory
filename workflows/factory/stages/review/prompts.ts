@@ -13,7 +13,24 @@ const SEVERITY =
   "- `major`: defecto real con un escenario de fallo concreto, que alguien sufrirá aunque no sea en cada uso. También una promesa falsa sobre cómo se revierte.\n" +
   "- `minor`: local, barato de arreglar, sin daño real.\n";
 
-export function buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa = null }) {
+// What the factory saw by undoing the change part by part. Facts, and what each one is worth: a refactor has parts
+// that no test can miss.
+export function protectionFacts(p) {
+  if (!p) return "";
+  const head = "\n## Qué protegen los tests del cambio\n\n";
+  const nuevos = p.archivosNuevos ? ` En los archivos nuevos (${p.archivosNuevos}) solo se probó a quitar las comprobaciones que salen antes de tiempo (\`if\` con \`return\`, \`throw\`…).` : "";
+  if (p.estado !== "comprobada") return `${head}La factory no pudo comprobarlo: ${p.motivo}. Míralo leyendo.\n`;
+  return (
+    `${head}La factory deshizo el cambio por partes, una cada vez, y pasó los tests del propio cambio: de ${p.partes}, ${p.detectadas} hicieron fallar algún test${p.sinDetectarTotal ? `, ${p.sinDetectarTotal} no` : ""}${p.sinProbar ? ` y ${p.sinProbar} quedaron sin probar por tiempo` : ""}.${nuevos}${p.motivo ? ` Ojo: ${p.motivo}.` : ""}\n` +
+    (p.negativa ? (p.negativa.vistaFallar ? `\nLa prueba negativa declarada falló al deshacer \`${p.negativa.donde}\`.\n` : "\nLa prueba negativa declarada no falló, con su título, en ninguna: comprueba leyendo que protege algo.\n") : "") +
+    (p.sinDetectar.length
+      ? `\nNingún test del cambio nota si se deshace esto${p.sinDetectarTotal > p.sinDetectar.length ? ` (las primeras ${p.sinDetectar.length})` : ""}:\n\n${p.sinDetectar.map((x) => `- \`${x.archivo}:${x.linea}\` ${x.tipo === "guarda" ? "(comprobación quitada) " : ""}\`${x.codigo.replaceAll("\`", "'")}\``).join("\n")}\n\n` +
+        "Es normal en una reorganización, un tipo o un texto, y otro test del repo puede cubrirlo: no es un hallazgo por sí solo. Sí lo es si decide permisos, dinero, datos o concurrencia, o es el fallo que la tarea arregla, y buscas en el repo y nada lo prueba.\n"
+      : "")
+  );
+}
+
+export function buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa = null, proteccion = null }) {
   // Neither the implementer's reason nor who said yes: that would tell the reviewers what to think.
   const widened = (politica.scopeExpansions || []).map((e) => `- \`${e.path}\`${e.nota ? `. Condición que puso la persona que lo aprobó: ${e.nota}` : ""}`);
   return (
@@ -25,7 +42,8 @@ export function buildFacts({ task, decisiones, checkout, publish, politica, file
     (widened.length ? `\n## Añadidos al plan durante el trabajo\n\nNo estaban en el plan inicial: comprueba que el cambio los obliga y que no relajan ningún test.\n\n${widened.join("\n")}\n` : "") +
     (pruebaNegativa?.status === "present"
       ? `\n## Prueba negativa declarada\n\n\`${pruebaNegativa.path}\`, «${pruebaNegativa.nombre}». El nivel de esta revisión la exige: comprueba leyendo que fallaría si se quita la protección. Si pasaría igual, es un hallazgo \`major\`.\n`
-      : "")
+      : "") +
+    protectionFacts(proteccion)
   );
 }
 

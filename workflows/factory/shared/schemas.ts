@@ -94,6 +94,14 @@ export function makeSharedSchemas(Schema) {
     nivelRevision: Schema.optional(Schema.Number),
     // An agent trims the change before the checks (absent: nobody does).
     cleanup: Schema.optional(Schema.Struct({ model: ModelChoiceSchema, minLines: Schema.Number, timeout: Schema.String })),
+    // How to run some test files, to see what they protect of the change (absent: nobody looks).
+    protection: Schema.optional(
+      Schema.Struct({
+        runners: Schema.Array(Schema.Struct({ match: Schema.Array(Schema.String), cwd: Schema.optional(Schema.String), argv: Schema.Array(Schema.String) })),
+        minutes: Schema.Number,
+        parallel: Schema.Number,
+      }),
+    ),
     // How the worker may widen allowedPaths during the run (absent: it may not), and what was widened.
     scopeExpansion: Schema.optional(
       Schema.Struct({ autoMatch: Schema.Array(Schema.String), maxLinesPerFile: Schema.Number, maxFiles: Schema.Number, advisor: Schema.Boolean }),
@@ -163,7 +171,22 @@ export function makeSharedSchemas(Schema) {
     seccionChecks: Schema.optional(Schema.String),
   });
 
+  // What the tests of the change protect of it, as Pruebas saw by undoing it part by part.
+  const ProtectionResultSchema = Schema.Struct({
+    estado: Schema.Literals(["comprobada", "no_comprobada"]),
+    motivo: Schema.NullOr(Schema.String),
+    partes: Schema.Number,
+    detectadas: Schema.Number,
+    sinDetectar: Schema.Array(Schema.Struct({ tipo: Schema.Literals(["trozo", "guarda"]), archivo: Schema.String, linea: Schema.Number, codigo: Schema.String })),
+    sinDetectarTotal: Schema.Number,
+    sinProbar: Schema.Number,
+    archivosNuevos: Schema.Number,
+    // The declared negative test: did it ever turn red, and undoing what. null: none was declared.
+    negativa: Schema.NullOr(Schema.Struct({ vistaFallar: Schema.Boolean, donde: Schema.NullOr(Schema.String) })),
+  });
+
   return {
+    ProtectionResultSchema,
     PrTextSchema,
     ModelChoiceSchema,
     StructuredCheckSchema,

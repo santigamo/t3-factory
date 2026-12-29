@@ -1,6 +1,10 @@
 // Stage 02 worker agent: executes the approved task inside the isolated worktree.
+import { existsSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { DEPENDENCY_FIELDS } from "../../shared/dependencies.ts";
 import { PR_SECTION_MAX_CHARS, PR_SUMMARY_MAX_CHARS } from "../../shared/pr-template.ts";
+import { quickChecks } from "../validation/checks.ts";
 
 // The PR text was written with the plan, before the work: only who does the work knows if it is still true.
 function prBlock(pr) {
@@ -17,8 +21,29 @@ function prBlock(pr) {
       : "- `pr.resumen` se publica tal cual y el repo puede ser público: di solo qué cambia y por qué le sirve a quien lo usa. Nada de lo que decidió una persona, de este encargo o sus notas, ids del tracker, clientes, datos personales, rutas de esta máquina, URLs internas ni secretos. Los `desvios` no se publican.\n\n")
   );
 }
-export const NEGATIVE_TEST_RULE =
-  "`requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente, rómpela temporalmente para comprobar que falla por el motivo correcto y reviértela. En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test.";
+const NEGATIVE_TEST_ASK = "`requiresNegativeTest = true`: añade una prueba que demuestre explícitamente que el caso inválido/prohibido falla correctamente";
+const NEGATIVE_TEST_WHERE =
+  " En `pruebaNegativa.path` pon la ruta del **archivo de test** (`*.test.*` / `*.spec.*` / `test_*.py`) modificado en el diff — nunca el archivo de producción mutado — y en `pruebaNegativa.nombre` el título literal del test.";
+// With `protection` the factory undoes every part of the change later on: seeing the test fail once is enough.
+export const negativeTestRule = (politica) =>
+  NEGATIVE_TEST_ASK +
+  (politica?.protection
+    ? ". Mírala fallar UNA vez por el motivo correcto: escríbela antes que el arreglo, o quita un momento la protección y vuelve a ponerla. No rompas nada más a mano ni montes scripts para hacerlo: la factory deshará después cada parte de tu cambio, en copias, y verá si algún test lo nota."
+    : ", quita un momento la protección para comprobar que falla por el motivo correcto y vuelve a ponerla.") +
+  NEGATIVE_TEST_WHERE;
+
+const CHECK_SCRIPT = resolve(realpathSync(dirname(fileURLToPath(import.meta.url))), "../../../../scripts/taller-check.ts");
+
+// One order for the quick checks of the plan. The full one is the factory's, right after: running it twice only waits.
+export function checksRule(politica, rootRunId, script = CHECK_SCRIPT) {
+  const full = String(politica.fullCheck || "").trim();
+  const quick = quickChecks(politica);
+  if (!rootRunId || !quick.length || !existsSync(script)) return "";
+  return (
+    `   - Para los checks rápidos del plan (${quick.map((c) => `\`${c}\``).join(", ")}) usa \`node --experimental-strip-types '${script}' ${rootRunId}\`: los pasa a la vez, espera a que acaben y enseña solo los fallos. No montes tu propio lanzador ni esperes con \`sleep\`.\n` +
+    (full && politica.requiredChecks.includes(full) ? `   - \`${full}\` lo pasa la factory en cuanto acabes, y si falla te lo devuelve: no lo pases tú salvo que tu cambio pueda romper algo que esas pruebas no ven.\n` : "")
+  );
+}
 
 export function buildWorkerPrompt(payload, checkout) {
   const { task, politica, validacion, revision } = payload;
@@ -45,7 +70,7 @@ export function buildWorkerPrompt(payload, checkout) {
     ? `\n\nHALLAZGOS DE INSPECCIÓN A CORREGIR:\n${payload.findings.map((f) => `- ${f}`).join("\n")}`
     : "";
   const negRule = politica.requiresNegativeTest
-    ? `\n- ${NEGATIVE_TEST_RULE}`
+    ? `\n- ${negativeTestRule(politica)}`
     : politica.soloDependencias
       ? `\n- Este plan es solo de dependencias y por eso no pide una prueba negativa: no añadas un test artificial. En \`package.json\` cambia solo ${DEPENDENCY_FIELDS.map((f) => `\`${f}\``).join(", ")}. Si hace falta tocar otro campo (\`scripts\`, por ejemplo), no lo toques: devuelve \`estado: "bloqueado"\` y di cuál y por qué.`
       : "";
@@ -71,6 +96,7 @@ export function buildWorkerPrompt(payload, checkout) {
     "4. Implementa el cambio completo sin tocar áreas ajenas, con pruebas reales (si el ticket pide solo docs, mantén el cambio estrictamente en docs). Evita tests acoplados a detalles internos, tautológicos o sin ejercitar el comportamiento real. Si eliminas una condición/switch o amplías cobertura a un nuevo caso o entorno, sigue las convenciones de tests hermanos y parametriza las suites existentes del recurso; actualiza todas las secciones de documentación y operación que queden desfasadas." +
     negRule +
     "\n5. Ejecuta las pruebas dirigidas necesarias si procede. No modifiques checks para hacerlos pasar ni debilites assertions.\n" +
+    checksRule(politica, payload.rootRunId) +
     scopeRule +
     " Si el cambio está completo, devuelve `estado: \"implementado\"` y `bloqueos: []` (nunca metas en `bloqueos` acciones del coordinador como commit, push, abrir PR o reviews; menciónalas solo en `resumen`).\n" +
     "7. En `resumen`, incluye siempre una nota breve de **despliegue/rollback/riesgo** (orden necesario, si un revert simple basta o existe estado persistente/acoplado que pueda fallar o deshacer cambios manuales, y qué quedó `sin comprobar`).\n" +

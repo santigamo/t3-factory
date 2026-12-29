@@ -124,6 +124,7 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     ci: Schema.optional(CiResultSchema),
     avisos: Schema.optional(Schema.Array(Schema.String)),
     limpieza: Schema.optional(CleanupOutcomeSchema),
+    proteccion: Schema.optional(shared.ProtectionResultSchema),
   });
 
   return {

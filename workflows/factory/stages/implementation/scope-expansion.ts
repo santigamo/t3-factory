@@ -19,7 +19,7 @@ import { askGroup, SCOPE_CHOICES, scopeQuestion } from "../../shared/questions.t
 import { freezeOnce } from "../../shared/archive.ts";
 import { isGlobPattern, matchGlob, matchGuard, normalizeRelPath, opens } from "../../shared/glob.ts";
 import { appendEventOnce, scopedArtifactPath, writeArtifact } from "../../shared/telemetry.ts";
-import { NEGATIVE_TEST_RULE } from "./worker.ts";
+import { negativeTestRule } from "./worker.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 import { askWithFallbacks } from "../../shared/fallback.ts";
 import { advisorModels, applyPolicy, loadRepoPolicy, scriptsCoveredBy } from "../preflight/apply-policy.ts";
@@ -287,7 +287,7 @@ export function buildExpandedBrief(items, politica, nota, { exige = false, puede
     (sinPedir.length ? `También queda aprobado lo que ya editaste en ${sinPedir.join(", ")}. La próxima vez, pídelo antes.\n` : "") +
     (nota ? `\nNOTA DE LA PERSONA QUE LO APROBÓ (vinculante): ${nota}\n` : "") +
     `\nToca en ellas solo lo que pediste, sin quitar ni relajar comprobaciones, y termina la tarea. El resto de reglas no cambia. allowedPaths completo: ${JSON.stringify(politica.allowedPaths)}\n` +
-    (exige ? `Con lo que entra, el cambio pasa a exigir una prueba negativa que aún no has declarado. ${NEGATIVE_TEST_RULE}\n` : politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
+    (exige ? `Con lo que entra, el cambio pasa a exigir una prueba negativa que aún no has declarado. ${negativeTestRule(politica)}\n` : politica.requiresNegativeTest ? "Recuerda declarar `pruebaNegativa`: este run la exige.\n" : "") +
     (sinTest ? (puedePedir
           ? "Ningún archivo de test está en tu alcance: si te hace falta uno para esa prueba, pídelo con `ampliaciones`.\n"
           : politica.zonasAbiertas?.length

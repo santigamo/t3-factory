@@ -9,6 +9,7 @@ import { inferRepoPolicy } from "../../shared/infer-policy.ts";
 import { getGlobalPoliciesDirs } from "../../shared/paths.ts";
 import { chooseLevel, validateReview } from "../review/config.ts";
 import { CLEANUP_DEFAULTS, validateCleanup } from "../validation/cleanup.ts";
+import { PROTECTION_DEFAULTS, validateProtection } from "../validation/protection.ts";
 import { TEST_FILE_RE } from "../validation/verify-diff.ts";
 
 // Prose and static media: nothing a negative test could assert on (legal pages, docs, images).
@@ -135,6 +136,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "activePrConflicts",
   "activePrAskPaths",
   "cleanup",
+  "protection",
 ]);
 
 const WRAPPER_KEYS = new Set(["argv", "commands", "infraExitCodes", "timeoutMs"]);
@@ -268,6 +270,7 @@ export function validatePolicy(policy, source = "inline") {
   if (policy.checkWrapper !== undefined) validateCheckWrapper(policy.checkWrapper, source);
   if (policy.review !== undefined) validateReview(policy.review, source, isValidModelChoice);
   if (policy.cleanup !== undefined) validateCleanup(policy.cleanup, source, isValidModelChoice);
+  if (policy.protection !== undefined) validateProtection(policy.protection, source);
   if (policy.activePrConflicts !== undefined && !["ask", "advisor"].includes(policy.activePrConflicts)) {
     throw new Error(`Política inválida en ${source}: activePrConflicts debe ser "ask" o "advisor".`);
   }
@@ -608,6 +611,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     ...(hardStayClear.length ? { hardStayClearPaths: hardStayClear } : {}),
     ...(policy.review ? { inspeccion: true, ...([0, 1, 2].includes(validacion.nivelRevision) ? { nivelRevision: validacion.nivelRevision } : {}) } : {}),
     ...(policy.cleanup ? { cleanup: { ...CLEANUP_DEFAULTS, ...policy.cleanup } } : {}),
+    ...(policy.protection ? { protection: { ...PROTECTION_DEFAULTS, ...policy.protection } } : {}),
     ...(policy.scopeExpansion ? { scopeExpansion: { ...SCOPE_EXPANSION_DEFAULTS, ...policy.scopeExpansion } } : {}),
     worker,
     ...(typeof policy.ciTimeout === "string" ? { ciTimeout: policy.ciTimeout } : {}),

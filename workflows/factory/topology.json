@@ -313,6 +313,13 @@
           "description": "Commit de lo verificado, push sin force y PR en borrador (sin hooks; para si ve secretos o ficheros sensibles)"
         },
         {
+          "id": "probar-trozos",
+          "label": "Qué protegen los tests",
+          "kind": "deterministic",
+          "conditional": true,
+          "description": "Deshace el cambio por partes, en copias, y mira si algún test lo nota (0 tokens, mientras corre la CI)"
+        },
+        {
           "id": "wait-ci",
           "label": "CI verde",
           "kind": "watch",
@@ -327,7 +334,9 @@
         { "from": "aplicar-limpieza", "to": "checks", "conditional": true },
         { "from": "checks", "to": "fingerprint-after" },
         { "from": "fingerprint-after", "to": "draft-pr" },
-        { "from": "draft-pr", "to": "wait-ci" }
+        { "from": "draft-pr", "to": "wait-ci" },
+        { "from": "draft-pr", "to": "probar-trozos", "label": "riesgo", "conditional": true },
+        { "from": "probar-trozos", "to": "wait-ci", "conditional": true }
       ]
     },
     {

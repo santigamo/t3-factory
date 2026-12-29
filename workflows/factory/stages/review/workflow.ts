@@ -31,7 +31,7 @@ export function numstat(cwd, base, head) {
 
 // Level, seats and the files they read. Throws (the run pauses, resumable) when a lens cannot be read:
 // a panel that silently skips one would pass for a full review.
-export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration, segunda = null, pruebaNegativa = null }) {
+export function prepareReview({ project, task, politica, checkout, publish, changedPaths, decisiones, rootRunId, iteration, segunda = null, pruebaNegativa = null, proteccion = null }) {
   const { policy } = loadRepoPolicy(project);
   const { review } = policy;
   if (!review) throw new Error("La política del repo ya no tiene `review`: restáurala y reanuda el run.");
@@ -75,7 +75,7 @@ export function prepareReview({ project, task, politica, checkout, publish, chan
     lensHashes[lens] = sha256Short(readFileSync(save(rel, text), "utf8"));
     lensPaths[lens] = abs(rel);
   }
-  save(at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null }));
+  save(at("hechos.md"), buildFacts({ task, decisiones, checkout, publish, politica, files, pruebaNegativa: exigePrueba ? pruebaNegativa : null, proteccion }));
   return { nivel, motivos, seats, verifier: review.verifier, timeout: review.timeout || DEFAULT_REVIEW_TIMEOUT, fixRounds: segunda ? 0 : review.fixRounds ?? 0, agreedMinors: segunda ? 0 : review.agreedMinors ?? 0, checkMinors: !segunda && review.checkMinors === true, secondOpinion: segunda || !review.secondOpinion ? null : { models: review.secondOpinion.models, max: review.secondOpinion.max ?? DEFAULT_SECOND_MAX }, desde, rutas, exigePrueba, factsPath: abs(at("hechos.md")), lensPaths, lensHashes };
 }
 
@@ -138,7 +138,8 @@ export function defineReviewWorkflow(ctx) {
             return { id: seat.id, model: usado.model, usado, ok, error: ok ? null : String(res.reason || "sin respuesta"), hallazgos: ok ? res.value.hallazgos : [], sinRevisar: ok ? unreadParts(res.value.sinRevisar) : [], ...(seat.trial ? { aPrueba: true } : {}), ...(res.sustituye ? { sustituye: res.sustituye } : {}) };
           }),
         ),
-        { concurrency: 4 },
+        // All at once: the policy says how many there are, and one left waiting for its turn holds up the run.
+        { concurrency: "unbounded" },
       );
       const asientos = reports.map(({ hallazgos: _, usado: _u, ...a }) => a);
       // Whoever really answered in each seat: what it found is its own, not of the one it stood in for.
