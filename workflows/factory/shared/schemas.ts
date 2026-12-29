@@ -127,6 +127,8 @@ export function makeSharedSchemas(Schema) {
     viabilidad: Schema.optional(Schema.Struct({ ok: Schema.Boolean, errores: Schema.Array(Schema.String) })),
     // How long wait-ci waits for CI, and checks it requires besides the base branch's required ones.
     ciTimeout: Schema.optional(Schema.String),
+    // The PR's CI runs everything in `fullCheck`, drafts included (absent: not declared).
+    ciRunsFullCheck: Schema.optional(Schema.Boolean),
     ciRequiredChecks: Schema.optional(Schema.Array(Schema.String)),
     // Command that wraps the heavy checks (a machine-wide lock); its exit codes that mean infrastructure.
     checkWrapper: Schema.optional(

@@ -452,15 +452,27 @@ describe("what the agents read", () => {
   });
 
   test("and a plan without the full check says it is not asked for, nor in parts", () => {
-    const left = checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check" }, "root1");
-    expect(left).toContain("El plan no pide `pnpm run check`");
+    const P = { requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check", ciRunsFullCheck: true };
+    const left = checksRule(P, "root1");
+    expect(left).toContain("El plan no pide `pnpm run check`: para lo que tocas, la factory exige solo `pnpm run fast`");
     expect(left).toContain("ni entero ni por partes");
     expect(left).not.toContain("lo pasa la factory");
-    // Asked for: the other sentence, never both.
-    expect(checksRule({ requiredChecks: ["pnpm run fast", "pnpm run check"], fullCheck: "pnpm run check" }, "root1")).not.toContain("El plan no pide");
-    // Nobody else would run it: no PR, or a plan with no checks at all.
-    expect(checksRule({ requiredChecks: ["pnpm run fast"], fullCheck: "pnpm run check", forge: "none" }, "root1")).not.toContain("El plan no pide");
-    expect(checksRule({ requiredChecks: [], fullCheck: "pnpm run check" }, "root1")).toBe("");
+    // Asked for, however it is written: the other sentence, never both.
+    for (const more of [{ requiredChecks: ["pnpm run fast", " pnpm run check "] }, { requiresFullCheck: true }]) {
+      expect(checksRule({ ...P, ...more }, "root1")).not.toContain("El plan no pide");
+      expect(checksRule({ ...P, ...more }, "root1")).toContain("lo pasa la factory");
+    }
+    // Nobody else would run it: CI not declared, no PR, or a plan with no checks at all.
+    for (const more of [{ ciRunsFullCheck: undefined }, { forge: "none" }, { requiredChecks: [] }]) expect(checksRule({ ...P, ...more }, "root1")).not.toContain("El plan no pide");
+  });
+
+  test("that CI runs the full check is the policy's to declare, and reaches the worker", () => {
+    expect(() => validatePolicy({ ciRunsFullCheck: "yes" })).toThrow(/ciRunsFullCheck/);
+    const dir = repo({ "a.ts": "x" }, {}, {}).dir;
+    const plan = { titulo: "T", branch: "feat/abc-1", allowedPaths: ["a.ts"], stayClearPaths: [], checks: [], riskLevel: 0, prDraft: { titulo: "t", cuerpo: "c" } } as any;
+    const go = (policy: any) => decode(makeSchemas(StrictSchema).PoliticaSchema, applyPolicy(dir, plan, { task: "abc-1: x" }, { policy: { allowNoChecks: true, ...policy } })).ciRunsFullCheck;
+    expect(go({ ciRunsFullCheck: true })).toBe(true);
+    expect(go({ ciRunsFullCheck: false })).toBe(undefined);
   });
 });
 

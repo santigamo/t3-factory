@@ -35,18 +35,21 @@ export const negativeTestRule = (politica) =>
 const CHECK_SCRIPT = resolve(realpathSync(dirname(fileURLToPath(import.meta.url))), "../../../../scripts/taller-check.ts");
 
 // One order for the quick checks of the plan. The full one is the factory's, right after: running it twice only waits.
-// A plan without it says so too: otherwise the worker follows the repo's own rules and runs its parts by hand.
+// A plan without it says so too when the policy declares that the PR's CI runs it (`ciRunsFullCheck`): otherwise the
+// worker follows the repo's own rules and runs its parts by hand. Undeclared, nothing is said: nobody else may run it.
 export function checksRule(politica, rootRunId, script = CHECK_SCRIPT) {
   const full = String(politica.fullCheck || "").trim();
   const quick = [...quickChecks(politica), ...(politica.structuredChecks || []).map((c) => c.label || c.bin)];
+  const asked = politica.requiresFullCheck === true || (politica.requiredChecks || []).some((c) => String(c).trim() === full);
+  const names = quick.map((c) => `\`${c}\``).join(", ");
   return (
     (rootRunId && quick.length && existsSync(script)
-      ? `   - Para los checks rápidos del plan (${quick.map((c) => `\`${c}\``).join(", ")}) usa \`node --experimental-strip-types '${script}' ${rootRunId}\`: los pasa a la vez, espera a que acaben y enseña solo los fallos. No montes tu propio lanzador ni esperes con \`sleep\`.\n`
+      ? `   - Para los checks rápidos del plan (${names}) usa \`node --experimental-strip-types '${script}' ${rootRunId}\`: los pasa a la vez, espera a que acaben y enseña solo los fallos. No montes tu propio lanzador ni esperes con \`sleep\`.\n`
       : "") +
-    (full && politica.requiredChecks?.includes(full)
+    (full && asked
       ? `   - \`${full}\` lo pasa la factory en cuanto acabes, y si falla te lo devuelve. No lo pases tú, salvo que tu cambio pueda romper algo lejos de lo que tocas: mientras trabajas te bastan los tests de lo que tocas.\n`
-      : full && quick.length && politica.forge !== "none"
-        ? `   - El plan no pide \`${full}\`: para lo que tocas, la factory exige solo los checks del plan, y el resto es cosa del CI del PR. No lo pases ni entero ni por partes, aunque las normas del repo lo pidan antes de terminar. Si tu cambio puede romper algo que esos checks no miran, pasa solo el que lo mire.\n`
+      : full && quick.length && politica.ciRunsFullCheck && politica.forge !== "none"
+        ? `   - El plan no pide \`${full}\`: para lo que tocas, la factory exige solo ${names}, y el resto lo pasa el CI del PR. No lo pases ni entero ni por partes, aunque las normas del repo lo pidan antes de terminar. Si tu cambio puede romper algo que esos checks no miran, pasa solo el que lo mire.\n`
         : "")
   );
 }

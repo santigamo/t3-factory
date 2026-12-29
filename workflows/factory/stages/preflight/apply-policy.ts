@@ -132,6 +132,7 @@ const ALLOWED_POLICY_KEYS = new Set([
   "review",
   "ciTimeout",
   "ciRequiredChecks",
+  "ciRunsFullCheck",
   "parkedPrDays",
   "activePrConflicts",
   "activePrAskPaths",
@@ -294,6 +295,9 @@ export function validatePolicy(policy, source = "inline") {
   }
   if (policy.ciTimeout !== undefined && (typeof policy.ciTimeout !== "string" || !CI_TIMEOUT_RE.test(policy.ciTimeout))) {
     throw new Error(`Política inválida en ${source}: ciTimeout debe ser como "45 minutes" o "2 hours".`);
+  }
+  if (policy.ciRunsFullCheck !== undefined && typeof policy.ciRunsFullCheck !== "boolean") {
+    throw new Error(`Política inválida en ${source}: ciRunsFullCheck debe ser true o false.`);
   }
   if (policy.ciRequiredChecks !== undefined && (!Array.isArray(policy.ciRequiredChecks) || policy.ciRequiredChecks.some((c) => typeof c !== "string" || !c.trim()))) {
     throw new Error(`Política inválida en ${source}: ciRequiredChecks debe ser un array de nombres de check.`);
@@ -618,6 +622,7 @@ export function applyPolicy(projectDir, validacion, payload = {}, overrides = {}
     ...(policy.checkWrapper ? { checkWrapper: policy.checkWrapper } : {}),
     // Always present (even empty): its absence means "a run from before approvals" and blocks merge.
     approvalRules,
+    ...(policy.ciRunsFullCheck ? { ciRunsFullCheck: true } : {}),
     ...(Array.isArray(policy.ciRequiredChecks) && policy.ciRequiredChecks.length > 0 ? { ciRequiredChecks: policy.ciRequiredChecks } : {}),
   };
   return { ...politica, viabilidad: verifyFeasibility(politica, validacion, porNivel ? nivelPlan : null) };
