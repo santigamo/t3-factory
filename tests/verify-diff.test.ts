@@ -47,6 +47,22 @@ describe("verifyDiff & capturePatch", () => {
     }
   });
 
+  test("an expect with a type argument is an assertion, and a call to something else is not", () => {
+    const { repo, baseSha } = makeRepo();
+    try {
+      const co = { path: repo, branch: "feat/t", baseBranch: "main", baseSha };
+      const pol = { allowedPaths: ["src/a.test.ts"], stayClearPaths: [], requiresNegativeTest: true };
+      const check = (line) => {
+        fs.writeFileSync(path.join(repo, "src", "a.test.ts"), `${line}\n`);
+        return verifyDiff(co, pol, { estado: "implementado", bloqueos: [], pruebaNegativa: { path: "src/a.test.ts", nombre: "a", comportamiento: "x" } }).negativeTestStatus;
+      };
+      for (const line of ["expect<string[]>(a).toEqual(b);", "expect<Map<string, number>>(a).toBe(b);", "expect(a).toBe(b);"]) expect(check(line)).toBe("present");
+      for (const line of ["// expect<string[]>(a).toEqual(b);", "const expected = list<string>(a);", "expectTypeOf<string>();"]) expect(check(line)).toBe("missing");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
   test("supports diffBase vs expectedHead for post-commit rework passes", () => {
     const { repo, git, baseSha } = makeRepo();
     try {

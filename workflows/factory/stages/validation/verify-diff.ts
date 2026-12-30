@@ -9,7 +9,7 @@ import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 export const TEST_FILE_RE = /(?:\.(?:test|spec)\.[cm]?[jt]sx?$|_test\.py$|\/test_[^/]+\.py$|^test_[^/]+\.py$)/i;
 const CODE_FILE_RE = /\.(?:ts|tsx|js|jsx|mjs|cjs)$/i;
 const EXPORT_DECL_RE = /^[+-]\s*export\s+(?:default\s+)?(?:async\s+)?(?:const|let|function|class|type|interface|enum)\s+([A-Za-z_][A-Za-z0-9_]{2,})/;
-const ASSERTION_RE = /\b(?:expect\s*\(|assert(?:\.|_|\s|\()|assertEquals|pytest\.raises|toThrow|rejects\.)/;
+const ASSERTION_RE = /\b(?:expect\s*(?:<.*>\s*)?\(|assert(?:\.|_|\s|\()|assertEquals|pytest\.raises|toThrow|rejects\.)/;
 const MD_LINK_RE = /\]\(([^)\s]+)\)/g;
 const BACKTICK_PATH_RE = /`([A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)+\.(?:md|ts|tsx|js|jsx|mjs|cjs|py|sql|json|ya?ml|sh|toml|astro|html))`/gi;
 
