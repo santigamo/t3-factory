@@ -224,7 +224,11 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
   const paths = new Set(nuevos.map((e) => e.path));
   const scopeExpansions = [...(politica.scopeExpansions || []).filter((e) => !paths.has(e.path)), ...nuevos];
   const allowedPaths = [...new Set([...politica.allowedPaths, ...paths])];
-  const next = applyPolicy(projectDir, { allowedPaths, stayClearPaths: politica.stayClearPaths, riskSuggested: politica.riskSuggested }, {});
+  // With the level the Tech Lead gave it: that one may ask for a negative test too. Files added make it 1 at least.
+  const next = applyPolicy(projectDir, { allowedPaths, stayClearPaths: politica.stayClearPaths, riskSuggested: politica.riskSuggested, nivelRevision: Math.max(1, politica.nivelRevision ?? 1) }, {});
+  const requiresNegativeTest = politica.requiresNegativeTest || next.requiresNegativeTest;
+  // Said again of the plan as it is now, never carried over.
+  const { soloDependencias: _, ...antes } = politica;
   const covered = next.requiresFullCheck ? scriptsCoveredBy(projectDir, next.fullCheck) : new Set();
   const scriptOf = (c) => /^(?:bun|pnpm|npm|yarn)\s+run\s+([\w:.-]+)$/.exec(c.trim())?.[1];
   const requiredChecks = [
@@ -233,13 +237,14 @@ export function expandPolitica(projectDir, politica, items, { nota = null } = {}
   const labels = new Set((politica.structuredChecks || []).map((c) => c.label.trim()));
   const structuredChecks = [...(politica.structuredChecks || []), ...(next.structuredChecks || []).filter((c) => !labels.has(c.label.trim()))];
   return {
-    ...politica,
+    ...antes,
     allowedPaths,
     scopeExpansions,
     riskFloor: Math.max(politica.riskFloor, next.riskFloor),
     riskLevel: Math.max(politica.riskLevel, next.riskLevel),
     riskReasons: [...new Set([...politica.riskReasons, ...next.riskReasons])],
-    requiresNegativeTest: politica.requiresNegativeTest || next.requiresNegativeTest,
+    requiresNegativeTest,
+    ...(!requiresNegativeTest && next.soloDependencias ? { soloDependencias: true } : {}),
     requiresFullCheck: politica.requiresFullCheck || next.requiresFullCheck,
     requiredChecks,
     ...(structuredChecks.length ? { structuredChecks } : {}),

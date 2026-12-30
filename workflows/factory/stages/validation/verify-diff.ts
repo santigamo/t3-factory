@@ -2,6 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
+import { beyondDependencies } from "../../shared/dependencies.ts";
 import { gitBuf, gitTry, listUntrackedPaths, splitNullPaths } from "../../shared/git.ts";
 import { matchGuard, normalizeRelPath } from "../../shared/glob.ts";
 
@@ -311,10 +312,12 @@ export function verifyDiff(checkout, politica, worker = null, opts = {}) {
   // it (04 may, once the level is known); only a required one that is not there is a violation.
   const untrackedSet = new Set(untrackedPaths);
   let negativeTestStatus = "not-required";
-  const required = politica.requiresNegativeTest === true;
+  // Spared as a change of dependencies alone: only if that is what it is.
+  const otros = politica.soloDependencias && politica.requiresNegativeTest !== true ? beyondDependencies(worktreePath, baseSha, changedPaths) : [];
+  const required = politica.requiresNegativeTest === true || otros.length > 0;
   const lack = (why) => {
     negativeTestStatus = required ? "missing" : "not-required";
-    if (required) violations.push(why);
+    if (required) violations.push(otros.length ? `${why} El plan era solo de dependencias y no la pedía, pero ${otros.join("; ")}.` : why);
   };
   if (required || worker?.pruebaNegativa) {
     const negPath = worker?.pruebaNegativa?.path;

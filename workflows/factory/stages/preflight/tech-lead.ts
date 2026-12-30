@@ -27,6 +27,12 @@ export function templateSection(spec) {
   );
 }
 
+// Rules that ask for one in so many words: there a change of dependencies alone is not spared.
+function alwaysTestedRule(riskRules) {
+  const paths = [...new Set((riskRules || []).filter((r) => r.requiresNegativeTest === true).flatMap((r) => r.match || []))];
+  return paths.length ? ` La excepción no vale si el plan toca alguna de estas rutas, donde el repo la pide siempre: ${paths.join(", ")}.` : "";
+}
+
 // Levels that ask for a negative test: the plan needs a file to put it in.
 function negativeTestRule(review) {
   const levels = Object.keys(review.levels).filter((n) => review.levels[n].negativeTest === true);
@@ -52,7 +58,7 @@ export function buildTechLeadPrompt(task, contextHints = [], policy = {}) {
     "  - `explicacion`: 1-2 frases (≤300 caracteres) en lenguaje de producto: por qué no se puede hacer así.\n" +
     "  - `siguientePaso`: 1 frase (≤240): qué haría falta para que sí se pueda (qué preguntar, cómo partirla, quién la responde).\n" +
     "  - `partes`: solo con `epica`, 2-6 tareas (≤120 caracteres cada una), cada una entregable y verificable sola, en orden; en otro caso omítelo.\n" +
-    "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo. Con `2` y archivos de código en el plan se exige una prueba negativa: incluye en `allowedPaths` el archivo de test donde irá (`*.test.*`, `*.spec.*` o `test_*.py`), o el plan se parará por inviable.\n" +
+    "- `riskSuggested`: `1` (normal, local, reversible) o `2` (contrato público, RPC, seguridad/PII, DB, concurrencia crítica). La política del repo puede subir este valor, nunca bajarlo. Con `2` y archivos de código en el plan se exige una prueba negativa: incluye en `allowedPaths` el archivo de test donde irá (`*.test.*`, `*.spec.*` o `test_*.py`), o el plan se parará por inviable. Un plan que solo cambia versiones en `package.json` y su lockfile no la necesita: no añadas un test artificial. Si también cambia otro campo de `package.json` (`scripts`, por ejemplo), sí." + alwaysTestedRule(policy?.riskRules) + "\n" +
     (policy?.review
       ? "- `nivelRevision`: cuánta revisión pide el cambio terminado. `0` (limpieza, textos, docs o dependencias menores, sin lógica que pueda hacer daño), `1` (lo normal) o `2` (permisos, datos persistentes, dinero, concurrencia, contratos o despliegue). Ante la duda, el más alto; la factory puede subirlo, nunca bajarlo.\n" + negativeTestRule(policy.review)
       : "") +
