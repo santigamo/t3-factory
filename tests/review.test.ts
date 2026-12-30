@@ -241,9 +241,23 @@ describe("the filter", () => {
     expect(problem()).toBeNull();
     const items = numberFindings([{ id: "a", hallazgos: [finding({ escenario: SCENARIO.repeat(50) }), finding({ origen: "heredado" })] }, { id: "b", hallazgos: [finding()] }]);
     const { hallazgos, descartados } = splitFindings(items, dropReasons(items, ctxOf(s)));
-    expect(hallazgos.map((h: any) => [h.id, h.asiento])).toEqual([["H1", "a"], ["H3", "b"]]);
+    // One that was already there is for the verifier to say.
+    expect(hallazgos.map((h: any) => [h.id, h.asiento])).toEqual([["H1", "a"], ["H2", "a"], ["H3", "b"]]);
     expect(hallazgos[0].escenario).toHaveLength(700);
-    expect(descartados.map((h: any) => h.id)).toEqual(["H2"]);
+    expect(descartados).toEqual([]);
+    // A minor one, only if somebody will look at it.
+    const old = numberFindings([{ id: "a", hallazgos: [finding({ origen: "heredado", severidad: "minor" })] }]);
+    expect(dropReasons(old, ctxOf(s))).toMatchObject([{ id: "H1", motivo: expect.stringContaining("ya estaba en la base") }]);
+    expect(dropReasons(old, ctxOf(s), { checkMinors: true })).toEqual([]);
+  });
+  test("what was already in the base counts only if the task is not done with it", () => {
+    const h = ["H1", "H2", "H3", "H4"].map((id) => ({ ...finding({ origen: "heredado" }), id, asiento: id }));
+    const v = (id: string, over = {}) => ({ id, veredicto: "confirmado", severidad: "major", tocaDiseno: false, duplicadoDe: null, motivo: "la pantalla sigue igual", ...over });
+    // Confirmed, seen by another one too, false, unclear, and nobody looked.
+    const m = mergeVerdicts([...h, { ...h[0], id: "H5" }], [v("H1"), v("H2", { duplicadoDe: "H1" }), v("H3", { veredicto: "falso", motivo: "ya pasaba" }), v("H4", { veredicto: "no_comprobable" })]);
+    expect(m.confirmados).toMatchObject([{ id: "H1", tambien: ["H2"] }]);
+    expect(m.descartados.map((x) => [x.id, x.motivo])).toEqual([["H3", "ya pasaba"], ["H4", "la pantalla sigue igual"], ["H5", "ya estaba en la base y el cambio no depende de ello"]]);
+    expect([m.sinComprobar, m.menores]).toEqual([[], []]);
   });
   test("code the change removed can be cited, only in the files it touched", () => {
     const s = setup();
@@ -739,6 +753,16 @@ describe("what is kept to compare reviewers", () => {
   test("what a person opens in the answer comes out of the review", () => {
     const { out } = go({ fixRounds: 1, uno: [finding()], verdicts: [verdict("H1", { tocaDiseno: true })], answer: { decisiones: [{ id: "H1", accion: "arreglar", nota: "n", abre: ["packages/db/"] }] } });
     expect(out.arreglar).toEqual([{ id: "H1", nota: "n", abre: ["packages/db/"] }]);
+  });
+  test("what was already in the base reaches the verifier, and only what leaves the task undone stops the merge", () => {
+    const old = (titulo: string) => finding({ titulo, origen: "heredado" });
+    const r = go({ uno: [old("SCREEN")], dos: [old("ELSEWHERE")], verdicts: [verdict("H1", { tocaDiseno: true }), verdict("H2", { veredicto: "falso" })] });
+    expect(r.brief("verificar-hallazgos-1")).toContain("ELSEWHERE");
+    expect(r.out).toMatchObject({ veredicto: "con_hallazgos", confirmados: [{ id: "H1", tocaDiseno: true }] });
+    expect(r.art.descartados.map((h: any) => h.id)).toEqual(["H2"]);
+    expect(r.record.hallazgos).toMatchObject([{ id: "H1", origen: "heredado", veredicto: "confirmado" }, { id: "H2", origen: "heredado", veredicto: "falso" }]);
+    // The verifier did not answer: as before, it does not hold the PR.
+    expect(go({ uno: [old("SCREEN")], fail: ["verificar", "reverificar"] }).out.veredicto).toBe("limpia");
   });
   test("minors are only checked when the policy says so, and then with no hint of how serious each one said it was", () => {
     const off = go({ uno: [minor("ONE")] });

@@ -316,7 +316,7 @@
           "id": "wait-ci",
           "label": "CI verde",
           "kind": "watch",
-          "description": "T3 vigila el PR (0 tokens) y se lee la CI sobre el commit exacto, con los checks requeridos de la rama base"
+          "description": "T3 vigila el PR (0 tokens) y se lee la CI sobre el commit exacto, con los checks requeridos de la rama base; si sale en rojo, se repite una vez"
         }
       ],
       "edges": [

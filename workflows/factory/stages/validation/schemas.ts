@@ -110,7 +110,10 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     checks: Schema.Array(CiCheckSchema),
     failing: Schema.Array(CiCheckSchema),
     rounds: Schema.Number,
+    // Checks that were red the first time and ran again.
+    repetidos: Schema.optional(Schema.Array(Schema.String)),
   });
+  const CiRerunSchema = Schema.Struct({ estado: Schema.Literals(["repetido", "espera", "no"]) });
 
   const ValidationResultSchema = Schema.Struct({
     // checks_failed: a check failed twice; the factory sends it back to the Taller once to fix or judge it.
@@ -137,6 +140,7 @@ export function makeValidationSchemas(Schema, shared, implementation) {
     PublishResultSchema,
     CiCheckSchema,
     CiResultSchema,
+    CiRerunSchema,
     ValidationResultSchema,
   };
 }

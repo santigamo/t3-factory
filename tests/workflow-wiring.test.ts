@@ -44,7 +44,8 @@ async function run(it: any) {
 }
 
 // `journaled`: results by step name. A step found there is not run again, as on a replay.
-function makeT3(handlers: { agent?: (name: string, spec: any) => any; journaled?: Map<string, any> } = {}) {
+// `sleep`: what happens while it waits; without it, the workflow halts there.
+function makeT3(handlers: { agent?: (name: string, spec: any) => any; journaled?: Map<string, any>; sleep?: (name: string) => void } = {}) {
   const saved = handlers.journaled;
   const keep = (name: string, v: any) => (saved?.set(name, v), v);
   const defined: Record<string, any> = {};
@@ -57,7 +58,7 @@ function makeT3(handlers: { agent?: (name: string, spec: any) => any; journaled?
       saved?.has(name) ? op(saved.get(name)) : (log.push(name), eff.runAsync ? ({ *[Symbol.iterator]() { return keep(name, journal(yield eff.runAsync())); } }) : op(keep(name, journal(eff.run())))),
     stop: (why: string) => ({ *[Symbol.iterator]() { throw new Error(`STOP ${why}`); } }),
     wait: () => op(null),
-    sleep: () => ({ *[Symbol.iterator]() { throw new Error("HALT"); } }),
+    sleep: (name: string) => ({ *[Symbol.iterator]() { if (!handlers.sleep) throw new Error("HALT"); handlers.sleep(name); } }),
     agent: Object.assign((name: string, spec: any) => handlers.agent!(name, spec), { try: (name: string, spec: any) => op(handlers.agent!(name, spec)) }),
   };
   return { T3, defined, log };
@@ -277,7 +278,7 @@ describe("Pruebas puts what was added to the plan in the PR", () => {
 
 // A repo with an origin and a `gh` whose PR lives in a file: { state, headRefOid, body }.
 describe("a fix round lands on the PR that is already open", () => {
-  function published(prState: (s: any) => any = (s) => s) {
+  function published(prState: (s: any) => any = (s) => s, sleep?: (name: string, state: string, head: () => string) => void) {
     const r = project({ forge: "github" });
     const origin = tmp("t3f-origin-");
     execFileSync("git", ["init", "-q", "--bare", origin]);
@@ -298,7 +299,11 @@ const a = process.argv.slice(2); const f = ${JSON.stringify(state)};
 fs.appendFileSync(${JSON.stringify(calls)}, a.slice(0, 2).join(" ") + "\\n");
 const pr = JSON.parse(fs.readFileSync(f, "utf8"));
 const head = () => cp.execFileSync("git", ["ls-remote", "origin", "refs/heads/feat/x"]).toString().split("\\t")[0];
-if (a[1] === "view") console.log(JSON.stringify(pr));
+if (a[0] === "repo" && pr.ci) console.log(JSON.stringify({ nameWithOwner: "o/r" }));
+else if (a[0] === "api" && pr.ci) console.log(a[1].includes("/rules/") ? "[]" : "{}");
+else if (a[0] === "run" && a[1] === "view") console.log(JSON.stringify(pr.run));
+else if (a[0] === "run" && a[1] === "rerun") {}
+else if (a[1] === "view") console.log(JSON.stringify(pr));
 else if (a[1] === "list" && pr.down) { console.error("HTTP 502"); process.exit(1); }
 else if (a[1] === "list") console.log(JSON.stringify(pr.state === "OPEN" && !pr.gone ? [...(pr.other ? [{ number: 9, url: "https://github.com/o/r/pull/9", headRefOid: head(), isDraft: true }] : []), { number: 5, url: "https://github.com/o/r/pull/5", headRefOid: head(), isDraft: true }] : []));
 else if (a[1] === "edit") fs.writeFileSync(f, JSON.stringify({ ...pr, body: fs.readFileSync(0, "utf8") }));
@@ -313,7 +318,7 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
       diffBase: r.baseSha, expectedHead: first, prPrevio: { number: 5, url: "https://github.com/o/r/pull/5", bodySha: bodyHash("OLD BODY") },
     };
     const journaled = new Map<string, any>();
-    const { T3, defined } = makeT3({ journaled });
+    const { T3, defined } = makeT3({ journaled, ...(sleep ? { sleep: (name: string) => sleep(name, state, () => r.g("rev-parse", "HEAD")) } : {}) });
     defineValidationWorkflow({ T3, Effect, Option, Schema, schemas: makeSchemas(Schema), defaultModels: {} });
     return {
       ...r, first, payload, journaled, state, origin,
@@ -354,6 +359,50 @@ else { console.error("unexpected " + a.join(" ")); process.exit(1); }
     expect(p.g("log", "-1", "--format=%b")).toContain("PLAN");
     expect(p.json("iter-2/pr.json").aviso).toMatch(/es la del plan/);
     expect(buildFinalReport({ rootRunId: "r", estado: "ci_passed", pr: p.json("iter-2/pr.json") }).avisos).toEqual([p.json("iter-2/pr.json").aviso]);
+  });
+  const job = (id: number, conclusion: string) => [{ __typename: "CheckRun", name: "tests", workflowName: "CI", status: "COMPLETED", conclusion, detailsUrl: `https://github.com/o/r/actions/runs/7/job/${id}`, completedAt: `2026-01-01T00:0${id}:00Z` }];
+  // `rollups`: what GitHub shows from each wait on; `run`: what it says of the run behind them.
+  function ciOver(rollups: any[][], run: any) {
+    let wait = 0;
+    const p = published((s) => ({ ...s, ci: true, run }), (name, state, head) => {
+      if (!name.startsWith("wait-ci")) return;
+      const rollup = rollups[Math.min(wait++, rollups.length - 1)];
+      fs.writeFileSync(state, JSON.stringify({ ...JSON.parse(fs.readFileSync(state, "utf8")), headRefOid: head(), statusCheckRollup: rollup }));
+    });
+    p.write("src/other.ts", "export const o = 2;\n");
+    return p;
+  }
+  // The first try is red, and round 2 still shows it; `second` is how the jobs end when they run again.
+  const redCi = (second: string) =>
+    ciOver([job(1, "FAILURE"), job(1, "FAILURE"), job(2, second)], { status: "completed", attempt: 1, jobs: [{ url: job(1, "")[0].detailsUrl }] });
+  test("a CI that is red and then green on the same commit goes on, and it is said", async () => {
+    const p = redCi("SUCCESS");
+    const res = await p.go();
+    expect(res).toMatchObject({ status: "ci_passed", ci: { verdict: "passing", rounds: 3, repetidos: ["tests"] } });
+    expect(res.avisos.join()).toContain("La CI falló y pasó al repetirla sin cambiar nada (tests)");
+    // Round 2 still sees the old red one: it waits, and nothing is asked twice.
+    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
+    const { senales } = buildFinalReport({ rootRunId: "r", estado: "ci_passed", validation: res });
+    expect(senales).toMatchObject({ ciVeredicto: "passing", ciVerdeALaPrimera: false, ciRepetidos: ["tests"] });
+  });
+  const lint = { ...job(3, "FAILURE")[0], name: "lint", workflowName: "Lint" };
+  test("a red check waits for the others, and all that is red runs again together", async () => {
+    const running = { ...job(1, "")[0], status: "IN_PROGRESS", completedAt: undefined };
+    const p = ciOver([[lint, running], [lint, ...job(1, "FAILURE")], [{ ...lint, conclusion: "SUCCESS" }, ...job(2, "SUCCESS")]], { status: "completed", attempt: 1, jobs: [] });
+    expect((await p.go()).ci).toMatchObject({ verdict: "passing", rounds: 3, repetidos: ["lint", "tests"] });
+    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
+  });
+  test("a run that never ends stops as red, without saying that it ran again", async () => {
+    const p = ciOver([job(1, "FAILURE")], { status: "in_progress", attempt: 1, jobs: [] });
+    await expect(p.go()).rejects.toThrow(/STOP CI en rojo \(.*\): tests/);
+    expect(p.calls()).not.toContain("run rerun");
+    expect(p.json("iter-2/ci.json")).toMatchObject({ verdict: "failing", rounds: 6 });
+  });
+  test("a CI that is red twice stops the run", async () => {
+    const p = redCi("FAILURE");
+    await expect(p.go()).rejects.toThrow(/STOP CI en rojo también al repetirla .*: tests/);
+    expect(p.calls().filter((c) => c === "run rerun")).toHaveLength(1);
+    expect(p.json("iter-2/ci.json")).toMatchObject({ verdict: "failing", repetidos: ["tests"] });
   });
   test("a description somebody edited is left as it is", async () => {
     const p = published((s) => ({ ...s, body: "OLD BODY, reviewed by hand" }));
